@@ -2,9 +2,33 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --studio-bg: #121316;
+  --studio-panel: #181a1f;
+  --studio-elevated: #1f2229;
+  --studio-hover: #262a33;
+  --studio-border: #2a2e37;
+  --studio-border-strong: #3a404d;
+  --studio-text: #f3f4f6;
+  --studio-text-muted: #9ca3af;
+  --studio-text-subtle: #6b7280;
+  --studio-accent: #f59e0b;
+  --studio-accent-hover: #fbbf24;
+  --studio-success: #10b981;
+  --studio-warning: #f59e0b;
+  --studio-error: #ef4444;
+  --studio-track-video: #334155;
+  --studio-track-zh: #2563eb;
+  --studio-track-km: #d97706;
+  --studio-track-vo: #7c3aed;
+  --studio-track-sfx: #0d9488;
+}
+
 @layer base {
   body {
-    @apply bg-[#08090c] text-zinc-100 antialiased selection:bg-white/20 selection:text-white;
+    background-color: var(--studio-bg);
+    color: var(--studio-text);
+    @apply antialiased selection:bg-amber-500/25 selection:text-amber-100;
     font-family: 'Inter', 'Noto Sans Khmer', 'Khmer Sangam MN', 'Khmer OS Siemreap', -apple-system, BlinkMacSystemFont, sans-serif;
   }
 }
@@ -13,20 +37,21 @@
   font-family: 'Noto Sans Khmer', 'Khmer Sangam MN', 'Khmer OS Siemreap', sans-serif;
   line-height: 1.8;
   letter-spacing: 0;
+  word-break: break-word;
 }
 
-/* Minimalist subtle scrollbars */
+/* Precision NLE scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #121316;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 9999px;
+  background: #2f3440;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: #464e5e;
 }

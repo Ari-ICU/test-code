@@ -1,0 +1,317 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileText,
+  Play,
+  Search,
+  Sparkles,
+  Volume2,
+  X,
+  Zap
+} from 'lucide-react';
+import { StudioCue, formatMsToSrtShort, parseSrtTimestampToMs } from './types';
+
+interface StudioSubtitleEditorProps {
+  cueListRef: React.RefObject<HTMLDivElement | null>;
+  cues: StudioCue[];
+  activeCueIndex: number | null;
+  retranslatingIndex: number | null;
+  subtitleSearch: string;
+  autoFollowCues: boolean;
+  onSearchChange: (val: string) => void;
+  onToggleAutoFollow: () => void;
+  onJumpToCue: (cue: StudioCue, idx: number) => void;
+  onCueTextChange: (idx: number, newVal: string) => void;
+  onOriginalTextChange: (idx: number, newVal: string) => void;
+  onCueTimestampChange: (idx: number, field: 'start' | 'end', newMs: number) => void;
+  onRetranslateCue: (idx: number, styleOverride?: string) => void;
+}
+
+type FilterMode = 'all' | 'untranslated' | 'issues';
+
+const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+
+function getCueStatus(cue: StudioCue): { kind: 'ok' | 'missing' | 'warning'; label: string } {
+  const km = (cue.translatedText || '').trim();
+  if (!km) return { kind: 'missing', label: 'Untranslated' };
+  if (CJK_RE.test(km)) return { kind: 'warning', label: 'CJK Leak' };
+  if ((cue.endMs || 0) <= (cue.startMs || 0)) return { kind: 'warning', label: 'Bad Time' };
+  return { kind: 'ok', label: 'Translated' };
+}
+
+export function StudioSubtitleEditor({
+  cueListRef,
+  cues,
+  activeCueIndex,
+  retranslatingIndex,
+  subtitleSearch,
+  autoFollowCues,
+  onSearchChange,
+  onToggleAutoFollow,
+  onJumpToCue,
+  onCueTextChange,
+  onOriginalTextChange,
+  onCueTimestampChange,
+  onRetranslateCue
+}: StudioSubtitleEditorProps) {
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
+
+  const counts = useMemo(() => {
+    let untranslated = 0;
+    let issues = 0;
+    for (const c of cues) {
+      const st = getCueStatus(c);
+      if (st.kind === 'missing') untranslated++;
+      if (st.kind !== 'ok') issues++;
+    }
+    return { all: cues.length, untranslated, issues };
+  }, [cues]);
+
+  const visibleItems = useMemo(() => {
+    const q = subtitleSearch.trim().toLowerCase();
+    return cues
+      .map((cue, idx) => ({ cue, idx, status: getCueStatus(cue) }))
+      .filter(({ cue, status }) => {
+        if (filterMode === 'untranslated' && status.kind !== 'missing') return false;
+        if (filterMode === 'issues' && status.kind === 'ok') return false;
+        if (!q) return true;
+        return (
+          (cue.translatedText || '').toLowerCase().includes(q) ||
+          (cue.text || '').toLowerCase().includes(q) ||
+          String(cue.index || '').includes(q)
+        );
+      });
+  }, [cues, filterMode, subtitleSearch]);
+
+  return (
+    <aside className="w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
+      {/* Inspector Header */}
+      <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            Subtitle Editor
+          </span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#121316] border border-[#2a2e37] text-zinc-400">
+            {cues.length}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleAutoFollow}
+          title="Automatically scroll to the active subtitle during playback"
+          className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+            autoFollowCues
+              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+              : 'bg-[#1f2229] border-[#2a2e37] text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          {autoFollowCues ? 'Follow Playhead' : 'Manual Scroll'}
+        </button>
+      </div>
+
+      {/* Search & Filter Bar */}
+      <div className="p-2.5 border-b border-[#2a2e37] bg-[#15171c] space-y-2 flex-shrink-0">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2" />
+          <input
+            type="text"
+            value={subtitleSearch}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search Chinese or Khmer dialogue..."
+            className="w-full h-7 bg-[#121316] border border-[#2a2e37] rounded pl-8 pr-7 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/60 placeholder:text-zinc-600"
+          />
+          {subtitleSearch && (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              className="absolute right-2 top-1.5 text-zinc-500 hover:text-zinc-300"
+              title="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 text-[10px]">
+          {(
+            [
+              { id: 'all', label: `All (${counts.all})` },
+              { id: 'untranslated', label: `Untranslated (${counts.untranslated})` },
+              { id: 'issues', label: `Issues (${counts.issues})` }
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilterMode(tab.id)}
+              className={`px-2 py-1 rounded font-medium transition-colors ${
+                filterMode === tab.id
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-[#1f2229] text-zinc-400 hover:text-zinc-200 border border-transparent'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Subtitle Segment List */}
+      <div ref={cueListRef} className="flex-1 overflow-y-auto divide-y divide-[#232730] scroll-smooth">
+        {visibleItems.length > 0 ? (
+          visibleItems.map(({ cue, idx, status }) => {
+            const active = activeCueIndex === idx;
+            const isRetranslating = retranslatingIndex === idx;
+            const rowLines = Math.min(4, Math.max(1, Math.ceil((cue.translatedText || '').length / 44)));
+
+            return (
+              <div
+                key={idx}
+                data-idx={idx}
+                className={`p-3 space-y-2 border-l-2 transition-colors ${
+                  active
+                    ? 'bg-[#21252e] border-l-amber-500'
+                    : 'border-l-transparent hover:bg-[#1c1f26]'
+                }`}
+              >
+                {/* Row Meta: Index, Timestamps, Status Badges, Quick Actions */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onJumpToCue(cue, idx)}
+                      title="Seek video to this subtitle"
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] transition-colors ${
+                        active
+                          ? 'bg-amber-500 text-black font-semibold'
+                          : 'bg-[#121316] border border-[#2a2e37] text-zinc-300 hover:border-amber-500/50'
+                      }`}
+                    >
+                      <Play className="w-2.5 h-2.5 fill-current" />
+                      #{idx + 1}
+                    </button>
+
+                    <input
+                      type="text"
+                      defaultValue={(cue.startTime || formatMsToSrtShort(cue.startMs)).slice(0, 12)}
+                      key={`s-${idx}-${cue.startMs}`}
+                      onBlur={(e) => {
+                        const parsed = parseSrtTimestampToMs(e.target.value);
+                        if (parsed !== null && parsed !== cue.startMs) {
+                          onCueTimestampChange(idx, 'start', parsed);
+                        }
+                      }}
+                      title="Start timestamp (HH:MM:SS,mmm)"
+                      className="w-[84px] bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 focus:outline-none"
+                    />
+                    <span className="text-zinc-600 text-[10px]">-</span>
+                    <input
+                      type="text"
+                      defaultValue={(cue.endTime || formatMsToSrtShort(cue.endMs)).slice(0, 12)}
+                      key={`e-${idx}-${cue.endMs}`}
+                      onBlur={(e) => {
+                        const parsed = parseSrtTimestampToMs(e.target.value);
+                        if (parsed !== null && parsed !== cue.endMs) {
+                          onCueTimestampChange(idx, 'end', parsed);
+                        }
+                      }}
+                      title="End timestamp (HH:MM:SS,mmm)"
+                      className="w-[84px] bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onRetranslateCue(idx)}
+                      disabled={isRetranslating}
+                      title="Re-translate and refine Khmer phrasing"
+                      className={`p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors ${
+                        isRetranslating ? 'animate-spin text-amber-400' : ''
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRetranslateCue(idx, 'simple')}
+                      disabled={isRetranslating}
+                      title="Shorten Khmer subtitle for faster speech"
+                      className="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Khmer Translation Input */}
+                <textarea
+                  rows={rowLines}
+                  value={cue.translatedText || ''}
+                  onChange={(e) => onCueTextChange(idx, e.target.value)}
+                  className="w-full bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-2.5 py-1.5 text-[14px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none resize-none placeholder:text-zinc-600"
+                  placeholder="Enter or generate Khmer translation..."
+                />
+
+                {/* Original Chinese Source Input */}
+                <input
+                  type="text"
+                  value={cue.text || ''}
+                  onChange={(e) => onOriginalTextChange(idx, e.target.value)}
+                  className="w-full bg-transparent hover:bg-[#121316]/60 focus:bg-[#121316] border border-transparent focus:border-[#2a2e37] rounded px-2 py-1 text-[11px] text-zinc-400 focus:text-zinc-200 focus:outline-none"
+                  placeholder="Original Chinese dialogue..."
+                />
+
+                {/* Status Footer */}
+                <div className="flex items-center justify-between text-[10px] pt-0.5">
+                  <div className="flex items-center gap-2">
+                    {status.kind === 'ok' ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                        <CheckCircle2 className="w-3 h-3" />
+                        {status.label}
+                      </span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center gap-1 ${
+                          status.kind === 'missing' ? 'text-red-400' : 'text-amber-400'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        {status.label}
+                      </span>
+                    )}
+
+                    {(cue.speakerId || cue.voiceProfile?.speakerId) && (
+                      <span className="inline-flex items-center gap-1 text-violet-300 bg-violet-500/10 border border-violet-500/25 px-1.5 py-0.2 rounded">
+                        <Volume2 className="w-2.5 h-2.5" />
+                        {cue.speakerId || cue.voiceProfile?.speakerId}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-zinc-600">
+                    {Math.max(0, ((cue.endMs || 0) - (cue.startMs || 0)) / 1000).toFixed(1)}s
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        ) : (
+          <div className="flex flex-col items-center justify-center py-16 px-6 text-center text-zinc-500">
+            <FileText className="w-7 h-7 mb-2 opacity-35" />
+            <p className="text-xs font-medium text-zinc-400">
+              {cues.length > 0 ? 'No matching subtitle lines' : 'No subtitles loaded yet'}
+            </p>
+            <p className="text-[11px] text-zinc-600 mt-1">
+              {cues.length > 0
+                ? 'Adjust your search query or filter tab.'
+                : 'Click Translate or load an existing SRT file to begin editing.'}
+            </p>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

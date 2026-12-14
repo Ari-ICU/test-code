@@ -23,7 +23,10 @@ import {
   Info,
   Loader2,
   Clock,
-  Trash2
+  Trash2,
+  HelpCircle,
+  PanelLeft,
+  Scissors
 } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
@@ -32,6 +35,11 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Progress } from '@/components/ui/progress';
 import { Dropdown, DropdownOption } from '@/components/ui/dropdown';
+import { StudioMediaSidebar } from '@/components/studio/StudioMediaSidebar';
+import { StudioVideoPlayer } from '@/components/studio/StudioVideoPlayer';
+import { StudioTimeline } from '@/components/studio/StudioTimeline';
+import { StudioSubtitleEditor } from '@/components/studio/StudioSubtitleEditor';
+import { StudioCue, formatMsToSrtShort } from '@/components/studio/types';
 
 interface SubtitleCue {
   index: number;
@@ -319,6 +327,14 @@ export default function DashboardPage() {
   const [reelPreviewSec, setReelPreviewSec] = useState(90);
 
   const cueListRef = useRef<HTMLDivElement | null>(null);
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [videoDurationSec, setVideoDurationSec] = useState(0);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [showMediaSidebar, setShowMediaSidebar] = useState(true);
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [repairingTiming, setRepairingTiming] = useState(false);
+  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
 
   // ---------- Subtitle sync engine ----------
   // Latest values mirrored into refs so the animation-frame loop never reads stale state
@@ -389,17 +405,53 @@ export default function DashboardPage() {
   }, [currentJob?.cues]);
 
   const handleVideoPlay = () => {
+    setIsVideoPlaying(true);
     syncTick();
     startSyncLoop();
   };
   const handleVideoPause = () => {
+    setIsVideoPlaying(false);
     stopSyncLoop();
   };
   const handleVideoSeeked = () => {
     activeIdxRef.current = -2 as any; // force refresh
+    if (videoRef.current) setCurrentTimeSec(videoRef.current.currentTime || 0);
     syncTick();
   };
-  const handleVideoTimeUpdate = () => syncTick();
+  const handleVideoTimeUpdate = () => {
+    if (videoRef.current) setCurrentTimeSec(videoRef.current.currentTime || 0);
+    syncTick();
+  };
+
+  const handleSeekVideo = (sec: number) => {
+    const clamped = Math.max(0, sec);
+    setCurrentTimeSec(clamped);
+    if (videoRef.current) {
+      activeIdxRef.current = -2 as any;
+      videoRef.current.currentTime = clamped;
+      syncTick();
+    }
+  };
+
+  // Spacebar Play/Pause shortcut when not editing text inputs
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      if (!videoRef.current) return;
+      e.preventDefault();
+      if (videoRef.current.paused) {
+        videoRef.current.play().catch(() => {});
+      } else {
+        videoRef.current.pause();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Jump video to specific cue timestamp
   const jumpToCue = (cue: SubtitleCue, _index?: number) => {
@@ -987,19 +1039,26 @@ export default function DashboardPage() {
   };
 
   // Export & download MP4 with burned-in Khmer subtitles (async background encode + direct attachment download)
-  const handleMuxVideo = async () => {
+  const handleMuxVideo = async (format: 'mp4' | 'mkv' = 'mp4') => {
     if (!currentJob || isExportingVideo) return;
     setIsExportingVideo(true);
     pendingAutoDownloadRef.current = true;
+    const isMkv = format === 'mkv';
     setExportProgress({
       percent: 2,
-      message: 'Preparing Khmer subtitles for MP4...'
+      message: isMkv ? 'Muxing Khmer soft subtitles into MKV...' : 'Preparing Khmer subtitles for MP4...'
     });
     try {
       const res = await fetch(`/api/jobs/${currentJob.id}/mux-video`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ format: 'mp4', burnSubtitles: true, voiceover: false, coverHardsubs: false, async: true })
+        body: JSON.stringify({
+          format,
+          burnSubtitles: !isMkv,
+          voiceover: false,
+          coverHardsubs: false,
+          async: true
+        })
       });
       const data = await parseJsonSafely<{
         ok?: boolean;
@@ -1438,6 +1497,7 @@ export default function DashboardPage() {
     const updated = [...currentJob.cues];
     updated[index] = { ...updated[index], translatedText: newTranslated };
     setCurrentJob({ ...currentJob, cues: updated });
+    setSaveState('saving');
 
     try {
       await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
@@ -1445,7 +1505,66 @@ export default function DashboardPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cues: updated })
       });
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      setSaveState('saved');
+    }
+  };
+
+  const handleCueTimestampChange = async (index: number, field: 'start' | 'end', newMs: number) => {
+    if (!currentJob || !currentJob.cues) return;
+    const updated = [...currentJob.cues];
+    const target = { ...updated[index] };
+    if (field === 'start') {
+      target.startMs = Math.max(0, newMs);
+      if ((target.endMs ?? 0) <= target.startMs) {
+        target.endMs = target.startMs + 400;
+      }
+    } else {
+      target.endMs = Math.max((target.startMs ?? 0) + 200, newMs);
+    }
+    target.startTime = formatMsToSrtShort(target.startMs ?? 0);
+    target.endTime = formatMsToSrtShort(target.endMs ?? 400);
+    updated[index] = target;
+    setCurrentJob({ ...currentJob, cues: updated });
+    setSaveState('saving');
+    try {
+      await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cues: updated })
+      });
+    } catch (_) {
+    } finally {
+      setSaveState('saved');
+    }
+  };
+
+  const handleRepairTiming = async () => {
+    if (!currentJob?.id || repairingTiming) return;
+    setRepairingTiming(true);
+    try {
+      const res = await fetch(`/api/jobs/${currentJob.id}/quality-check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoFix: true })
+      });
+      const data = await parseJsonSafely<any>(res, 'Quality check failed');
+      await handleSyncJobs();
+      const score = data?.report?.score ?? 100;
+      const fixes = data?.fixesApplied?.length ?? 0;
+      showPopup(
+        'Timing & QC Complete',
+        fixes > 0
+          ? `Applied ${fixes} timing/subtitle repair(s). Quality score: ${score}/100.`
+          : `All subtitles verified clean. Quality score: ${score}/100.`,
+        'success'
+      );
+    } catch (err: any) {
+      showPopup('Repair Timing Failed', err?.message || 'Could not run quality check', 'error');
+    } finally {
+      setRepairingTiming(false);
+    }
   };
 
   // Update cue original source text (e.g. Chinese) inline
@@ -1650,464 +1769,467 @@ export default function DashboardPage() {
       );
     });
 
+  const normalizedStudioCues: StudioCue[] = cues.map((c, i) => ({
+    index: c.index ?? i + 1,
+    startTime: c.startTime || formatMsToSrtShort(c.startMs ?? 0),
+    endTime: c.endTime || formatMsToSrtShort(c.endMs ?? 400),
+    startMs: c.startMs ?? 0,
+    endMs: c.endMs ?? 400,
+    text: c.text || '',
+    translatedText: c.translatedText || '',
+    speakerId: (c as any).speakerId,
+    emotion: (c as any).emotion,
+    voiceProfile: (c as any).voiceProfile
+  }));
+
+  const activeStudioCue: StudioCue | null =
+    activeSubtitle
+      ? {
+          index: activeSubtitle.index ?? 1,
+          startTime: activeSubtitle.startTime || formatMsToSrtShort(activeSubtitle.startMs ?? 0),
+          endTime: activeSubtitle.endTime || formatMsToSrtShort(activeSubtitle.endMs ?? 400),
+          startMs: activeSubtitle.startMs ?? 0,
+          endMs: activeSubtitle.endMs ?? 400,
+          text: activeSubtitle.text || '',
+          translatedText: activeSubtitle.translatedText || ''
+        }
+      : null;
+
   return (
-    <div className="min-h-screen bg-[#08090c] text-zinc-100 flex flex-col font-sans">
-      {/* Minimalist Top Bar */}
-      <header className="h-14 border-b border-white/[0.06] bg-[#08090c]/85 backdrop-blur-xl sticky top-0 z-40 px-5 sm:px-8 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-2.5">
-            <img src="/logo.svg" alt="Studio" className="w-7 h-7 rounded-lg" />
-            <span className="text-sm font-semibold tracking-tight text-white">Studio</span>
+    <div className="min-h-screen lg:h-screen bg-[#121316] text-zinc-100 flex flex-col font-sans lg:overflow-hidden">
+      {/* Compact Desktop NLE Top Navigation */}
+      <header className="h-12 border-b border-[#2a2e37] bg-[#15171c] sticky top-0 z-40 px-3 sm:px-4 flex items-center justify-between gap-3 flex-shrink-0">
+        {/* Left: Brand, Sidebar Toggle, Project Name & Save Status */}
+        <div className="flex items-center gap-3 min-w-0">
+          {hasMedia && (
+            <button
+              type="button"
+              onClick={() => setShowMediaSidebar((v) => !v)}
+              title={showMediaSidebar ? 'Hide Project & Media panel' : 'Show Project & Media panel'}
+              className={`p-1.5 rounded border transition-colors ${
+                showMediaSidebar
+                  ? 'bg-[#232730] border-[#343a47] text-zinc-100'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229]'
+              }`}
+            >
+              <PanelLeft className="w-4 h-4" />
+            </button>
+          )}
+
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <img src="/logo.svg" alt="Donghua Studio" className="w-6 h-6 rounded" />
+            <span className="text-[13px] font-semibold tracking-tight text-zinc-100 hidden sm:inline">
+              Donghua Studio
+            </span>
           </div>
 
+          <div className="h-4 w-px bg-[#2a2e37] hidden md:block" />
+
           <nav className="flex items-center gap-1 text-xs">
-            <span className="px-2.5 py-1 rounded-md bg-white/[0.08] text-white font-medium">
-              Translate
+            <span className="px-2 py-1 rounded bg-[#232730] text-zinc-100 font-medium">
+              Workspace
             </span>
             <Link
               href="/accounts"
-              className="px-2.5 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] transition-colors"
+              className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
             >
               Accounts
             </Link>
           </nav>
+
+          {hasMedia && (
+            <>
+              <div className="h-4 w-px bg-[#2a2e37] hidden lg:block" />
+              <div className="hidden lg:flex items-center gap-2 min-w-0">
+                <span className="text-xs font-medium text-zinc-200 truncate max-w-[200px]">
+                  {currentJob?.fileName || selectedFile?.name || 'Untitled Project'}
+                </span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 ${
+                    jobRunning
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : saveState === 'saving'
+                      ? 'bg-blue-500/15 border-blue-500/35 text-blue-300'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  }`}
+                >
+                  {jobRunning
+                    ? `Translating ${currentJob?.percent || 0}%`
+                    : saveState === 'saving'
+                    ? 'Saving...'
+                    : 'Saved'}
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.07] text-[11px] text-zinc-300">
+        {/* Center/Right: Grouped Action Toolbar + Session Controls */}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {hasMedia && (
+            <div className="hidden md:flex items-center gap-1.5 mr-1">
+              {currentJob?.outputs && currentJob.inputType === 'video' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleMuxVideo('mp4')}
+                    disabled={isExportingVideo || isExportingReel || jobRunning}
+                    title="Export MP4 with burned-in Khmer subtitles"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-[11px] font-medium bg-[#1f2229] hover:bg-[#282c36] text-zinc-200 border border-[#2a2e37] disabled:opacity-40 transition-colors"
+                  >
+                    <Video className="w-3.5 h-3.5 text-zinc-400" />
+                    {isExportingVideo ? `Export ${exportProgress?.percent || 0}%` : 'Export MP4'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettingsDrawer(false);
+                      openReelPanel();
+                    }}
+                    disabled={isExportingVideo || isExportingReel || jobRunning}
+                    title="Open 9:16 Reels & Split Episode panel"
+                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-[11px] font-medium border disabled:opacity-40 transition-colors ${
+                      showReelPanel
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'bg-[#1f2229] hover:bg-[#282c36] text-zinc-200 border-[#2a2e37]'
+                    }`}
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    Split / Reels
+                  </button>
+                </>
+              )}
+
+              {isTranslating || jobRunning ? (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 px-3 rounded text-[11px] font-semibold"
+                  onClick={handleCancelJob}
+                >
+                  Stop Job
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  className="h-7 px-3 rounded text-[11px] font-semibold bg-amber-500 text-black hover:bg-amber-400 gap-1.5"
+                  onClick={handleStartTranslate}
+                  disabled={!isReady}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {cues.length > 0 ? 'Re-translate' : 'Translate'}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {/* Gemini Connection Indicator */}
+          <div
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#1f2229] border border-[#2a2e37] text-[11px] text-zinc-300"
+            title={`Gemini status: ${status.label}`}
+          >
             <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`} />
-            <span className="hidden sm:inline">{status.label}</span>
+            <span className="hidden xl:inline">{status.label}</span>
           </div>
+
           {!isReady && (
             <Button
               size="sm"
               onClick={handleLaunchBrowser}
-              className="h-7 px-3 text-xs gap-1.5 bg-white text-black hover:bg-zinc-200 rounded-full font-medium"
+              className="h-7 px-2.5 text-[11px] gap-1.5 bg-amber-500 text-black hover:bg-amber-400 rounded font-semibold"
             >
               <Globe className="w-3.5 h-3.5" />
               Connect
             </Button>
           )}
-          <div className="flex items-center gap-0.5 pl-1">
+
+          <div className="flex items-center gap-0.5 pl-1 border-l border-[#2a2e37]">
             {hasMedia && (
               <button
                 type="button"
-                onClick={handleClearAllJobs}
-                className="p-1.5 rounded-md text-zinc-500 hover:text-red-400 hover:bg-white/[0.05] transition-colors"
-                title="Remove job and start fresh"
+                onClick={() => {
+                  setShowSettingsDrawer((prev) => !prev);
+                  setShowReelPanel(false);
+                }}
+                className={`p-1.5 rounded transition-colors ${
+                  showSettingsDrawer
+                    ? 'bg-[#262a33] text-amber-400'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229]'
+                }`}
+                title="Translation & Recognition Settings"
               >
-                <Trash2 className="w-4 h-4" />
+                <Settings2 className="w-4 h-4" />
               </button>
             )}
             <button
               type="button"
               onClick={handleSyncJobs}
-              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
-              title="Sync latest subtitles"
+              className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+              title="Sync latest subtitles from backend"
             >
               <RotateCw className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handlePeekScreenshot}
-              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
-              title="Preview Gemini tab"
+              className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+              title="Inspect live Gemini browser tab"
             >
               <Eye className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => setShowHelpModal(true)}
+              className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+              title="Keyboard shortcuts & help"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+            {hasMedia && (
+              <button
+                type="button"
+                onClick={() => setShowClearConfirm(true)}
+                className="p-1.5 rounded text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                title="Close current project"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      <main className={`flex-1 w-full ${showReelPanel ? 'max-w-[1460px]' : 'max-w-[1200px]'} mx-auto px-4 sm:px-8 py-6 sm:py-8 flex flex-col transition-all`}>
-        <input
-          ref={srtFileInputRef}
-          type="file"
-          accept=".srt,.vtt"
-          onChange={handleSrtFilePicked}
-          className="hidden"
-        />
-        {!hasMedia ? (
-          /* Calm, Minimalist Upload Workspace */
-          <div className="max-w-2xl w-full mx-auto my-auto py-10 flex flex-col gap-8">
-            <div className="text-center space-y-2">
-              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-                Movie &amp; Donghua Translator
-              </h1>
-              <p className="text-xs sm:text-sm text-zinc-400">
-                Drop a video or subtitle file to translate into natural Khmer and export 9:16 Reels.
-              </p>
-            </div>
+      <input
+        ref={srtFileInputRef}
+        type="file"
+        accept=".srt,.vtt"
+        onChange={handleSrtFilePicked}
+        className="hidden"
+      />
+      <input
+        type="file"
+        id="studioFileInput"
+        className="hidden"
+        accept=".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.srt,.vtt,.ass"
+        onChange={(e) => {
+          if (e.target.files?.[0]) handleFileChange(e.target.files[0]);
+        }}
+      />
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#101216] p-5 sm:p-6 space-y-5">
-              {inputMode === 'upload' ? (
-                <div
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (e.dataTransfer.files?.[0]) handleFileChange(e.dataTransfer.files[0]);
-                  }}
-                  onClick={() => document.getElementById('studioFileInput')?.click()}
-                  className="border border-dashed border-white/[0.14] hover:border-white/35 hover:bg-white/[0.02] rounded-xl py-14 sm:py-16 text-center cursor-pointer transition-all group flex flex-col items-center justify-center gap-3"
-                >
-                  <div className="w-11 h-11 rounded-full bg-white/[0.06] group-hover:bg-white/[0.1] flex items-center justify-center text-zinc-300 group-hover:text-white transition-colors">
-                    <Upload className="w-5 h-5" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-sm font-medium text-zinc-100">
-                      Drop video or subtitle file, or click to browse
-                    </p>
-                    <p className="text-xs text-zinc-500">
-                      MP4, MKV, MOV, WEBM · SRT, VTT, ASS
-                    </p>
-                  </div>
+      {!hasMedia ? (
+        /* Clean Charcoal Project Import Workspace */
+        <main className="flex-1 w-full max-w-2xl mx-auto px-4 sm:px-8 py-10 flex flex-col justify-center gap-6">
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-widest text-amber-400">
+              Chinese to Khmer Production Workspace
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-100">
+              Donghua Translation Studio
+            </h1>
+            <p className="text-xs sm:text-sm text-zinc-400">
+              Import an episode video or subtitle file to translate, align timestamps, review Khmer dialogue, and export finished releases.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-[#2a2e37] bg-[#181a1f] p-5 space-y-5">
+            {inputMode === 'upload' ? (
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (e.dataTransfer.files?.[0]) handleFileChange(e.dataTransfer.files[0]);
+                }}
+                onClick={() => document.getElementById('studioFileInput')?.click()}
+                className="border border-dashed border-[#3a404d] hover:border-amber-500/60 hover:bg-[#1f2229]/60 rounded-lg py-12 text-center cursor-pointer transition-colors group flex flex-col items-center justify-center gap-3"
+              >
+                <div className="w-11 h-11 rounded-lg bg-[#232730] group-hover:bg-amber-500/15 border border-[#323743] flex items-center justify-center text-zinc-300 group-hover:text-amber-400 transition-colors">
+                  <Upload className="w-5 h-5" />
                 </div>
-              ) : (
-                <div className="space-y-2">
-                  <Input
-                    placeholder="/Users/you/Movies/episode.mp4"
-                    value={localPathInput}
-                    onChange={(e) => setLocalPathInput(e.target.value)}
-                    className="h-11 text-xs font-mono bg-[#08090c] border-white/[0.1] text-zinc-100 rounded-xl"
-                  />
-                  <p className="text-[11px] text-zinc-500">
-                    Reads directly from disk — no upload wait for large files.
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-zinc-100">
+                    Drop episode video or subtitle file, or click to browse
                   </p>
-                  {localPathInput.trim() && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {existingSrtInfo && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={isLoadingSrt}
-                          onClick={() =>
-                            handleLoadSrt({
-                              srtPath: existingSrtInfo.srtPath,
-                              label: existingSrtInfo.srtFileName
-                            })
-                          }
-                          className="h-8 px-3 rounded-lg text-xs font-medium bg-amber-400/15 text-amber-300 border border-amber-400/30 hover:bg-amber-400/25 gap-1.5"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          {isLoadingSrt ? 'Loading…' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
-                        </Button>
-                      )}
+                  <p className="text-xs text-zinc-500">
+                    Video: MP4, MKV, MOV, WEBM · Subtitles: SRT, VTT, ASS
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Input
+                  placeholder="/Users/you/Movies/episode.mp4"
+                  value={localPathInput}
+                  onChange={(e) => setLocalPathInput(e.target.value)}
+                  className="h-10 text-xs font-mono bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md"
+                />
+                <p className="text-[11px] text-zinc-500">
+                  Reads directly from approved local media folders with zero upload copy time.
+                </p>
+                {localPathInput.trim() && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {existingSrtInfo && (
                       <Button
                         type="button"
                         size="sm"
-                        variant="outline"
                         disabled={isLoadingSrt}
-                        onClick={() => srtFileInputRef.current?.click()}
-                        className="h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] border-white/[0.1] text-zinc-200 hover:bg-white/[0.08] gap-1.5"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Load SRT &amp; Export
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
-              <input
-                type="file"
-                id="studioFileInput"
-                className="hidden"
-                accept=".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.srt,.vtt,.ass"
-                onChange={(e) => {
-                  if (e.target.files?.[0]) handleFileChange(e.target.files[0]);
-                }}
-              />
-
-              {/* Compact Primary Control (Khmer target locked) */}
-              <div className="space-y-1 pt-1">
-                <label className="text-[11px] text-zinc-500">Khmer dialogue style</label>
-                <Dropdown
-                  value={translationStyle}
-                  onChange={(val) => setTranslationStyle(val as any)}
-                  options={TRANSLATION_STYLE_OPTIONS}
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvanced(!showAdvanced)}
-                  className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 transition-colors"
-                >
-                  <Settings2 className="w-3.5 h-3.5" />
-                  {showAdvanced ? 'Hide options' : 'More options'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInputMode(inputMode === 'upload' ? 'local' : 'upload')}
-                  className="text-zinc-500 hover:text-zinc-300 transition-colors"
-                >
-                  {inputMode === 'upload' ? 'Use local path' : 'Browse file'}
-                </button>
-              </div>
-
-              {showAdvanced && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  className="space-y-3 pt-2"
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-zinc-500">Gemini model</label>
-                      <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-zinc-500">Source recognition</label>
-                      <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-zinc-500">Lines per batch</label>
-                      <Input
-                        type="number"
-                        min={5}
-                        max={60}
-                        value={batchSize}
-                        onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
-                        className="h-9 bg-[#08090c] border-white/[0.09] text-zinc-100 rounded-lg text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-zinc-500">Clip length (sec)</label>
-                      <Input
-                        type="number"
-                        min={60}
-                        max={360}
-                        value={audioChunkDurationSec}
-                        onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
-                        className="h-9 bg-[#08090c] border-white/[0.09] text-zinc-100 rounded-lg text-xs"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">Character names / glossary</label>
-                    <Textarea
-                      placeholder="e.g. Wang Lin, Xu Mu, Yao Yun"
-                      rows={2}
-                      value={movieContext}
-                      onChange={(e) => setMovieContext(e.target.value)}
-                      className="bg-[#08090c] border-white/[0.09] text-zinc-100 rounded-lg text-xs"
-                    />
-                  </div>
-                </motion.div>
-              )}
-            </div>
-          </div>
-        ) : (
-          /* Focused Cinema Workspace — True 2-Side Split when 9:16 Reel panel is open (Zero Overlap!) */
-          <div className={`w-full grid grid-cols-1 ${showReelPanel ? 'lg:grid-cols-12 gap-6 items-start' : ''}`}>
-          <div className={`flex flex-col gap-5 min-w-0 ${showReelPanel ? 'lg:col-span-8' : 'w-full'}`}>
-            {/* Clean Top Action Bar */}
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="min-w-0">
-                <h1 className="text-base font-semibold text-white truncate">
-                  {currentJob?.fileName || selectedFile?.name || 'Active Movie'}
-                </h1>
-                <p className="text-xs text-zinc-500 flex items-center gap-2 mt-0.5">
-                  <span>
-                    {currentJob?.status === 'completed'
-                      ? `${cues.length} lines · Synced`
-                      : jobRunning
-                      ? `Translating · ${currentJob?.percent || 0}%`
-                      : currentJob?.status === 'error'
-                      ? 'Paused — click Re-translate to resume'
-                      : currentJob?.status === 'cancelled'
-                      ? 'Stopped'
-                      : 'Ready to translate'}
-                  </span>
-                  {activeCueIndex !== null && cues.length > 0 && (
-                    <span className="font-mono text-zinc-400">
-                      · #{activeCueIndex + 1}
-                    </span>
-                  )}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSettingsDrawer((prev) => !prev);
-                    setShowReelPanel(false);
-                  }}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border transition-colors ${
-                    showSettingsDrawer
-                      ? 'bg-white/[0.1] text-white border-white/20'
-                      : 'bg-white/[0.03] text-zinc-300 border-white/[0.08] hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <Settings2 className="w-3.5 h-3.5" />
-                  Settings
-                </button>
-
-                {currentJob?.outputs?.srtUrl && (
-                  <a
-                    href={currentJob.outputs.srtUrl}
-                    download
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    SRT
-                  </a>
-                )}
-
-                {!jobRunning && (
-                  <>
-                    {existingSrtInfo && (
-                      <button
-                        type="button"
                         onClick={() =>
                           handleLoadSrt({
                             srtPath: existingSrtInfo.srtPath,
                             label: existingSrtInfo.srtFileName
                           })
                         }
-                        disabled={isLoadingSrt || isExportingVideo || isExportingReel}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-amber-400/15 text-amber-300 border border-amber-400/30 hover:bg-amber-400/25 disabled:opacity-40 transition-colors"
-                        title={`Load ${existingSrtInfo.srtFileName} (${existingSrtInfo.cueCount} lines) without re-translating`}
+                        className="h-8 px-3 rounded-md text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 gap-1.5"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        {isLoadingSrt ? 'Loading…' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
-                      </button>
+                        {isLoadingSrt ? 'Loading...' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
+                      </Button>
                     )}
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isLoadingSrt}
                       onClick={() => srtFileInputRef.current?.click()}
-                      disabled={isLoadingSrt || isExportingVideo || isExportingReel}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] disabled:opacity-40 transition-colors"
-                      title="Pick an .srt or .vtt file from disk and load it onto this video without re-translating"
+                      className="h-8 px-3 rounded-md text-xs font-medium bg-[#1f2229] border-[#2a2e37] text-zinc-200 hover:bg-[#262a33] gap-1.5"
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      Load SRT
-                    </button>
-                  </>
-                )}
-
-                {currentJob?.outputs && currentJob.inputType === 'video' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleMuxVideo()}
-                      disabled={isExportingVideo || isExportingReel || jobRunning}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] disabled:opacity-40 transition-colors"
-                      title="Export MP4 with burned-in Khmer subtitles"
-                    >
-                      <Video className="w-3.5 h-3.5" />
-                      {isExportingVideo
-                        ? `MP4 ${exportProgress?.percent ? `${exportProgress.percent}%` : '…'}`
-                        : 'MP4'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowSettingsDrawer(false);
-                        openReelPanel();
-                      }}
-                      disabled={isExportingVideo || isExportingReel || jobRunning}
-                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border disabled:opacity-40 transition-colors ${
-                        showReelPanel
-                          ? 'bg-white/[0.12] text-white border-white/25'
-                          : 'bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border-white/[0.08]'
-                      }`}
-                      title="Export 9:16 Reel or Split Episode into 3–5 Parts"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {isExportingReel ? 'Exporting…' : 'Reel / Split Parts'}
-                    </button>
-                  </>
-                )}
-
-                {/* Single Clear Primary Action */}
-                {isTranslating || jobRunning ? (
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    className="h-8 px-3.5 rounded-lg text-xs font-medium"
-                    onClick={handleCancelJob}
-                  >
-                    Stop
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    className="h-8 px-4 rounded-lg text-xs font-medium bg-white text-black hover:bg-zinc-200 gap-1.5"
-                    onClick={handleStartTranslate}
-                    disabled={!isReady}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {cues.length > 0 ? 'Re-translate' : 'Translate'}
-                  </Button>
+                      Load SRT &amp; Open Studio
+                    </Button>
+                  </div>
                 )}
               </div>
+            )}
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-zinc-400">Khmer Dialogue Style</label>
+              <Dropdown
+                value={translationStyle}
+                onChange={(val) => setTranslationStyle(val as any)}
+                options={TRANSLATION_STYLE_OPTIONS}
+              />
             </div>
 
-            {/* Collapsible Settings Drawer (Hidden by default to keep workspace calm) */}
-            {showSettingsDrawer && (
-              <div className="rounded-xl border border-white/[0.08] bg-[#101216] p-4 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="flex items-center justify-between pt-3 border-t border-[#2a2e37] text-xs">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced(!showAdvanced)}
+                className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 transition-colors"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                {showAdvanced ? 'Hide advanced options' : 'Advanced translation options'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInputMode(inputMode === 'upload' ? 'local' : 'upload')}
+                className="text-zinc-400 hover:text-amber-300 transition-colors"
+              >
+                {inputMode === 'upload' ? 'Open from local path' : 'Browse file instead'}
+              </button>
+            </div>
+
+            {showAdvanced && (
+              <div className="space-y-3 pt-2 border-t border-[#232730]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">Khmer dialogue style</label>
-                    <Dropdown value={translationStyle} onChange={(val) => setTranslationStyle(val as any)} options={TRANSLATION_STYLE_OPTIONS} />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">Gemini model</label>
+                    <label className="text-[11px] text-zinc-400">Gemini Model</label>
                     <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">Recognition</label>
+                    <label className="text-[11px] text-zinc-400">Source Recognition</label>
                     <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
                   </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="text-[11px] text-zinc-500">
-                      Character names / glossary {currentJob?.episodeGlossary ? '(auto-detected)' : ''}
-                    </label>
-                    <Input
-                      placeholder="Auto-analyzed before translate, or type custom names (e.g. Wang Lin -> វ៉ាងលីន)"
-                      value={movieContext || currentJob?.episodeGlossary?.split('\n').slice(0, 6).join(', ') || ''}
-                      onChange={(e) => setMovieContext(e.target.value)}
-                      className="h-8 bg-[#08090c] border-white/[0.08] text-zinc-100 rounded-lg text-xs"
-                    />
-                  </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">Batch lines</label>
+                    <label className="text-[11px] text-zinc-400">Lines per Batch</label>
                     <Input
                       type="number"
                       min={5}
                       max={60}
                       value={batchSize}
                       onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
-                      className="h-8 bg-[#08090c] border-white/[0.08] text-zinc-100 rounded-lg text-xs"
+                      className="h-9 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md text-xs"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">Clip sec</label>
+                    <label className="text-[11px] text-zinc-400">Audio Chunk (sec)</label>
                     <Input
                       type="number"
                       min={60}
                       max={360}
                       value={audioChunkDurationSec}
                       onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
-                      className="h-8 bg-[#08090c] border-white/[0.08] text-zinc-100 rounded-lg text-xs"
+                      className="h-9 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md text-xs"
                     />
                   </div>
                 </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">Character Names / Episode Glossary</label>
+                  <Textarea
+                    placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> វិមានរន្ទះ"
+                    rows={2}
+                    value={movieContext}
+                    onChange={(e) => setMovieContext(e.target.value)}
+                    className="bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md text-xs font-khmer"
+                  />
+                </div>
               </div>
             )}
+          </div>
+        </main>
+      ) : (
+        /* Full Desktop NLE Workspace: Left Media Sidebar | Center Video + Bottom Timeline | Right Subtitle Editor */
+        <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+          {showMediaSidebar && (
+            <StudioMediaSidebar
+              fileName={currentJob?.fileName || selectedFile?.name || 'Active Project'}
+              inputType={currentJob?.inputType || (hasVideo ? 'video' : 'subtitle')}
+              durationSec={videoDurationSec}
+              cues={normalizedStudioCues}
+              jobStatus={currentJob?.status}
+              jobRunning={jobRunning}
+              srtUrl={currentJob?.outputs?.srtUrl}
+              muxedVideoUrl={currentJob?.outputs?.muxedVideoUrl}
+              existingSrtInfo={existingSrtInfo}
+              translationStyle={translationStyle}
+              selectedModel={selectedModel}
+              hasGlossary={Boolean(movieContext.trim() || currentJob?.episodeGlossary)}
+              isLoadingSrt={isLoadingSrt}
+              isExportingVideo={isExportingVideo}
+              isExportingReel={isExportingReel}
+              onImportMedia={() => document.getElementById('studioFileInput')?.click()}
+              onLoadSrtClick={() => srtFileInputRef.current?.click()}
+              onUseSavedSrt={() => {
+                if (existingSrtInfo) {
+                  handleLoadSrt({
+                    srtPath: existingSrtInfo.srtPath,
+                    label: existingSrtInfo.srtFileName
+                  });
+                }
+              }}
+              onOpenSettings={() => {
+                setShowSettingsDrawer((prev) => !prev);
+                setShowReelPanel(false);
+              }}
+              onExportMp4={() => handleMuxVideo('mp4')}
+              onExportMkv={() => handleMuxVideo('mkv')}
+              onOpenReelPanel={() => {
+                setShowSettingsDrawer(false);
+                openReelPanel();
+              }}
+              onSyncTiming={handleAlignVoice}
+              aligningVoice={aligningVoice}
+            />
+          )}
 
-            {/* Slim Progress Bar (only when active) */}
+          {/* Center Column: Progress / Settings Banner + Video Monitor + Multi-Track Timeline */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#121316]">
+            {/* Persistent Job / Export Progress Strip */}
             {(jobRunning || exportProgress) && (
-              <div className="rounded-xl border border-white/[0.07] bg-[#101216] px-4 py-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-300 truncate">
-                    {exportProgress ? exportProgress.message : currentJob?.message || 'Working…'}
+              <div className="px-3 py-2 border-b border-[#2a2e37] bg-[#181a1f] space-y-1 flex-shrink-0">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-200 truncate">
+                    {exportProgress ? exportProgress.message : currentJob?.message || 'Processing...'}
                   </span>
-                  <span className="font-mono text-zinc-400">
+                  <span className="font-mono text-amber-400 ml-2">
                     {exportProgress ? exportProgress.percent : currentJob?.percent || 0}%
                   </span>
                 </div>
@@ -2115,265 +2237,157 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {/* Sticky Cinema Video Stage (stays pinned in place while scrolling subtitles) */}
-            <div className="sticky top-16 z-30 rounded-2xl overflow-hidden border border-white/[0.08] bg-black shadow-2xl shadow-black/70 aspect-video max-h-[54vh] w-full flex items-center justify-center">
-              {hasVideo ? (
-                <>
-                  <video
-                    ref={videoRef}
-                    controls
-                    playsInline
-                    className="w-full h-full object-contain"
-                    src={currentJob?.id ? `/api/jobs/${currentJob.id}/video-stream` : previewUrl || undefined}
-                    onTimeUpdate={handleVideoTimeUpdate}
-                    onSeeked={handleVideoSeeked}
-                    onPlay={handleVideoPlay}
-                    onPause={handleVideoPause}
-                    onEnded={handleVideoPause}
-                  />
-                  {activeSubtitle && (
-                    <div className="absolute bottom-12 inset-x-4 text-center pointer-events-none">
-                      <div className="inline-block bg-black/80 backdrop-blur-md px-4 sm:px-5 py-2 rounded-xl border border-white/10 max-w-3xl">
-                        <div className="font-khmer text-amber-300 font-medium text-base sm:text-xl md:text-2xl leading-[1.65]">
-                          {activeSubtitle.translatedText || activeSubtitle.text}
-                        </div>
-                        {showBilingualOverlay &&
-                          activeSubtitle.text &&
-                          activeSubtitle.translatedText &&
-                          activeSubtitle.text !== activeSubtitle.translatedText && (
-                            <div className="text-zinc-300/85 text-xs sm:text-sm font-sans mt-0.5">
-                              {activeSubtitle.text}
-                            </div>
-                          )}
-                      </div>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="text-center text-zinc-600">
-                  <Video className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  <p className="text-xs">Your movie will play here</p>
-                </div>
-              )}
-            </div>
-
-            {/* Calm, Borderless Subtitle Timeline */}
-            <div className="rounded-2xl border border-white/[0.08] bg-[#101216] overflow-hidden">
-              <div className="px-4 sm:px-5 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-xs font-medium text-zinc-200">Subtitles</span>
-                  {cues.length > 0 && (
-                    <span className="text-[11px] font-mono text-zinc-500">{cues.length}</span>
-                  )}
-                </div>
-
-                {cues.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    <div className="relative w-44 sm:w-56">
-                      <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2" />
-                      <input
-                        type="text"
-                        value={subtitleSearch}
-                        onChange={(e) => setSubtitleSearch(e.target.value)}
-                        placeholder="Search…"
-                        className="w-full h-7 bg-[#08090c] border border-white/[0.08] rounded-lg pl-8 pr-7 text-xs text-zinc-200 focus:outline-none focus:border-white/25 placeholder:text-zinc-600"
-                      />
-                      {subtitleSearch && (
-                        <button
-                          onClick={() => setSubtitleSearch('')}
-                          className="absolute right-2 top-1.5 text-zinc-500 hover:text-zinc-300"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowTimelineTools((prev) => !prev)}
-                      className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                        showTimelineTools
-                          ? 'bg-white/[0.1] text-white border-white/20'
-                          : 'bg-transparent text-zinc-400 border-white/[0.08] hover:text-zinc-200'
-                      }`}
-                    >
-                      Tools
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Secondary Timeline Tools (Collapsible — keeps default reading view clean) */}
-              {showTimelineTools && cues.length > 0 && (
-                <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.06] bg-[#0b0c10] flex flex-wrap items-center gap-2 text-[11px]">
+            {/* Collapsible Settings Drawer */}
+            {showSettingsDrawer && (
+              <div className="border-b border-[#2a2e37] bg-[#181a1f] p-3.5 space-y-3 flex-shrink-0">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Translation &amp; Recognition Settings
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setShowBilingualOverlay((prev) => !prev)}
-                    className={`h-7 px-2.5 rounded-md border transition-colors ${
-                      showBilingualOverlay
-                        ? 'bg-white/[0.1] text-white border-white/20'
-                        : 'text-zinc-400 border-white/[0.08] hover:text-zinc-200'
-                    }`}
+                    onClick={() => setShowSettingsDrawer(false)}
+                    className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-[#262a33]"
                   >
-                    {showBilingualOverlay ? 'Bilingual: On' : 'Bilingual: Off'}
+                    <X className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setAutoFollowCues((prev) => !prev)}
-                    className={`h-7 px-2.5 rounded-md border transition-colors ${
-                      autoFollowCues
-                        ? 'bg-white/[0.1] text-white border-white/20'
-                        : 'text-zinc-400 border-white/[0.08] hover:text-zinc-200'
-                    }`}
-                  >
-                    {autoFollowCues ? 'Auto-scroll: On' : 'Auto-scroll: Off'}
-                  </button>
-                  {currentJob?.id && currentJob.inputType === 'video' && (
-                    <button
-                      type="button"
-                      onClick={handleAlignVoice}
-                      disabled={aligningVoice || jobRunning}
-                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/[0.08] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
-                    >
-                      {aligningVoice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3" />}
-                      {aligningVoice ? 'Syncing…' : 'Sync Timing'}
-                    </button>
-                  )}
-                  <div className="inline-flex items-center h-7 rounded-md border border-white/[0.08] font-mono overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => handleShiftCuesTiming(-200)}
-                      className="px-2 h-full text-zinc-400 hover:text-white hover:bg-white/[0.06]"
-                    >
-                      -0.2s
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => timingOffsetMs !== 0 && handleShiftCuesTiming(-timingOffsetMs)}
-                      className="px-2 h-full border-x border-white/[0.08] text-zinc-400 hover:text-white"
-                    >
-                      {timingOffsetMs === 0 ? '0.0s' : `${timingOffsetMs > 0 ? '+' : ''}${(timingOffsetMs / 1000).toFixed(1)}s`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleShiftCuesTiming(200)}
-                      className="px-2 h-full text-zinc-400 hover:text-white hover:bg-white/[0.06]"
-                    >
-                      +0.2s
-                    </button>
-                  </div>
-                  {currentJob?.id && (
-                    <button
-                      type="button"
-                      onClick={handlePolishTranslation}
-                      disabled={polishingTranslation || jobRunning || currentJob?.phase === 'polishing_khmer' || !isReady}
-                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/[0.08] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
-                    >
-                      <Sparkles className={`w-3 h-3 ${polishingTranslation ? 'animate-spin' : ''}`} />
-                      {polishingTranslation ? 'Polishing…' : 'Modernize Khmer'}
-                    </button>
-                  )}
                 </div>
-              )}
-
-              <div ref={cueListRef} className="relative max-h-[540px] overflow-y-auto divide-y divide-white/[0.04] scroll-smooth">
-                {filteredCues.length > 0 ? (
-                  filteredCues.map(({ cue, idx }) => {
-                    const active = activeCueIndex === idx;
-                    const isRetranslating = retranslatingIndex === idx;
-                    const rowLines = Math.min(4, Math.max(1, Math.ceil((cue.translatedText || '').length / 64)));
-                    return (
-                      <div
-                        key={idx}
-                        data-idx={idx}
-                        className={`flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-4 px-4 sm:px-5 py-3 group transition-colors ${
-                          active ? 'bg-white/[0.05]' : 'hover:bg-white/[0.02]'
-                        }`}
-                      >
-                        <button
-                          onClick={() => jumpToCue(cue, idx)}
-                          className={`font-mono text-[11px] flex items-center gap-1.5 pt-1 flex-shrink-0 sm:w-20 transition-colors ${
-                            active ? 'text-white font-medium' : 'text-zinc-500 hover:text-zinc-200'
-                          }`}
-                          title="Jump to timestamp"
-                        >
-                          <Play className="w-2.5 h-2.5 fill-current opacity-70" />
-                          {(cue.startTime || '00:00:00').slice(0, 8)}
-                        </button>
-
-                        <div className="flex-1 min-w-0 space-y-0.5">
-                          <textarea
-                            rows={rowLines}
-                            value={cue.translatedText || ''}
-                            onChange={(e) => handleCueChange(idx, e.target.value)}
-                            className="w-full bg-transparent focus:bg-[#08090c] rounded-md px-1.5 py-0.5 text-[15px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none focus:ring-1 focus:ring-white/20 resize-none placeholder:text-zinc-600"
-                            placeholder="Waiting for translation…"
-                          />
-                          <input
-                            type="text"
-                            value={cue.text || ''}
-                            onChange={(e) => handleOriginalTextChange(idx, e.target.value)}
-                            className="w-full bg-transparent focus:bg-[#08090c] rounded px-1.5 py-0.5 text-[11px] text-zinc-500 focus:text-zinc-300 focus:outline-none"
-                            placeholder="Original line…"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-1 pt-0.5 flex-shrink-0 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                          <button
-                            onClick={() => handleRetranslateCue(idx)}
-                            disabled={isRetranslating}
-                            className={`p-1.5 rounded-md text-zinc-500 hover:text-white hover:bg-white/[0.07] transition-colors ${
-                              isRetranslating ? 'animate-spin text-white' : ''
-                            }`}
-                            title="Refine Khmer"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleRetranslateCue(idx, 'simple')}
-                            disabled={isRetranslating}
-                            className="p-1.5 rounded-md text-zinc-500 hover:text-white hover:bg-white/[0.07] transition-colors"
-                            title="Shorten line"
-                          >
-                            <Zap className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-14 text-center text-zinc-600">
-                    <FileText className="w-6 h-6 mb-2 opacity-40" />
-                    <p className="text-xs">
-                      {cues.length > 0 ? 'No matching lines' : 'Subtitles will appear here'}
-                    </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Khmer Style</label>
+                    <Dropdown value={translationStyle} onChange={(val) => setTranslationStyle(val as any)} options={TRANSLATION_STYLE_OPTIONS} />
                   </div>
-                )}
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Gemini Model</label>
+                    <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Recognition Mode</label>
+                    <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[10px] text-zinc-400">
+                      Episode Glossary {currentJob?.episodeGlossary ? '(auto-detected)' : ''}
+                    </label>
+                    <Input
+                      placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> វិមានរន្ទះ"
+                      value={movieContext || currentJob?.episodeGlossary?.split('\n').slice(0, 6).join(', ') || ''}
+                      onChange={(e) => setMovieContext(e.target.value)}
+                      className="h-8 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded text-xs font-khmer"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Batch Lines</label>
+                    <Input
+                      type="number"
+                      min={5}
+                      max={60}
+                      value={batchSize}
+                      onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
+                      className="h-8 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-400">Chunk Sec</label>
+                    <Input
+                      type="number"
+                      min={60}
+                      max={360}
+                      value={audioChunkDurationSec}
+                      onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
+                      className="h-8 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded text-xs"
+                    />
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* Center Video Preview Monitor */}
+            <StudioVideoPlayer
+              videoRef={videoRef}
+              src={currentJob?.id ? `/api/jobs/${currentJob.id}/video-stream` : previewUrl || undefined}
+              hasVideo={Boolean(hasVideo)}
+              isPlaying={isVideoPlaying}
+              currentTimeSec={currentTimeSec}
+              durationSec={videoDurationSec}
+              activeSubtitle={activeStudioCue}
+              showBilingualOverlay={showBilingualOverlay}
+              onToggleBilingual={() => setShowBilingualOverlay((prev) => !prev)}
+              onTimeUpdate={handleVideoTimeUpdate}
+              onSeeked={handleVideoSeeked}
+              onPlay={handleVideoPlay}
+              onPause={handleVideoPause}
+              onLoadedMetadata={(dur) => setVideoDurationSec(dur)}
+              onSeek={handleSeekVideo}
+            />
+
+            {/* Bottom Multi-Track Editing Timeline */}
+            <StudioTimeline
+              fileName={currentJob?.fileName || selectedFile?.name || 'Episode'}
+              durationSec={videoDurationSec}
+              currentTimeSec={currentTimeSec}
+              cues={normalizedStudioCues}
+              activeCueIndex={activeCueIndex}
+              timingOffsetMs={timingOffsetMs}
+              aligningVoice={aligningVoice}
+              polishingTranslation={polishingTranslation}
+              repairingTiming={repairingTiming}
+              jobRunning={jobRunning}
+              isVideo={Boolean(hasVideo)}
+              isGeminiReady={Boolean(isReady)}
+              onSeek={handleSeekVideo}
+              onSelectCue={(cue, idx) => jumpToCue(cue, idx)}
+              onShiftTiming={handleShiftCuesTiming}
+              onAlignVoice={handleAlignVoice}
+              onRepairTiming={handleRepairTiming}
+              onPolishTranslation={handlePolishTranslation}
+            />
           </div>
 
-          {/* RIGHT SIDE (2-Column Split): Smart 9:16 Reel Export Studio — Full Preview Always Visible */}
-          {showReelPanel && currentJob?.inputType === 'video' && (
-            <aside className="lg:col-span-4 rounded-2xl border border-white/[0.08] bg-[#101216] flex flex-col">
+          {/* Right Sidebar: Subtitle Editor OR Smart 9:16 Reel / Split Parts Drawer */}
+          {!showReelPanel ? (
+            <StudioSubtitleEditor
+              cueListRef={cueListRef}
+              cues={normalizedStudioCues}
+              activeCueIndex={activeCueIndex}
+              retranslatingIndex={retranslatingIndex}
+              subtitleSearch={subtitleSearch}
+              autoFollowCues={autoFollowCues}
+              onSearchChange={setSubtitleSearch}
+              onToggleAutoFollow={() => setAutoFollowCues((prev) => !prev)}
+              onJumpToCue={(cue, idx) => jumpToCue(cue, idx)}
+              onCueTextChange={handleCueChange}
+              onOriginalTextChange={handleOriginalTextChange}
+              onCueTimestampChange={handleCueTimestampChange}
+              onRetranslateCue={handleRetranslateCue}
+            />
+          ) : (
+            currentJob?.inputType === 'video' && (
+            <aside className="w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 border-t lg:border-t-0 lg:border-l border-[#2a2e37] bg-[#181a1f] flex flex-col overflow-hidden">
               {/* Drawer Header */}
-              <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2 flex-shrink-0">
-                <span className="text-xs font-semibold text-white">Smart 9:16 Reel Export</span>
+              <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                  Reels &amp; Split Episode
+                </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleSuggestSmartReels}
                     disabled={isSuggestingReels || jobRunning}
-                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[11px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white border border-white/[0.12] disabled:opacity-40 transition-colors"
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded text-[10px] font-medium bg-[#232730] hover:bg-[#2c313d] text-zinc-100 border border-[#323743] disabled:opacity-40 transition-colors"
                   >
-                    {isSuggestingReels ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                    {isSuggestingReels ? 'Finding…' : 'Auto-Pick'}
+                    {isSuggestingReels ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3 text-amber-400" />}
+                    {isSuggestingReels ? 'Finding...' : 'Auto-Pick'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowReelPanel(false)}
-                    className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05]"
+                    title="Back to Subtitle Editor"
+                    className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#262a33]"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -2669,10 +2683,93 @@ export default function DashboardPage() {
                 )}
               </div>
             </aside>
+            )
           )}
+        </main>
+      )}
+
+      {/* Confirmation Dialog for Destructive Project Clear */}
+      {showClearConfirm && (
+        <div
+          onClick={() => setShowClearConfirm(false)}
+          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-lg border border-[#2a2e37] bg-[#181a1f] p-5 shadow-2xl space-y-4"
+          >
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-zinc-100">Close Current Project?</h3>
+              <p className="text-xs text-zinc-400">
+                This clears the active session from the workspace. Previously exported SRT and video files in <code className="text-zinc-300">data/outputs</code> are preserved.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShowClearConfirm(false)}
+                className="h-8 text-xs bg-[#1f2229] border-[#2a2e37] text-zinc-200 hover:bg-[#262a33]"
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => {
+                  setShowClearConfirm(false);
+                  handleClearAllJobs();
+                }}
+                className="h-8 text-xs"
+              >
+                Close Project
+              </Button>
+            </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts & Workspace Help Modal */}
+      {showHelpModal && (
+        <div
+          onClick={() => setShowHelpModal(false)}
+          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-lg border border-[#2a2e37] bg-[#181a1f] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-[#2a2e37] pb-2.5">
+              <h3 className="text-sm font-semibold text-zinc-100">Studio Shortcuts &amp; Workflow</h3>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#262a33]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs text-zinc-300">
+              <div className="flex items-center justify-between py-1 border-b border-[#232730]">
+                <span>Play / Pause Video</span>
+                <kbd className="px-2 py-0.5 rounded bg-[#121316] border border-[#2a2e37] font-mono text-[10px]">Space</kbd>
+              </div>
+              <div className="flex items-center justify-between py-1 border-b border-[#232730]">
+                <span>Jump to Subtitle Segment</span>
+                <span className="text-zinc-400">Click #index or timeline block</span>
+              </div>
+              <div className="flex items-center justify-between py-1 border-b border-[#232730]">
+                <span>Edit Timestamps</span>
+                <span className="text-zinc-400">Edit start/end fields in Subtitle Editor</span>
+              </div>
+              <div className="flex items-center justify-between py-1">
+                <span>Auto-Repair Overlaps &amp; QC</span>
+                <span className="text-zinc-400">Click Repair Timing in Timeline</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Clean In-App Popup Modal (replaces browser alert) */}
       <AnimatePresence>
