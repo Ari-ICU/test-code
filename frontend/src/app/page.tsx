@@ -169,6 +169,21 @@ const DEFAULT_MODEL_OPTIONS: DropdownOption[] = [
   }
 ];
 
+function getDirectBackendUrl(): string {
+  if (process.env.NEXT_PUBLIC_BACKEND_URL) {
+    return process.env.NEXT_PUBLIC_BACKEND_URL.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined') {
+    const h = window.location.hostname;
+    if (h === 'localhost' || h === '127.0.0.1') {
+      return `${window.location.protocol}//${h}:3456`;
+    }
+    // Over Cloudflare Tunnel / remote domains, use same-origin Next.js /api rewrite with HttpOnly session cookie
+    return '';
+  }
+  return 'http://localhost:3456';
+}
+
 async function parseJsonSafely<T = any>(res: Response, defaultError = 'Request failed'): Promise<T> {
   if (!res.ok) {
     let errMsg = `${defaultError} (${res.status})`;
@@ -1137,9 +1152,10 @@ export default function DashboardPage() {
     if (!currentJob || isSuggestingReels) return;
     setIsSuggestingReels(true);
     try {
-      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const backendDirect = getDirectBackendUrl();
       const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/suggest-reels`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: selectedModel })
       });
@@ -1238,8 +1254,8 @@ export default function DashboardPage() {
     if (isPickingFolder) return;
     setIsPickingFolder(true);
     try {
-      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
-      const res = await fetch(`${backendDirect}/api/jobs/pick-folder`, { method: 'POST' });
+      const backendDirect = getDirectBackendUrl();
+      const res = await fetch(`${backendDirect}/api/jobs/pick-folder`, { method: 'POST', credentials: 'include' });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showPopup(
@@ -1267,9 +1283,10 @@ export default function DashboardPage() {
     setIsExportingReel(true);
     setExportProgress({ percent: 5, message: 'Exporting 9:16 Facebook Reel...' });
     try {
-      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const backendDirect = getDirectBackendUrl();
       const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/export-reel`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           startTime: reelStart,
@@ -1313,7 +1330,7 @@ export default function DashboardPage() {
   const handleExportAllSmartReels = async () => {
     if (!currentJob || isExportingReel || smartReelClips.length === 0) return;
     setIsExportingReel(true);
-    const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+    const backendDirect = getDirectBackendUrl();
     let exportedCount = 0;
     try {
       for (let i = 0; i < smartReelClips.length; i++) {
@@ -1368,9 +1385,10 @@ export default function DashboardPage() {
       message: `Splitting episode into ${splitPartCount} sequential parts (${splitAspect})...`
     });
     try {
-      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const backendDirect = getDirectBackendUrl();
       const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/export-parts`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           partCount: splitPartCount,

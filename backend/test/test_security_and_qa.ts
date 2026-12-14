@@ -15,7 +15,13 @@ import { resetRateLimitsForTest } from '../src/security/security.middleware';
 import { parseByteRangeHeader } from '../src/security/media-streamer';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { parseSubtitles, formatCuesToSrt, validateSrtContent } = require('../src/engine/subtitleParser');
+const {
+  parseSubtitles,
+  formatCuesToSrt,
+  formatCuesToVtt,
+  validateSrtContent,
+  validateVttContent
+} = require('../src/engine/subtitleParser');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { detectTranslationIssues, isSoundEffectCue } = require('../src/engine/khmerUtils');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -255,17 +261,69 @@ async function runAllTests() {
     assert.strictEqual(authedWithCookie.status, 200);
     pass('Session login issues HttpOnly cookie and authenticates API requests');
 
-    // WebSocket auth & origin check
+    // Query-string tokens must NOT be accepted (prevent URL/log token exposure)
+    const queryTokenRes = await httpRequest(port, 'GET', `/api/jobs?token=${TEST_TOKEN}`);
+    assert.strictEqual(queryTokenRes.status, 401, 'Query-string ?token= must be rejected (401)');
+    pass('Query-string ?token= authentication is rejected to prevent URL/log secret exposure');
+
+    // WebSocket auth & origin check (cookie or header auth, never query-string token)
     const wsUnauth = await rawWsUpgrade(port, '/');
     assert.ok(wsUnauth.includes('401'), `Expected 401 on unauth WS upgrade, got: ${wsUnauth}`);
+    const wsQueryTok = await rawWsUpgrade(port, `/?token=${TEST_TOKEN}`);
+    assert.ok(wsQueryTok.includes('401'), `Expected 401 on query-token WS upgrade, got: ${wsQueryTok}`);
     const wsBadOrigin = await rawWsUpgrade(port, '/', {
-      Authorization: `Bearer ${TEST_TOKEN}`,
+      Cookie: cookieHeader,
       Origin: 'https://evil.example'
     });
     assert.ok(wsBadOrigin.includes('403'), `Expected 403 on untrusted WS origin, got: ${wsBadOrigin}`);
-    const wsOk = await rawWsUpgrade(port, `/?token=${TEST_TOKEN}`);
-    assert.ok(wsOk.includes('101'), `Expected 101 on valid WS upgrade, got: ${wsOk}`);
-    pass('WebSocket upgrade enforces auth token and trusted origin');
+    const wsOk = await rawWsUpgrade(port, '/', { Cookie: cookieHeader });
+    assert.ok(wsOk.includes('101'), `Expected 101 on valid cookie WS upgrade, got: ${wsOk}`);
+    pass('WebSocket upgrade enforces HttpOnly session cookie/header auth and trusted origin');
+
+    // Cloudflare Tunnel remote enforcement & loopback-only pick-folder check
+    process.env.STUDIO_REQUIRE_AUTH_LOCAL = 'false';
+    const cfUnauth = await httpRequest(port, 'GET', '/api/jobs', {
+      'CF-Connecting-IP': '203.0.113.55',
+      'CF-Ray': '8a1b2c3d4e5f-SIN'
+    });
+    assert.strictEqual(cfUnauth.status, 401, 'Cloudflare Tunnel traffic must require auth even when local dev bypass is on');
+    const cfPickFolder = await httpRequest(port, 'POST', '/api/jobs/pick-folder', {
+      ...authHeaders,
+      'CF-Connecting-IP': '203.0.113.55',
+      'CF-Ray': '8a1b2c3d4e5f-SIN'
+    });
+    assert.strictEqual(cfPickFolder.status, 403, 'Host OS folder picker must be forbidden over Cloudflare Tunnel');
+    process.env.STUDIO_REQUIRE_AUTH_LOCAL = 'true';
+    pass('Cloudflare Tunnel requests always require auth and block host OS folder picker (403)');
+
+    // Rate limiting + proxy header spoofing prevention
+    process.env.STUDIO_DISABLE_RATE_LIMIT = 'false';
+    resetRateLimitsForTest();
+    let hit429 = false;
+    let retryAfterHeader: string | undefined;
+    for (let i = 0; i < 25; i++) {
+      const rlRes = await httpRequest(
+        port,
+        'POST',
+        '/api/auth/login',
+        {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': `198.51.100.${i + 1}`,
+          'CF-Connecting-IP': `198.51.100.${i + 1}`
+        },
+        JSON.stringify({ token: 'wrong-token' })
+      );
+      if (rlRes.status === 429) {
+        hit429 = true;
+        retryAfterHeader = String(rlRes.headers['retry-after'] || '');
+        break;
+      }
+    }
+    process.env.STUDIO_DISABLE_RATE_LIMIT = 'true';
+    resetRateLimitsForTest();
+    assert.strictEqual(hit429, true, 'Rate limiter must enforce 429 even when client spoofs X-Forwarded-For/CF-Connecting-IP');
+    assert.ok(Number(retryAfterHeader) >= 1, '429 response must include valid Retry-After header');
+    pass('Rate limiter enforces 429 + Retry-After and resists spoofed proxy headers');
 
     // Path traversal & symlink escape protection
     const traversalLocal = await httpRequest(
@@ -503,15 +561,54 @@ async function runAllTests() {
     assert.ok(qcBad.checks.dialogueIntegrity.uncoveredVadCount >= 1, 'Missing dialogue burst must be detected');
     pass('Translation QA detects empty, duplicate, missing, CJK punctuation leak, and preserves allowed terms & SFX');
 
-    // Phase 4: Subtitle Parsing, Export & Validation Tests
-    console.log('\n[4/5] Running Phase 4 Subtitle Timing & SRT Validation Tests...');
-    const rawSrt = formatCuesToSrt([
+    // Donghua repeatable evaluation dataset verification
+    const evalDataset = JSON.parse(
+      fs.readFileSync(path.join(__dirname, 'fixtures', 'donghua_eval_dataset.json'), 'utf8')
+    );
+    const datasetQc = runFullQualityControl(evalDataset.validEpisodeCues, {
+      episodeGlossary: evalDataset.episodeGlossary
+    });
+    assert.strictEqual(datasetQc.passed, true, `Eval dataset QC should pass: ${JSON.stringify(datasetQc.issues)}`);
+    assert.strictEqual(datasetQc.checks.glossary.mismatchCount, 0);
+    for (const cue of evalDataset.validEpisodeCues) {
+      if (cue.isSfx) {
+        assert.strictEqual(isSoundEffectCue(cue.text), true);
+      } else {
+        for (const term of cue.requiredTerms || []) {
+          assert.ok(cue.translatedText.includes(term), `Missing required term ${term}`);
+        }
+      }
+    }
+    for (const neg of evalDataset.negativeCases) {
+      const res = detectTranslationIssues(neg.source, neg.translated, 'km');
+      assert.strictEqual(res.ok, false, `Negative case ${neg.name} must fail`);
+      assert.ok(
+        res.reasons.includes(neg.expectedReason),
+        `Negative case ${neg.name} expected reason ${neg.expectedReason}, got ${res.reasons.join(',')}`
+      );
+    }
+    pass('Donghua Chinese-to-Khmer evaluation dataset (positive + negative cases) passes');
+
+    // Phase 4: Subtitle Parsing, Export & Validation Tests (SRT + VTT parity)
+    console.log('\n[4/5] Running Phase 4 Subtitle Timing & SRT/VTT Validation Tests...');
+    const sampleCues = [
       { startMs: 500, endMs: 2200, translatedText: 'សួស្តី អ្នកហាត់វិជ្ជា!' },
       { startMs: 2500, endMs: 4300, translatedText: 'តើអ្នកជាអ្នកណា?' }
-    ]);
+    ];
+    const rawSrt = formatCuesToSrt(sampleCues);
+    const rawVtt = formatCuesToVtt(sampleCues);
     const validSrtCheck = validateSrtContent(rawSrt);
+    const validVttCheck = validateVttContent(rawVtt);
     assert.strictEqual(validSrtCheck.valid, true);
     assert.strictEqual(validSrtCheck.cueCount, 2);
+    assert.strictEqual(validVttCheck.valid, true);
+    assert.strictEqual(validVttCheck.cueCount, 2);
+    assert.strictEqual(validateVttContent(rawSrt).valid, false, 'VTT validator must reject missing WEBVTT header');
+
+    // Verify inverted timestamps are clamped identically in both SRT and VTT exports
+    const invertedCues = [{ startMs: 3000, endMs: 1000, translatedText: 'សួស្តី' }];
+    assert.strictEqual(validateSrtContent(formatCuesToSrt(invertedCues)).valid, true);
+    assert.strictEqual(validateVttContent(formatCuesToVtt(invertedCues)).valid, true);
 
     const brokenSrt = '1\n00:00:03,000 --> 00:00:02,000\nសួស្តី\n\n2\n00:00:01,500 --> 00:00:04,000\nជាន់គ្នា\n';
     const brokenSrtCheck = validateSrtContent(brokenSrt);
@@ -585,6 +682,51 @@ async function runAllTests() {
     assert.strictEqual(segGood.passed, true);
     assert.strictEqual(segGood.missingCount, 0);
     pass('Audio WAV readability/clipping and dubbed segment alignment/missing/speed validation pass');
+
+    // Phase 6/7: Real Export & Upload Workflows (MKV mux + download + upload-video-only + cancel)
+    console.log('\n[6/6] Running Phase 7 Workflow Regression Tests (Upload, MKV Mux, Download, Cancel)...');
+    const upRes = await httpRequest(
+      port,
+      'POST',
+      `/api/jobs/upload-video-only?fileName=${encodeURIComponent(`${fixtureId}_up.mp4`)}`,
+      { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+      videoBytes
+    );
+    assert.strictEqual(upRes.status, 201, `upload-video-only failed: ${upRes.body.toString()}`);
+    const uploadedInfo = JSON.parse(upRes.body.toString());
+    assert.ok(uploadedInfo.ok && uploadedInfo.filePath && fs.existsSync(uploadedInfo.filePath));
+    try { fs.unlinkSync(uploadedInfo.filePath); } catch (_) {}
+
+    const muxRes = await httpRequest(
+      port,
+      'POST',
+      `/api/jobs/${jobId}/mux-video`,
+      { ...authHeaders, 'Content-Type': 'application/json' },
+      JSON.stringify({ format: 'mkv', burnSubtitles: false, voiceover: false })
+    );
+    assert.strictEqual(muxRes.status, 201, `mux-video failed: ${muxRes.body.toString()}`);
+    const muxBody = JSON.parse(muxRes.body.toString());
+    assert.ok(muxBody.downloadUrl || muxBody.url);
+
+    const dlPath = muxBody.downloadUrl || `/api/jobs/${jobId}/download-video`;
+    const dlUnauth = await httpRequest(port, 'GET', dlPath);
+    assert.strictEqual(dlUnauth.status, 401, 'Unauthorized download-video must be rejected (401)');
+    const dlAuthed = await httpRequest(port, 'GET', dlPath, authHeaders);
+    assert.strictEqual(dlAuthed.status, 200);
+    assert.ok(dlAuthed.body.length > 1024, 'Downloaded MKV must be non-empty');
+
+    const cancelRes = await httpRequest(port, 'POST', `/api/jobs/${jobId}/cancel`, authHeaders);
+    assert.strictEqual(cancelRes.status, 201);
+    assert.strictEqual(JSON.parse(cancelRes.body.toString()).status, 'cancelled');
+    pass('Upload video, MKV subtitle mux, authenticated download, and job cancel workflows pass');
+
+    // Clean up exported MKV fixture file if created
+    for (const f of [
+      path.join(outputsDir, `${fixtureId}.km.mkv`),
+      path.join(outputsDir, `${fixtureId}.km.softsub.mkv`)
+    ]) {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+    }
 
     // Clean up in-memory test jobs
     ts.clearJobs();

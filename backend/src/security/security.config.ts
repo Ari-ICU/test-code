@@ -134,30 +134,60 @@ export function isOriginAllowed(origin: string | undefined): boolean {
   return getAllowedOrigins().includes(normalized);
 }
 
+function isLoopbackIp(ip: string): boolean {
+  const cleaned = String(ip || '').trim().toLowerCase();
+  return cleaned === '127.0.0.1' || cleaned === '::1' || cleaned === '::ffff:127.0.0.1';
+}
+
+/**
+ * Check whether the immediate TCP peer is an explicitly trusted reverse proxy
+ * (e.g., local cloudflared daemon when TRUST_PROXY=true, or TRUSTED_PROXY_IPS).
+ */
+export function isTrustedProxyConnection(req: any): boolean {
+  const remoteAddr = String(req?.socket?.remoteAddress || req?.ip || '').trim();
+  const extraProxies = (process.env.TRUSTED_PROXY_IPS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (extraProxies.includes(remoteAddr)) {
+    return true;
+  }
+  if (process.env.TRUST_PROXY === 'true' && isLoopbackIp(remoteAddr)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Determine whether a request came directly from the local machine (loopback)
- * and NOT through Cloudflare Tunnel or another reverse proxy.
+ * and NOT through Cloudflare Tunnel or another remote proxy.
  */
 export function isDirectLoopbackRequest(req: any): boolean {
   if (!req) return false;
   const headers = req.headers || {};
-  // Any proxy or Cloudflare Tunnel header immediately marks the request as remote/proxied
-  if (
-    headers['cf-connecting-ip'] ||
-    headers['cf-ray'] ||
-    headers['cf-visitor'] ||
-    headers['x-forwarded-for'] ||
-    headers['x-real-ip'] ||
-    headers['forwarded']
-  ) {
+  // Any Cloudflare Tunnel header immediately marks the request as remote
+  if (headers['cf-connecting-ip'] || headers['cf-ray'] || headers['cf-visitor']) {
     return false;
   }
   const remoteAddr = String(req.socket?.remoteAddress || req.ip || '').trim();
-  const isLoopbackIp =
-    remoteAddr === '127.0.0.1' ||
-    remoteAddr === '::1' ||
-    remoteAddr === '::ffff:127.0.0.1';
-  if (!isLoopbackIp) return false;
+  if (!isLoopbackIp(remoteAddr)) return false;
+
+  // Allow Next.js local dev rewrite proxy (loopback -> loopback), but reject any non-loopback forwarded IP
+  if (headers['x-forwarded-for']) {
+    const hops = String(headers['x-forwarded-for'])
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (hops.length === 0 || hops.some((ip) => !isLoopbackIp(ip))) {
+      return false;
+    }
+  }
+  if (headers['x-real-ip'] && !isLoopbackIp(String(headers['x-real-ip']))) {
+    return false;
+  }
+  if (headers['forwarded']) {
+    return false;
+  }
 
   const host = String(headers.host || '').split(':')[0].toLowerCase();
   if (host && host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') {
@@ -172,6 +202,11 @@ export function isLocalAuthBypassAllowed(req: any): boolean {
   return isDirectLoopbackRequest(req);
 }
 
+/**
+ * Extract API token strictly from HTTP headers (Authorization: Bearer or X-API-Key).
+ * Query-string tokens (?token=...) are intentionally NOT accepted to prevent secret leakage
+ * in browser history, Referer headers, and proxy/Cloudflare logs.
+ */
 export function extractRequestToken(req: any): string | null {
   const headers = req?.headers || {};
   const authHeader = String(headers.authorization || '');
@@ -181,18 +216,6 @@ export function extractRequestToken(req: any): string | null {
   }
   const apiKey = String(headers['x-api-key'] || headers['x-studio-token'] || '').trim();
   if (apiKey) return apiKey;
-
-  // Support query token for <video>, <audio>, WebSocket, and direct download links
-  try {
-    const rawUrl = String(req?.url || '');
-    const qIdx = rawUrl.indexOf('?');
-    if (qIdx !== -1) {
-      const params = new URLSearchParams(rawUrl.slice(qIdx + 1));
-      const qTok = (params.get('token') || '').trim();
-      if (qTok) return qTok;
-    }
-  } catch (_) {}
-
   return null;
 }
 

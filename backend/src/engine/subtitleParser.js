@@ -223,6 +223,13 @@ function parseAssSubtitles(content) {
   return cues;
 }
 
+function normalizeCueWindow(cue) {
+  const startMs = Math.max(0, Math.round(cue.startMs ?? parseTimeToMs(cue.startTime)));
+  const rawEndMs = Math.round(cue.endMs ?? parseTimeToMs(cue.endTime));
+  const endMs = rawEndMs > startMs ? rawEndMs : startMs + 400;
+  return { startMs, endMs };
+}
+
 /**
  * Format cues array back into SRT string
  * @param {Array} cues
@@ -234,9 +241,7 @@ function formatCuesToSrt(cues, options = {}) {
   return cues
     .map((cue, idx) => {
       const number = idx + 1;
-      const startMs = Math.max(0, Math.round(cue.startMs ?? parseTimeToMs(cue.startTime)));
-      const rawEndMs = Math.round(cue.endMs ?? parseTimeToMs(cue.endTime));
-      const endMs = rawEndMs > startMs ? rawEndMs : startMs + 400;
+      const { startMs, endMs } = normalizeCueWindow(cue);
       const start = formatMsToSrtTime(startMs);
       const end = formatMsToSrtTime(endMs);
       const rawPrimary = useTranslated
@@ -261,15 +266,16 @@ function formatCuesToSrt(cues, options = {}) {
 }
 
 /**
- * Format cues array into WebVTT string
+ * Format cues array into WebVTT string using the same timestamp validation & clamping as SRT
  */
 function formatCuesToVtt(cues, options = {}) {
   const { useTranslated = true, bilingual = false } = options;
 
   const blocks = cues.map((cue, idx) => {
     const number = idx + 1;
-    const start = formatMsToVttTime(cue.startMs ?? parseTimeToMs(cue.startTime));
-    const end = formatMsToVttTime(cue.endMs ?? parseTimeToMs(cue.endTime));
+    const { startMs, endMs } = normalizeCueWindow(cue);
+    const start = formatMsToVttTime(startMs);
+    const end = formatMsToVttTime(endMs);
     const rawPrimary = useTranslated
       ? cue.translatedText || cue.text || ''
       : cue.text || '';
@@ -428,17 +434,22 @@ function shiftCuesWithOffset(cues, offsetMs, startIndex = 1) {
 }
 
 /**
- * Validate exported SRT text for valid timestamps, monotonic ordering, zero overlaps, and clean Khmer Unicode.
+ * Validate exported SRT or VTT text for valid timestamps, monotonic ordering,
+ * zero overlaps, and clean Khmer Unicode.
  */
-function validateSrtContent(srtText) {
+function validateSubtitleContent(subtitleText, format = 'srt') {
   const errors = [];
   const warnings = [];
-  if (!srtText || typeof srtText !== 'string' || !srtText.trim()) {
-    return { valid: false, cueCount: 0, errors: ['Empty SRT content'], warnings };
+  const fmt = String(format || 'srt').toLowerCase();
+  if (!subtitleText || typeof subtitleText !== 'string' || !subtitleText.trim()) {
+    return { valid: false, format: fmt, cueCount: 0, errors: [`Empty ${fmt.toUpperCase()} content`], warnings };
   }
-  const cues = parseSubtitles(srtText);
+  if (fmt === 'vtt' && !/^WEBVTT\b/m.test(subtitleText.replace(/^\uFEFF/, '').trimStart())) {
+    errors.push('Missing WEBVTT header');
+  }
+  const cues = parseSubtitles(subtitleText);
   if (cues.length === 0) {
-    return { valid: false, cueCount: 0, errors: ['No valid SRT cues found'], warnings };
+    return { valid: false, format: fmt, cueCount: 0, errors: [...errors, `No valid ${fmt.toUpperCase()} cues found`], warnings };
   }
   for (let i = 0; i < cues.length; i++) {
     const c = cues[i];
@@ -460,21 +471,33 @@ function validateSrtContent(srtText) {
   }
   return {
     valid: errors.length === 0,
+    format: fmt,
     cueCount: cues.length,
     errors,
     warnings
   };
 }
 
+function validateSrtContent(srtText) {
+  return validateSubtitleContent(srtText, 'srt');
+}
+
+function validateVttContent(vttText) {
+  return validateSubtitleContent(vttText, 'vtt');
+}
+
 module.exports = {
   parseTimeToMs,
   formatMsToSrtTime,
   formatMsToVttTime,
+  normalizeCueWindow,
   parseSubtitles,
   formatCuesToSrt,
   formatCuesToVtt,
   parseBatchTranslationResponse,
   shiftCuesWithOffset,
-  validateSrtContent
+  validateSubtitleContent,
+  validateSrtContent,
+  validateVttContent
 };
 

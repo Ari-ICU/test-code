@@ -1,0 +1,83 @@
+{
+  "name": "Donghua Chinese-to-Khmer Localization Evaluation Dataset",
+  "version": "1.0.0",
+  "episodeGlossary": "王林 -> វ៉ាង លីន\n李慕婉 -> លី មូ វ៉ាន់\n雷仙殿 -> វិមានរន្ទះ\n仙 -> អមតៈ\n修士 -> អ្នកហាត់វិជ្ជា\n法宝 -> អាវុធទិព្វ\n元婴期 -> កម្រិតយួនអ៊ីង\n青云宗 -> និកាយមេឃខៀវ\n前辈 -> ព្រឹទ្ធាចារ្យ",
+  "validEpisodeCues": [
+    {
+      "index": 1,
+      "startMs": 500,
+      "endMs": 2800,
+      "speakerId": "spk_wanglin",
+      "emotion": "serious",
+      "text": "前辈，雷仙殿的禁制已经松动了！",
+      "translatedText": "ព្រឹទ្ធាចារ្យ! មន្តអាគមឃុំឃាំងនៅវិមានរន្ទះចាប់ផ្តើមរលុងហើយ!",
+      "requiredTerms": ["ព្រឹទ្ធាចារ្យ", "វិមានរន្ទះ"],
+      "expectedMeaning": "Elder, the restriction/seal of the Thunder Celestial Hall has begun loosening."
+    },
+    {
+      "index": 2,
+      "startMs": 3100,
+      "endMs": 5900,
+      "speakerId": "spk_elder",
+      "emotion": "angry",
+      "text": "王林，以你元婴期的修为，也敢觊觎本宗法宝？",
+      "translatedText": "វ៉ាង លីន! ត្រឹមកម្រិតយួនអ៊ីងរបស់ឯង ក៏ហ៊ានប៉ងអាវុធទិព្វរបស់និកាយយើងដែរឬ?",
+      "requiredTerms": ["វ៉ាង លីន", "កម្រិតយួនអ៊ីង", "អាវុធទិព្វ"],
+      "expectedMeaning": "Wang Lin, with merely your Nascent Soul cultivation, you dare covet our sect's treasure?"
+    },
+    {
+      "index": 3,
+      "startMs": 6200,
+      "endMs": 7400,
+      "speakerId": "spk_sfx",
+      "emotion": "neutral",
+      "text": "[雷声轰鸣]",
+      "translatedText": "",
+      "isSfx": true,
+      "expectedMeaning": "Thunder rumbling sound effect (not spoken dialogue)."
+    },
+    {
+      "index": 4,
+      "startMs": 7700,
+      "endMs": 10300,
+      "speakerId": "spk_wanglin",
+      "emotion": "excited",
+      "text": "青云宗的修士，今日谁敢挡我救李慕婉！",
+      "translatedText": "អ្នកហាត់វិជ្ជានៃនិកាយមេឃខៀវ ថ្ងៃនេះអ្នកណាហ៊ានរារាំងខ្ញុំជួយលី មូ វ៉ាន់!",
+      "requiredTerms": ["អ្នកហាត់វិជ្ជា", "និកាយមេឃខៀវ", "លី មូ វ៉ាន់"],
+      "expectedMeaning": "Cultivators of Qingyun Sect, who dares stop me from saving Li Muwan today!"
+    }
+  ],
+  "negativeCases": [
+    {
+      "name": "empty_translation",
+      "source": "快撤退！",
+      "translated": "",
+      "expectedReason": "empty"
+    },
+    {
+      "name": "untranslated_chinese",
+      "source": "王林出手了",
+      "translated": "វ៉ាង លីន 出手了",
+      "expectedReason": "untranslated_cjk"
+    },
+    {
+      "name": "cjk_punctuation_leak",
+      "source": "小心背后！",
+      "translated": "ប្រយ័ត្នខាងក្រោយ！",
+      "expectedReason": "cjk_punctuation_leak"
+    },
+    {
+      "name": "orphan_khmer_coeng",
+      "source": "剑来",
+      "translated": "ដាវមក\u17D2",
+      "expectedReason": "orphan_coeng"
+    },
+    {
+      "name": "meta_label_leak",
+      "source": "走吧",
+      "translated": "TRANSLATION: តោះទៅ",
+      "expectedReason": "meta_leak"
+    }
+  ]
+}

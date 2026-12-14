@@ -2,7 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   isOriginAllowed,
-  isRequestAuthenticated
+  isRequestAuthenticated,
+  isTrustedProxyConnection
 } from './security.config';
 import { assertSafePath } from './path-safety';
 
@@ -18,10 +19,13 @@ export function resetRateLimitsForTest(): void {
 }
 
 function getClientIp(req: any): string {
-  const cfIp = String(req?.headers?.['cf-connecting-ip'] || '').trim();
-  if (cfIp) return cfIp;
-  const xff = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
-  if (xff) return xff;
+  // Only trust forwarded client IP headers when the TCP peer is an explicitly trusted proxy
+  if (isTrustedProxyConnection(req)) {
+    const cfIp = String(req?.headers?.['cf-connecting-ip'] || '').trim();
+    if (cfIp) return cfIp;
+    const xff = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+    if (xff) return xff;
+  }
   return String(req?.socket?.remoteAddress || req?.ip || 'unknown');
 }
 
