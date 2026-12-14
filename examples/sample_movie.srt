@@ -1,0 +1,16 @@
+1
+00:00:01,500 --> 00:00:04,200
+Welcome back Commander. We have been waiting for your signal.
+
+2
+00:00:05,000 --> 00:00:07,800
+How much time do we have before the storm hits the base?
+
+3
+00:00:08,200 --> 00:00:11,500
+Less than ten minutes. Everyone must get inside right now!
+
+4
+00:00:12,000 --> 00:00:14,800
+Don't worry, we won't leave anyone behind.
+

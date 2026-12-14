@@ -1,0 +1,2018 @@
+import { ConflictException, Injectable } from '@nestjs/common';
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { BrowserService } from '../browser/browser.service';
+
+const execFileAsync = promisify(execFile);
+import { WsHubService } from '../events/ws-hub.service';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { parseSubtitles, formatCuesToSrt } = require('../engine/subtitleParser');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const {
+  LANGUAGE_LABELS,
+  getTranslationStyleGuide,
+  translateSubtitleCuesViaBrowser,
+  polishSubtitlesViaBrowser,
+  processVideoTranslationJob,
+  alignMovieCuesWithVoice,
+  muxSubtitlesIntoVideo,
+  burnSubtitlesIntoVideo
+} = require('../engine/videoPipeline');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { findMatchingLocalFile, streamUploadToDisk } = require('../engine/httpUtils');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { cleanTranslatedSubtitleText } = require('../engine/khmerUtils');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { extractCleanSfxTrack, findJobWorkDir } = require('../engine/vocalRemover');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const {
+  extractCueVoiceProfiles,
+  synthesizeNaturalHumanVoice,
+  cloneVoiceToCharacterProfile
+} = require('../engine/voiceCloner');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const {
+  exportVerticalReel,
+  exportHorizontalPart,
+  computeEpisodePartWindows,
+  toKhmerDigits,
+  suggestSmartReelClips,
+  probeMediaInfo,
+  parseTimestampToSeconds,
+  formatSecondsToClock
+} = require('../engine/reelExporter');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { autoFetchNovelContext } = require('../engine/novelFetcher');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { exportNovelRecapVideo } = require('../engine/novelVideoExporter');
+const { synthesizeVoxcpm, isVoxcpmAvailable } = require('../engine/voxcpmTts');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { autoRepairCuesForExport, runFullQualityControl } = require('../engine/qualityControl');
+
+@Injectable()
+export class TranslationService {
+  public readonly rootDir = path.resolve(__dirname, '..', '..', '..');
+  public readonly uploadsDir = path.join(this.rootDir, 'data', 'uploads');
+  public readonly outputsDir = path.join(this.rootDir, 'data', 'outputs');
+  public readonly ttsCacheDir = path.join(this.rootDir, 'data', 'tts_cache');
+  public readonly activeJobs = new Map<string, any>();
+  private readonly ttsMemCache = new Map<string, Buffer>();
+  private readonly ttsInFlight = new Map<string, Promise<Buffer>>();
+  private readonly muxInFlight = new Map<string, Promise<any>>();
+  private readonly sfxInFlight = new Map<string, Promise<string | null>>();
+
+  private clearDirectoryContents(dirPath: string, predicate?: (name: string) => boolean) {
+    if (!fs.existsSync(dirPath)) return;
+    for (const entry of fs.readdirSync(dirPath)) {
+      if (predicate && !predicate(entry)) continue;
+      try {
+        fs.rmSync(path.join(dirPath, entry), { recursive: true, force: true });
+      } catch (_) {}
+    }
+  }
+
+  constructor(
+    private readonly browserService: BrowserService,
+    private readonly wsHub: WsHubService
+  ) {
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+    fs.mkdirSync(this.outputsDir, { recursive: true });
+    fs.mkdirSync(this.ttsCacheDir, { recursive: true });
+  }
+
+  getLanguages() {
+    return LANGUAGE_LABELS;
+  }
+
+  isVideoExtension(filePath: string): boolean {
+    const ext = path.extname(filePath).toLowerCase();
+    return [
+      '.mp4',
+      '.mkv',
+      '.mov',
+      '.webm',
+      '.avi',
+      '.m4v',
+      '.ts',
+      '.mp3',
+      '.wav',
+      '.m4a'
+    ].includes(ext);
+  }
+
+  findLocalFile(fileName: string, fileSize?: number): string | null {
+    return findMatchingLocalFile(fileName, fileSize);
+  }
+
+  findExistingOutputSrt(fileName: string, targetLanguage = 'km') {
+    if (!fileName) return { found: false };
+    const baseName = path.basename(fileName, path.extname(fileName));
+    const lang = (targetLanguage || 'km').trim() || 'km';
+    const srtFileName = `${baseName}.${lang}.srt`;
+    const srtPath = path.join(this.outputsDir, srtFileName);
+    if (!fs.existsSync(srtPath)) {
+      return { found: false };
+    }
+    try {
+      const raw = fs.readFileSync(srtPath, 'utf8');
+      const parsed = parseSubtitles(raw);
+      if (!parsed || parsed.length === 0) {
+        return { found: false };
+      }
+      const stat = fs.statSync(srtPath);
+      return {
+        found: true,
+        srtPath,
+        srtFileName,
+        cueCount: parsed.length,
+        updatedAt: stat.mtime.toISOString()
+      };
+    } catch (_) {
+      return { found: false };
+    }
+  }
+
+  loadJobWithExistingSrt(params: {
+    jobId?: string;
+    filePath?: string;
+    fileName?: string;
+    srtPath?: string;
+    srtContent?: string;
+    targetLanguage?: string;
+    translationStyle?: string;
+  }) {
+    const targetLang = params.targetLanguage || 'km';
+    let rawSrt = params.srtContent ? String(params.srtContent) : '';
+    if (!rawSrt) {
+      if (!params.srtPath || !fs.existsSync(params.srtPath)) {
+        throw new Error(`Subtitle file not found on disk: ${params.srtPath || '(none)'}`);
+      }
+      rawSrt = fs.readFileSync(params.srtPath, 'utf8');
+    }
+
+    const parsed = parseSubtitles(rawSrt);
+    if (!parsed || parsed.length === 0) {
+      throw new Error('No valid subtitle cues found in the selected SRT file.');
+    }
+
+    const normalizedCues = parsed.map((c: any, idx: number) => {
+      const cleaned = cleanTranslatedSubtitleText(c.text, targetLang) || String(c.text || '').trim();
+      return {
+        index: idx + 1,
+        startTime: c.startTime,
+        endTime: c.endTime,
+        startMs: c.startMs,
+        endMs: c.endMs,
+        text: cleaned,
+        translatedText: cleaned
+      };
+    });
+
+    const sourceLabel = params.srtPath ? path.basename(params.srtPath) : 'loaded.srt';
+
+    if (params.jobId && this.activeJobs.has(params.jobId)) {
+      const job = this.activeJobs.get(params.jobId);
+      if (job.status === 'running' || job.status === 'starting') {
+        throw new ConflictException('Stop the active translation before loading an SRT.');
+      }
+      const prevCues = Array.isArray(job.cues) ? job.cues : [];
+      const preserveSourceText = prevCues.length === normalizedCues.length;
+      job.cues = normalizedCues.map((c: any, i: number) => ({
+        ...c,
+        text: preserveSourceText && prevCues[i]?.text ? prevCues[i].text : c.text
+      }));
+      job.cuesVersion = (job.cuesVersion || 0) + 1;
+      job.exportState = undefined;
+      job.status = 'completed';
+      job.phase = 'completed';
+      job.percent = 100;
+      job.message = `Loaded ${job.cues.length} subtitles from ${sourceLabel} — ready to export!`;
+
+      const baseName = path.basename(job.fileName, path.extname(job.fileName));
+      const srtFileName = `${baseName}.${job.targetLanguage || targetLang}.srt`;
+      const srtOutputPath = job.outputs?.srtPath || path.join(this.outputsDir, srtFileName);
+      // Automatic pre-export Quality Control & deterministic cleanup
+      const repaired = autoRepairCuesForExport(job.cues, { targetLanguage: job.targetLanguage || 'km' });
+      job.cues = repaired.cues;
+      job.qualityReport = runFullQualityControl(job.cues, {
+        targetLanguage: job.targetLanguage || 'km',
+        episodeGlossary: job.episodeGlossary || ''
+      });
+      if (repaired.fixesApplied.length > 0) {
+        this.wsHub.addLog(
+          'system',
+          'info',
+          `Auto-QC applied ${repaired.fixesApplied.length} timing/dedup fix(es); QC score: ${job.qualityReport.score}/100`
+        );
+      }
+
+      fs.writeFileSync(
+        srtOutputPath,
+        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
+        'utf8'
+      );
+      job.outputs = {
+        ...(job.outputs || {}),
+        srtUrl: job.outputs?.srtUrl || `/outputs/${encodeURIComponent(srtFileName)}`,
+        srtPath: srtOutputPath
+      };
+
+      this.wsHub.addLog('system', 'success', job.message);
+      this.broadcastJob(job);
+      return {
+        jobId: job.id,
+        inputType: job.inputType,
+        fileName: job.fileName,
+        status: job.status,
+        cues: job.cues,
+        outputs: job.outputs,
+        episodeGlossary: job.episodeGlossary
+      };
+    }
+
+    if (!params.filePath || !fs.existsSync(params.filePath)) {
+      throw new Error(`Video file not found on disk: ${params.filePath || '(none)'}`);
+    }
+
+    const fileName = params.fileName || path.basename(params.filePath);
+    const baseName = path.basename(fileName, path.extname(fileName));
+    const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+    const srtFileName = `${baseName}.${targetLang}.srt`;
+    const srtOutputPath = path.join(this.outputsDir, srtFileName);
+
+    if (params.srtContent || !params.srtPath || path.resolve(params.srtPath) !== path.resolve(srtOutputPath)) {
+      fs.writeFileSync(
+        srtOutputPath,
+        formatCuesToSrt(normalizedCues, { useTranslated: true, bilingual: false }),
+        'utf8'
+      );
+    }
+
+    let episodeGlossary: string | undefined;
+    const glossaryCandidates = [
+      path.join(this.rootDir, 'backend', 'data', 'jobs', `movie_${safeBase}`, `episode_glossary.${targetLang}.txt`),
+      path.join(this.rootDir, 'data', 'jobs', `movie_${safeBase}`, `episode_glossary.${targetLang}.txt`)
+    ];
+    for (const gp of glossaryCandidates) {
+      if (fs.existsSync(gp)) {
+        try {
+          episodeGlossary = fs.readFileSync(gp, 'utf8').trim() || undefined;
+          if (episodeGlossary) break;
+        } catch (_) {}
+      }
+    }
+
+    const inputType = this.isVideoExtension(params.filePath) ? 'video' : 'subtitle';
+    const job: any = {
+      id: `job_${Date.now()}`,
+      fileName,
+      filePath: params.filePath,
+      inputType,
+      targetLanguage: targetLang,
+      translationStyle: params.translationStyle || 'dramatic',
+      movieContext: '',
+      model: 'cached-srt',
+      batchSize: 25,
+      videoMode: 'auto',
+      forceAudioMode: false,
+      audioChunkDurationSec: 150,
+      status: 'completed',
+      phase: 'completed',
+      percent: 100,
+      message: `Loaded ${normalizedCues.length} subtitles from ${path.basename(params.srtPath || srtFileName)} — ready to export!`,
+      cues: normalizedCues,
+      cuesVersion: 1,
+      episodeGlossary,
+      outputs: {
+        srtUrl: `/outputs/${encodeURIComponent(srtFileName)}`,
+        srtPath: srtOutputPath
+      },
+      abortController: new AbortController()
+    };
+
+    this.activeJobs.set(job.id, job);
+    this.wsHub.addLog('system', 'success', job.message);
+    this.broadcastJob(job);
+
+    return {
+      jobId: job.id,
+      inputType: job.inputType,
+      fileName: job.fileName,
+      status: job.status,
+      cues: job.cues,
+      outputs: job.outputs,
+      episodeGlossary: job.episodeGlossary
+    };
+  }
+
+  async streamUpload(req: any, fileName: string) {
+    return streamUploadToDisk(req, this.uploadsDir, fileName);
+  }
+
+  getJob(jobId: string) {
+    return this.activeJobs.get(jobId);
+  }
+
+  getAllJobs() {
+    return Array.from(this.activeJobs.values()).reverse().map((j) => ({
+      id: j.id,
+      fileName: j.fileName,
+      inputType: j.inputType,
+      targetLanguage: j.targetLanguage,
+      status: j.status,
+      phase: j.phase,
+      percent: j.percent,
+      message: j.message,
+      cueCount: j.cues?.length || 0,
+      cues: j.cues || [],
+      outputs: j.outputs,
+      exportState: j.exportState
+    }));
+  }
+
+  createAndStartJob(params: {
+    fileName: string;
+    filePath: string;
+    targetLanguage?: string;
+    translationStyle?: string;
+    movieContext?: string;
+    model?: string;
+    batchSize?: number;
+    videoMode?: string;
+    forceAudioMode?: boolean;
+    audioChunkDurationSec?: number;
+  }) {
+    // 1. Cancel and abort ANY currently active running jobs so they do not collide on Chrome CDP
+    for (const [, existingJob] of this.activeJobs.entries()) {
+      if (existingJob.status === 'running' || existingJob.status === 'starting') {
+        try {
+          existingJob.abortController?.abort();
+          existingJob.status = 'cancelled';
+          existingJob.phase = 'cancelled';
+          existingJob.message = 'Superseded by new translation job';
+          this.wsHub.addLog('system', 'warn', `Stopped previous job ${existingJob.fileName} to start new job`);
+          this.broadcastJob(existingJob);
+        } catch (_) {}
+      }
+    }
+
+    // 2. Clear browser queue across all accounts
+    const poolRouter = this.browserService.getPoolRouter();
+    if (poolRouter?.clearQueue) {
+      poolRouter.clearQueue('Superseded by new job');
+    }
+
+    const inputType = this.isVideoExtension(params.fileName) ? 'video' : 'subtitle';
+    const job: any = {
+      id: `job_${Date.now()}`,
+      fileName: params.fileName,
+      filePath: params.filePath,
+      inputType,
+      targetLanguage: params.targetLanguage || 'km',
+      translationStyle: params.translationStyle || 'modern',
+      movieContext: params.movieContext || '',
+      model: params.model || 'gemini-2.5-flash',
+      batchSize: Number(params.batchSize) || 25,
+      videoMode: params.videoMode || (params.forceAudioMode ? 'audio' : 'auto'),
+      forceAudioMode: Boolean(params.forceAudioMode),
+      audioChunkDurationSec: Number(params.audioChunkDurationSec) || 150,
+      status: 'running',
+      phase: 'starting',
+      percent: 0,
+      message: 'Starting Gemini Browser translation job...',
+      cues: [],
+      abortController: new AbortController()
+    };
+
+    this.wsHub.addLog(
+      'system',
+      'info',
+      `Starting translation job for ${params.fileName} (${inputType}, target: ${params.targetLanguage || 'km'})`
+    );
+    this.runTranslationJob(job);
+    return job;
+  }
+
+  private async runTranslationJob(job: any) {
+    this.activeJobs.set(job.id, job);
+    this.broadcastJob(job);
+
+    try {
+      if (this.browserService.getStatus().status === 'disconnected') {
+        this.wsHub.addLog('browser', 'info', 'Browser is not open, auto-launching Chrome...');
+        await this.browserService.launchBrowser();
+      }
+
+      const baseName = path.basename(job.fileName, path.extname(job.fileName));
+      const srtFileName = `${baseName}.${job.targetLanguage}.srt`;
+      const srtOutputPath = path.join(this.outputsDir, srtFileName);
+
+      job.cuesVersion = job.cuesVersion || 0;
+      job.outputs = {
+        srtUrl: `/outputs/${encodeURIComponent(srtFileName)}`,
+        srtPath: srtOutputPath
+      };
+
+      const poolRouter = this.browserService.getPoolRouter();
+
+      if (job.inputType === 'video') {
+        const result = await processVideoTranslationJob(
+          job.filePath,
+          poolRouter,
+          {
+            targetLanguage: job.targetLanguage,
+            translationStyle: job.translationStyle || 'dramatic',
+            movieContext: job.movieContext,
+            model: job.model,
+            batchSize: job.batchSize,
+            videoMode: job.videoMode,
+            forceAudioMode: job.forceAudioMode,
+            audioChunkDurationSec: job.audioChunkDurationSec,
+            clearChunkCache: true,
+            startFreshChat: true,
+            signal: job.abortController.signal,
+            onIntermediateSave: (currentCues: any[]) => {
+              try {
+                fs.writeFileSync(
+                  srtOutputPath,
+                  formatCuesToSrt(currentCues, { useTranslated: true, bilingual: false }),
+                  'utf8'
+                );
+              } catch (_) {}
+            },
+            onProgress: (prog: any) => {
+              job.phase = prog.phase;
+              job.percent = prog.percent ?? job.percent;
+              job.message = prog.message || job.message;
+              if (prog.cues) {
+                job.cues = prog.cues;
+              }
+              if (prog.glossary) {
+                job.episodeGlossary = prog.glossary;
+              }
+              const src =
+                prog.phase?.includes('audio') || prog.phase?.includes('prob') || prog.phase?.includes('split')
+                  ? 'ffmpeg'
+                  : 'gemini';
+              this.wsHub.addLog(src, 'info', prog.message, { percent: job.percent });
+              this.broadcastJob(job);
+            }
+          }
+        );
+
+        job.cues = result.cues;
+        job.modeUsed = result.mode;
+        job.workDir = result.workDir;
+      } else {
+        const rawContent = fs.readFileSync(job.filePath, 'utf8');
+        const cues = parseSubtitles(rawContent);
+        if (cues.length === 0) {
+          throw new Error('No valid subtitle lines found in the file.');
+        }
+        job.cues = cues;
+        this.wsHub.addLog('system', 'info', `Parsed ${cues.length} subtitle cues from ${job.fileName}`);
+
+        await translateSubtitleCuesViaBrowser(cues, poolRouter, {
+          targetLanguage: job.targetLanguage,
+          translationStyle: job.translationStyle || 'modern',
+          movieContext: job.movieContext,
+          model: job.model,
+          batchSize: job.batchSize,
+          startFreshChat: true,
+          signal: job.abortController.signal,
+          onProgress: (prog: any) => {
+            job.phase = prog.phase;
+            job.percent = prog.percent ?? job.percent;
+            job.message = prog.message || job.message;
+            if (prog.glossary) {
+              job.episodeGlossary = prog.glossary;
+            }
+            this.wsHub.addLog('gemini', 'info', prog.message, { percent: job.percent });
+            this.broadcastJob(job);
+          }
+        });
+      }
+
+      // Automatic pre-export Quality Control & deterministic cleanup
+      const repaired = autoRepairCuesForExport(job.cues, { targetLanguage: job.targetLanguage || 'km' });
+      job.cues = repaired.cues;
+      job.qualityReport = runFullQualityControl(job.cues, {
+        targetLanguage: job.targetLanguage || 'km',
+        episodeGlossary: job.episodeGlossary || ''
+      });
+      if (repaired.fixesApplied.length > 0) {
+        this.wsHub.addLog(
+          'system',
+          'info',
+          `Auto-QC applied ${repaired.fixesApplied.length} timing/dedup fix(es); QC score: ${job.qualityReport.score}/100`
+        );
+      }
+
+      fs.writeFileSync(
+        srtOutputPath,
+        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
+        'utf8'
+      );
+
+      job.cuesVersion = (job.cuesVersion || 0) + 1;
+      job.status = 'completed';
+      job.phase = 'completed';
+      job.percent = 100;
+      job.message = `Translation completed! (${job.cues.length} subtitle lines saved to ${srtFileName})`;
+      job.outputs = {
+        srtUrl: `/outputs/${encodeURIComponent(srtFileName)}`,
+        srtPath: srtOutputPath
+      };
+
+      this.wsHub.addLog('system', 'success', `Job finished: ${job.cues.length} subtitles saved to ${srtFileName}`);
+      this.broadcastJob(job);
+    } catch (err: any) {
+      if (job.abortController?.signal?.aborted) {
+        job.status = 'cancelled';
+        job.phase = 'cancelled';
+        job.message = 'Job was cancelled.';
+        this.wsHub.addLog('system', 'warn', `Job ${job.fileName} cancelled.`);
+        this.broadcastJob(job);
+        return;
+      }
+      try {
+        job.abortController?.abort();
+      } catch (_) {}
+      job.status = 'error';
+      job.phase = 'error';
+      job.message = err.message || 'Translation failed';
+      this.wsHub.addLog('system', 'error', `Job error: ${err.message}`);
+      this.broadcastJob(job);
+    }
+  }
+
+  broadcastJob(job: any) {
+    this.wsHub.broadcast('job_update', {
+      id: job.id,
+      status: job.status,
+      phase: job.phase,
+      percent: job.percent,
+      message: job.message,
+      cues: job.cues,
+      outputs: job.outputs,
+      exportState: job.exportState,
+      targetLanguage: job.targetLanguage,
+      fileName: job.fileName,
+      inputType: job.inputType,
+      episodeGlossary: job.episodeGlossary || '',
+      qualityReport: job.qualityReport || null
+    });
+  }
+
+  cancelJob(jobId: string) {
+    const job = this.activeJobs.get(jobId);
+    if (!job) return null;
+    try {
+      job.abortController?.abort();
+    } catch (_) {}
+    job.status = 'cancelled';
+    job.phase = 'cancelled';
+    job.message = 'Job cancelled by user.';
+    const router = this.browserService.getPoolRouter();
+    if (router?.clearQueue) {
+      router.clearQueue('Job cancelled by user');
+    }
+    this.wsHub.addLog('system', 'warn', `Job ${job.fileName} cancelled by user`);
+    this.broadcastJob(job);
+    return job;
+  }
+
+  clearJobs() {
+    for (const [, job] of this.activeJobs.entries()) {
+      try {
+        job.abortController?.abort();
+      } catch (_) {}
+    }
+    this.activeJobs.clear();
+    this.ttsMemCache.clear();
+    this.muxInFlight.clear();
+    this.sfxInFlight.clear();
+
+    // Remove temporary per-job working artifacts while keeping finalized outputs intact
+    this.clearDirectoryContents(this.uploadsDir);
+    this.clearDirectoryContents(this.ttsCacheDir);
+    this.clearDirectoryContents(path.join(this.rootDir, 'backend', 'data', 'jobs'));
+    this.clearDirectoryContents(path.join(this.rootDir, 'data', 'jobs'));
+    this.clearDirectoryContents(this.outputsDir, (name) => /\.tmp_/i.test(name));
+
+    const router = this.browserService.getPoolRouter();
+    if (router?.clearQueue) {
+      router.clearQueue('Cleared all jobs');
+    }
+    this.wsHub.broadcast('job_cleared', {});
+    this.wsHub.addLog('system', 'info', 'All jobs cleared and reset. Ready for new input.');
+    return { ok: true };
+  }
+
+  updateCues(jobId: string, cues: any[]) {
+    const job = this.activeJobs.get(jobId);
+    if (!job) return null;
+    const targetLang = job.targetLanguage || 'km';
+    job.cues = (cues || []).map((c: any, idx: number) => ({
+      ...c,
+      index: idx + 1,
+      translatedText: c.translatedText
+        ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
+        : c.translatedText
+    }));
+    job.cuesVersion = (job.cuesVersion || 0) + 1;
+    job.exportState = undefined;
+    if (job.outputs?.srtPath) {
+      fs.writeFileSync(
+        job.outputs.srtPath,
+        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
+        'utf8'
+      );
+    }
+    this.wsHub.addLog('system', 'info', `Updated ${cues.length} subtitle cues inline`);
+    this.broadcastJob(job);
+    return job;
+  }
+
+  async alignJobWithVoice(jobId: string, force = false) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video' || !job.filePath) {
+      throw new Error('Video job not found');
+    }
+    if (job.status === 'running') {
+      throw new ConflictException('Please wait until the active translation task finishes before aligning voice.');
+    }
+    const baseName = path.basename(job.filePath, path.extname(job.filePath));
+    const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+    const workDir = job.workDir || path.join(this.rootDir, 'data', 'jobs', `movie_${safeBase}`);
+
+    this.wsHub.addLog('ffmpeg', 'info', `Auto-aligning ${job.cues?.length || 0} cues to detected voice (Whisper + VAD)...`);
+    const aligned = await alignMovieCuesWithVoice(job.filePath, workDir, job.cues || [], {
+      targetLanguage: job.targetLanguage || 'km',
+      chunkDurationSec: job.audioChunkDurationSec || 150,
+      force
+    });
+    if (!aligned.matched) {
+      throw new Error('Could not detect speech anchors for this video');
+    }
+    this.updateCues(jobId, aligned.cues);
+    this.wsHub.addLog('system', 'success', `Aligned timing for ${aligned.cues.length} subtitle cues!`);
+    return {
+      ok: true,
+      count: aligned.cues.length,
+      cues: aligned.cues
+    };
+  }
+
+  async profileJobCharacterVoices(jobId: string) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video' || !job.filePath || !fs.existsSync(job.filePath)) {
+      throw new Error('Video job not found');
+    }
+    const workDir = findJobWorkDir(this.rootDir, job.filePath, job.workDir);
+    this.wsHub.addLog('ffmpeg', 'info', `Extracting character vocal profiles from ${job.fileName}...`);
+    await extractCueVoiceProfiles(job.filePath, job.cues || [], workDir);
+    this.updateCues(jobId, job.cues || []);
+    this.wsHub.addLog('ffmpeg', 'success', `Cloned speaker voice profiles for ${job.cues?.length || 0} lines`);
+    return {
+      ok: true,
+      count: job.cues?.length || 0,
+      cues: job.cues || []
+    };
+  }
+
+  runJobQualityCheck(jobId: string, autoFix = false) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || !Array.isArray(job.cues)) {
+      throw new Error('Translation job not found');
+    }
+    const targetLang = job.targetLanguage || 'km';
+    let fixesApplied: any[] = [];
+    if (autoFix) {
+      const repaired = autoRepairCuesForExport(job.cues, { targetLanguage: targetLang });
+      fixesApplied = repaired.fixesApplied;
+      if (fixesApplied.length > 0) {
+        this.updateCues(jobId, repaired.cues);
+      }
+    }
+    let voiceTimeline: any = null;
+    try {
+      if (job.filePath) {
+        const workDir = findJobWorkDir(this.rootDir, job.filePath, job.workDir);
+        const timelinePath = path.join(workDir, 'whisper_voice_timeline.json');
+        if (fs.existsSync(timelinePath)) {
+          voiceTimeline = JSON.parse(fs.readFileSync(timelinePath, 'utf8'));
+        }
+      }
+    } catch (_) {}
+
+    const report = runFullQualityControl(job.cues, {
+      targetLanguage: targetLang,
+      episodeGlossary: job.episodeGlossary || '',
+      voiceTimeline
+    });
+    job.qualityReport = report;
+    this.wsHub.addLog(
+      'system',
+      report.passed ? 'success' : 'warn',
+      `Quality Control: ${report.score}/100 (${report.errorCount} error(s), ${report.warningCount} warning(s))`
+    );
+    this.broadcastJob(job);
+    return {
+      ok: true,
+      fixesApplied,
+      report
+    };
+  }
+
+  private cleanTtsText(rawText: string): string {
+    return (rawText || '')
+      .replace(/\[cite:\s*\d+\]/gi, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/[.]{3,}|…/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private splitTextForTts(text: string, maxLen = 170): string[] {
+    if (text.length <= maxLen) return [text];
+    const parts: string[] = [];
+    let remaining = text;
+    while (remaining.length > maxLen) {
+      const slice = remaining.slice(0, maxLen);
+      // Prefer splitting on Khmer/Latin sentence punctuation or spaces
+      let breakAt = Math.max(
+        slice.lastIndexOf('។'),
+        slice.lastIndexOf('.'),
+        slice.lastIndexOf('!'),
+        slice.lastIndexOf('?'),
+        slice.lastIndexOf(','),
+        slice.lastIndexOf(' ')
+      );
+      if (breakAt < 40) breakAt = maxLen;
+      else breakAt += 1;
+      parts.push(remaining.slice(0, breakAt).trim());
+      remaining = remaining.slice(breakAt).trim();
+    }
+    if (remaining) parts.push(remaining);
+    return parts.filter(Boolean);
+  }
+
+  private async fetchGoogleTtsSegment(segment: string, lang: string): Promise<Buffer> {
+    const clients = ['tw-ob', 'gtx'];
+    let lastErr: any = null;
+    for (const client of clients) {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+        segment
+      )}&tl=${encodeURIComponent(lang)}&client=${client}`;
+      try {
+        const res = await fetch(url, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Referer: 'https://translate.google.com/'
+          },
+          signal: AbortSignal.timeout(6000)
+        });
+        if (!res.ok) {
+          lastErr = new Error(`Google TTS HTTP ${res.status}`);
+          continue;
+        }
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType && !contentType.includes('audio') && !contentType.includes('octet-stream')) {
+          lastErr = new Error(`Unexpected TTS content-type: ${contentType}`);
+          continue;
+        }
+        const arrBuf = await res.arrayBuffer();
+        const buf = Buffer.from(arrBuf);
+        if (buf.length > 0) return buf;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('Failed to fetch TTS audio segment');
+  }
+
+  async synthesizeTtsAudio(
+    rawText: string,
+    lang = 'km',
+    cloneOpts?: { jobId?: string; cueIndex?: number; cue?: any; profileOverride?: any; engine?: 'edge' | 'voxcpm' }
+  ): Promise<Buffer> {
+    const clean = this.cleanTtsText(rawText);
+    if (!clean) throw new Error('Empty text for TTS');
+
+    // Local VoxCPM2 (MLX 8-bit) engine: studio 48kHz Khmer voice design with character + emotion matching
+    if (cloneOpts?.engine === 'voxcpm') {
+      const vGender: 'male' | 'female' =
+        cloneOpts?.profileOverride?.gender === 'female' || cloneOpts?.cue?.voiceProfile?.gender === 'female'
+          ? 'female'
+          : 'male';
+      const vEmotion = cloneOpts?.profileOverride?.emotion || cloneOpts?.cue?.voiceProfile?.emotion || cloneOpts?.cue?.emotion || 'neutral';
+      const vLabel = cloneOpts?.cue?.voiceProfile?.label || '';
+      const vKey = crypto.createHash('sha1').update(`voxcpm2_v2:${vGender}:${vLabel}:${vEmotion}:${clean}`).digest('hex');
+      const vMem = this.ttsMemCache.get(vKey);
+      if (vMem) return vMem;
+      const vDisk = path.join(this.ttsCacheDir, `${vKey}.mp3`);
+      if (fs.existsSync(vDisk)) {
+        const b = fs.readFileSync(vDisk);
+        if (b.length > 0) {
+          this.ttsMemCache.set(vKey, b);
+          return b;
+        }
+      }
+      if (isVoxcpmAvailable()) {
+        try {
+          const buf: Buffer = await synthesizeVoxcpm(clean, vGender, {
+            emotion: vEmotion,
+            profile: cloneOpts?.cue?.voiceProfile
+          });
+          if (buf && buf.length > 128) {
+            try {
+              fs.writeFileSync(vDisk, buf);
+            } catch (_) {}
+            this.ttsMemCache.set(vKey, buf);
+            return buf;
+          }
+        } catch (err: any) {
+          this.wsHub.addLog('system', 'warn', `VoxCPM2 failed, falling back to Edge TTS: ${err?.message || err}`);
+        }
+      } else {
+        this.wsHub.addLog('system', 'warn', 'VoxCPM2 not installed, falling back to Edge TTS');
+      }
+    }
+
+    const normalizedLang = (lang || 'km').trim().toLowerCase();
+    const job = cloneOpts?.jobId ? this.activeJobs.get(cloneOpts.jobId) : undefined;
+    const cue =
+      cloneOpts?.cue ||
+      (job && cloneOpts?.cueIndex !== undefined ? job.cues?.[cloneOpts.cueIndex] : undefined);
+    const baseProf = cue?.voiceProfile || {
+      gender: 'male',
+      f0Hz: 124,
+      warmthDb: 1.2,
+      bodyDb: 0.5,
+      presenceDb: 1.5,
+      energyRatio: 1.0
+    };
+    const ov = cloneOpts?.profileOverride;
+    const profile = ov
+      ? {
+          ...baseProf,
+          ...(ov.gender ? { gender: ov.gender } : {}),
+          ...(ov.f0Hz ? { f0Hz: ov.f0Hz } : {}),
+          ...(ov.warmthDb !== undefined ? { warmthDb: ov.warmthDb } : {}),
+          ...(ov.presenceDb !== undefined ? { presenceDb: ov.presenceDb } : {}),
+          ...(ov.energyRatio !== undefined ? { energyRatio: ov.energyRatio } : {})
+        }
+      : baseProf;
+
+    const cueEmotion = ov?.emotion || profile.emotion || cue?.emotion || 'neutral';
+    const profSig = `${profile.speakerId || 'spk'}:${profile.gender}:${Math.round(profile.f0Hz || 124)}:${Number(profile.warmthDb || 0).toFixed(1)}:${Number(profile.presenceDb || 0).toFixed(1)}:${Number(profile.energyRatio || 1).toFixed(2)}:${cueEmotion}`;
+    const key = crypto.createHash('sha1').update(`vc4_native_km:${normalizedLang}:${profSig}:${clean}`).digest('hex');
+
+    const memHit = this.ttsMemCache.get(key);
+    if (memHit) return memHit;
+
+    const diskPath = path.join(this.ttsCacheDir, `${key}.mp3`);
+    if (fs.existsSync(diskPath)) {
+      const diskBuf = fs.readFileSync(diskPath);
+      if (diskBuf.length > 0) {
+        this.ttsMemCache.set(key, diskBuf);
+        return diskBuf;
+      }
+    }
+
+    const existingPromise = this.ttsInFlight.get(key);
+    if (existingPromise) return existingPromise;
+
+    const task = (async () => {
+      // 1. Prefer natural studio human neural speaker matching character gender (Piseth male / Sreymom female)
+      let baseAudioBuf: Buffer | null = null;
+      let baseF0 = 232;
+      let baseGender: 'male' | 'female' = 'female';
+
+      const humanVoice = await synthesizeNaturalHumanVoice(
+        clean,
+        normalizedLang,
+        profile.gender === 'female' ? 'female' : 'male',
+        8000,
+        { emotion: cueEmotion }
+      ).catch(() => null);
+
+      if (humanVoice && humanVoice.buffer?.length > 128) {
+        baseAudioBuf = humanVoice.buffer;
+        baseF0 = humanVoice.baseF0;
+        baseGender = humanVoice.baseGender;
+      } else {
+        const segments = this.splitTextForTts(clean, 170);
+        const buffers = await Promise.all(
+          segments.map((seg) => this.fetchGoogleTtsSegment(seg, normalizedLang))
+        );
+        baseAudioBuf = Buffer.concat(buffers);
+      }
+
+      if (!baseAudioBuf || baseAudioBuf.length === 0) {
+        throw new Error('Synthesized voice audio was empty');
+      }
+
+      // 2. Clone movie character pitch (F0), vocal-tract formants, spectral warmth & intensity
+      const cloned = await cloneVoiceToCharacterProfile(baseAudioBuf, profile, {
+        baseF0,
+        baseGender,
+        videoPath: job?.filePath,
+        cue,
+        workDir: job ? findJobWorkDir(this.rootDir, job.filePath, job.workDir) : undefined
+      });
+
+      try {
+        fs.writeFileSync(diskPath, cloned);
+      } catch (_) {}
+      this.ttsMemCache.set(key, cloned);
+      if (this.ttsMemCache.size > 250) {
+        const oldestKey = this.ttsMemCache.keys().next().value;
+        if (oldestKey) this.ttsMemCache.delete(oldestKey);
+      }
+      return cloned;
+    })();
+
+    this.ttsInFlight.set(key, task);
+    try {
+      return await task;
+    } finally {
+      this.ttsInFlight.delete(key);
+    }
+  }
+
+  polishJobTranslation(jobId: string, translationStyle = 'modern', model?: string) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || !Array.isArray(job.cues) || job.cues.length === 0) {
+      throw new Error('Translation job with subtitles not found');
+    }
+
+    if (job.status === 'running') {
+      if (job.phase === 'polishing_khmer') {
+        return { ok: true, started: true, alreadyRunning: true, jobId: job.id };
+      }
+      throw new ConflictException('Translation segments are still running. Wait until all chunks complete before clicking Modernize Khmer.');
+    }
+
+    job.status = 'running';
+    job.phase = 'polishing_khmer';
+    job.percent = 0;
+    job.message = `Modernizing ${job.cues.length} subtitle lines to natural Khmer...`;
+    job.abortController = new AbortController();
+    this.broadcastJob(job);
+
+    void this.runPolishJob(job, translationStyle, model);
+
+    return {
+      ok: true,
+      started: true,
+      jobId: job.id,
+      status: job.status
+    };
+  }
+
+  private async runPolishJob(job: any, translationStyle = 'modern', model?: string) {
+    try {
+      if (this.browserService.getStatus().status === 'disconnected') {
+        await this.browserService.launchBrowser();
+      }
+
+      const poolRouter = this.browserService.getPoolRouter();
+      const targetLang = job.targetLanguage || 'km';
+      const workingCues = job.cues.map((c: any, i: number) => ({ ...c, index: i + 1 }));
+
+      this.wsHub.addLog(
+        'gemini',
+        'info',
+        `Modernizing ${workingCues.length} subtitle lines to natural ${targetLang} (${translationStyle})...`
+      );
+
+      const polishedCues = await polishSubtitlesViaBrowser(workingCues, poolRouter, {
+        targetLanguage: targetLang,
+        translationStyle,
+        movieContext: job.movieContext,
+        model: model || job.model,
+        batchSize: 35,
+        startFreshChat: true,
+        signal: job.abortController?.signal,
+        onProgress: (prog: any) => {
+          job.phase = 'polishing_khmer';
+          job.percent = prog?.percent ?? job.percent;
+          job.message = prog?.message || job.message;
+          if (prog?.message) {
+            this.wsHub.addLog('gemini', 'info', prog.message, { percent: prog.percent });
+          }
+          job.cues = prog?.cues || workingCues;
+          this.broadcastJob(job);
+        }
+      });
+
+      const finalCues = Array.isArray(polishedCues) && polishedCues.length > 0 ? polishedCues : workingCues;
+
+      // Sync chunk cache SRTs on disk if counts align so future cache restores keep the modernized Khmer
+      try {
+        const baseName = job.filePath
+          ? path.basename(job.filePath, path.extname(job.filePath))
+          : path.basename(job.fileName, path.extname(job.fileName));
+        const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+        const workDir = job.workDir || path.join(this.rootDir, 'data', 'jobs', `movie_${safeBase}`);
+        const chunksDir = path.join(workDir, 'audio_chunks');
+        if (fs.existsSync(chunksDir)) {
+          const chunkFiles = fs
+            .readdirSync(chunksDir)
+            .filter((f) => f.endsWith(`.${targetLang}.srt`))
+            .sort();
+          const chunkGroups = chunkFiles.map((f) => {
+            const p = path.join(chunksDir, f);
+            return { path: p, cues: parseSubtitles(fs.readFileSync(p, 'utf8')) };
+          });
+          const totalChunkCues = chunkGroups.reduce((s, g) => s + g.cues.length, 0);
+          if (totalChunkCues === finalCues.length) {
+            let cursor = 0;
+            for (const grp of chunkGroups) {
+              const updatedChunk = grp.cues.map((cc: any) => {
+                const polished = finalCues[cursor++];
+                return {
+                  ...cc,
+                  text: `ORIGINAL: ${polished.text || ''}\nTRANSLATION: ${polished.translatedText || ''}`
+                };
+              });
+              fs.writeFileSync(
+                grp.path,
+                formatCuesToSrt(updatedChunk, { useTranslated: false, bilingual: false }),
+                'utf8'
+              );
+            }
+          }
+        }
+      } catch (_) {}
+
+      job.status = 'completed';
+      job.phase = 'completed';
+      job.percent = 100;
+      job.message = `Modernized ${finalCues.length} subtitle lines to natural Khmer!`;
+      this.updateCues(job.id, finalCues);
+      this.wsHub.addLog('system', 'success', job.message);
+    } catch (err: any) {
+      job.status = 'completed';
+      job.phase = 'completed';
+      job.percent = 100;
+      job.message = `Modernize stopped: ${err?.message || 'error'}`;
+      this.wsHub.addLog('system', 'error', job.message);
+      this.broadcastJob(job);
+    }
+  }
+
+  async retranslateSingleText(params: {
+    text: string;
+    currentTranslation?: string;
+    previousLines?: string[];
+    nextLines?: string[];
+    translationStyle?: string;
+    targetLanguage?: string;
+    movieContext?: string;
+    model?: string;
+  }) {
+    const targetLang = params.targetLanguage || 'km';
+    const targetLangName = LANGUAGE_LABELS[targetLang] || targetLang;
+    const style = params.translationStyle || 'modern';
+    const styleGuide = getTranslationStyleGuide(targetLang, style);
+    const prevBlock =
+      Array.isArray(params.previousLines) && params.previousLines.length > 0
+        ? `Previous lines for conversation context:\n${params.previousLines.map((l) => `- ${l}`).join('\n')}\n`
+        : '';
+    const nextBlock =
+      Array.isArray(params.nextLines) && params.nextLines.length > 0
+        ? `Following lines for conversation context:\n${params.nextLines.map((l) => `- ${l}`).join('\n')}\n`
+        : '';
+
+    const prompt =
+      `Translate and adapt this single Donghua / movie dialogue line into natural, dramatic, spoken ${targetLangName} so it fits seamlessly with the surrounding dialogue.\n\n` +
+      `${styleGuide}\n\n` +
+      `Output ONLY the improved translated line. Do not add quotes, markdown, labels, explanations, or introductions.\n` +
+      (params.movieContext ? `Movie Context: ${params.movieContext}\n` : '') +
+      prevBlock +
+      nextBlock +
+      `Target Original Dialogue: "${params.text}"` +
+      (params.currentTranslation
+        ? `\nPrevious Draft (upgrade it into natural Cambodian Donghua dubbing, fix any literal calques, and write all character/clan/realm names in smooth Khmer script — NEVER Latin Pinyin): "${params.currentTranslation}"`
+        : '');
+
+    const poolRouter = this.browserService.getPoolRouter();
+    const response = await poolRouter.enqueuePrompt(prompt, {
+      model: params.model,
+      statusLabel: `Refining line to modern ${targetLangName}...`
+    });
+
+    const clean = cleanTranslatedSubtitleText(response, targetLang);
+
+    return { translatedText: clean };
+  }
+
+  async ensureSfxTrack(jobId: string): Promise<string | null> {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video' || !job.filePath || !fs.existsSync(job.filePath)) {
+      return null;
+    }
+    if (job.sfxPath && fs.existsSync(job.sfxPath)) {
+      return job.sfxPath;
+    }
+
+    const existing = this.sfxInFlight.get(job.id);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const workDir = findJobWorkDir(this.rootDir, job.filePath, job.workDir);
+        const outPath = path.join(workDir, 'sfx_clean.m4a');
+        this.wsHub.addLog('ffmpeg', 'info', `Extracting movie sound effects & music (removing original speaker voice)...`);
+        const built = await extractCleanSfxTrack(job.filePath, outPath, {
+          cues: job.cues || [],
+          workDir
+        });
+        if (built) {
+          job.workDir = workDir;
+          job.sfxPath = built;
+          job.outputs = {
+            ...(job.outputs || {}),
+            sfxUrl: `/api/jobs/${job.id}/sfx-audio`
+          };
+          this.wsHub.addLog('ffmpeg', 'success', `SFX track ready (speaker removed): ${path.basename(built)}`);
+        }
+        return built;
+      } finally {
+        this.sfxInFlight.delete(job.id);
+      }
+    })();
+
+    this.sfxInFlight.set(job.id, promise);
+    return promise;
+  }
+
+  async muxVideo(
+    jobId: string,
+    format: 'mkv' | 'mp4' = 'mp4',
+    options: { burnSubtitles?: boolean; bilingual?: boolean; voiceover?: boolean; coverHardsubs?: boolean; async?: boolean } = {}
+  ) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video') {
+      throw new Error('Video job not found');
+    }
+    if (job.status === 'running') {
+      throw new ConflictException('Wait until subtitle translation finishes before exporting the video.');
+    }
+    if (!Array.isArray(job.cues) || job.cues.length === 0) {
+      throw new Error('Translated subtitles are not ready yet');
+    }
+    if (!fs.existsSync(job.filePath)) {
+      throw new Error('Original source video file was not found on disk');
+    }
+
+    // Flush latest inline edits/modernizations to SRT before embedding into video
+    if (job.outputs?.srtPath) {
+      fs.writeFileSync(
+        job.outputs.srtPath,
+        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
+        'utf8'
+      );
+    }
+
+    const burn = format === 'mp4' ? options.burnSubtitles !== false : Boolean(options.burnSubtitles);
+    const bilingual = Boolean(options.bilingual);
+    const voiceover = burn && Boolean(options.voiceover);
+    const coverHardsubs = burn && Boolean(options.coverHardsubs);
+    const baseName = path.basename(job.fileName, path.extname(job.fileName));
+    const targetLang = job.targetLanguage || 'km';
+    const ext = format === 'mp4' ? '.mp4' : '.mkv';
+    const suffix = burn ? (bilingual ? `${targetLang}.bilingual.subtitled` : `${targetLang}.subtitled`) : `${targetLang}.softsub`;
+    const outVideoName = `${baseName}.${suffix}${ext}`;
+    const outVideoPath = path.join(this.outputsDir, outVideoName);
+    const cacheKey = `${format}_${burn ? (coverHardsubs ? 'burn_cover' : 'burn') : 'soft'}${bilingual ? '_bi' : ''}${voiceover ? '_vo_cloned_sfx' : ''}`;
+    const videoUrl = `/outputs/${encodeURIComponent(outVideoName)}`;
+    const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
+    const currentCuesVersion = job.cuesVersion || 0;
+
+    // Return cached export immediately when already built for the current subtitle version
+    const cached = job.muxedFiles?.[cacheKey];
+    if (
+      cached &&
+      cached.cuesVersion === currentCuesVersion &&
+      fs.existsSync(outVideoPath) &&
+      fs.statSync(outVideoPath).size > 1024
+    ) {
+      const readyPayload = {
+        ok: true,
+        status: 'ready',
+        key: cacheKey,
+        format,
+        burnSubtitles: burn,
+        fileName: outVideoName,
+        downloadUrl,
+        muxedVideoUrl: videoUrl,
+        muxedVideoPath: outVideoPath
+      };
+      job.exportState = {
+        status: 'ready',
+        percent: 100,
+        message: 'MP4 video with Khmer subtitles ready!',
+        downloadUrl,
+        fileName: outVideoName
+      };
+      this.wsHub.broadcast('export_progress', {
+        jobId: job.id,
+        status: 'ready',
+        format,
+        burnSubtitles: burn,
+        percent: 100,
+        message: 'MP4 video with Khmer subtitles ready!',
+        downloadUrl,
+        fileName: outVideoName
+      });
+      return readyPayload;
+    }
+
+    const lockKey = `${job.id}:${cacheKey}`;
+    let task = this.muxInFlight.get(lockKey);
+    if (!task) {
+      const broadcastProgress = (
+        status: 'processing' | 'ready' | 'error',
+        percent: number,
+        message: string
+      ) => {
+        job.exportState = {
+          status,
+          percent,
+          message,
+          ...(status === 'ready' ? { downloadUrl, fileName: outVideoName } : {})
+        };
+        this.wsHub.broadcast('export_progress', {
+          jobId: job.id,
+          status,
+          format,
+          burnSubtitles: burn,
+          percent,
+          message,
+          ...(status === 'ready' ? { downloadUrl, fileName: outVideoName } : {})
+        });
+      };
+
+      broadcastProgress('processing', 2, burn ? 'Preparing Khmer subtitles for MP4...' : 'Muxing video...');
+
+      task = (async () => {
+        try {
+          if (burn) {
+            this.wsHub.addLog(
+              'ffmpeg',
+              'info',
+              voiceover
+                ? `Exporting ${targetLang.toUpperCase()} voiced & SFX-preserved MP4: ${outVideoName}...`
+                : `Exporting ${targetLang.toUpperCase()} subtitled MP4: ${outVideoName}...`
+            );
+            let sfxAudioPath: string | null = null;
+            if (voiceover) {
+              if (job.cues.some((c: any) => !c.voiceProfile || !c.speakerId)) {
+                broadcastProgress('processing', 1, 'Diarizing speakers & cloning character voices from movie audio...');
+                await extractCueVoiceProfiles(
+                  job.filePath,
+                  job.cues,
+                  findJobWorkDir(this.rootDir, job.filePath, job.workDir)
+                ).catch(() => {});
+              }
+              broadcastProgress('processing', 2, 'Removing original speaker voice & saving sound effects...');
+              sfxAudioPath = await this.ensureSfxTrack(jobId).catch(() => null);
+            }
+            // Pre-export automated Quality Control & deterministic timing/dedup repair
+            const qcRepair = autoRepairCuesForExport(job.cues, { targetLanguage: targetLang });
+            if (qcRepair.fixesApplied.length > 0) {
+              job.cues = qcRepair.cues;
+            }
+            job.qualityReport = runFullQualityControl(job.cues, {
+              targetLanguage: targetLang,
+              episodeGlossary: job.episodeGlossary || ''
+            });
+            this.wsHub.addLog(
+              'system',
+              job.qualityReport.passed ? 'success' : 'warn',
+              `Pre-export Quality Check: ${job.qualityReport.score}/100 (${job.qualityReport.errorCount} error(s), ${job.qualityReport.warningCount} warning(s))`
+            );
+            await burnSubtitlesIntoVideo(job.filePath, job.cues, outVideoPath, {
+              bilingual,
+              voiceover,
+              coverHardsubs,
+              preserveSfx: voiceover,
+              sfxAudioPath,
+              targetLanguage: targetLang,
+              synthesizeTts: (text: string, lang: string, cue?: any) =>
+                this.synthesizeTtsAudio(text, lang, { jobId, cue }),
+              onProgress: (percent: number, message: string) => {
+                broadcastProgress(percent >= 100 ? 'ready' : 'processing', percent, message);
+              }
+            });
+            this.wsHub.addLog('ffmpeg', 'success', `Voiced & SFX-preserved video ready: ${outVideoName}`);
+          } else {
+            if (!job.outputs?.srtPath || !fs.existsSync(job.outputs.srtPath)) {
+              throw new Error('Translated SRT is not ready yet');
+            }
+            this.wsHub.addLog('ffmpeg', 'info', `Muxing soft subtitles into video: ${outVideoName}...`);
+            await muxSubtitlesIntoVideo(job.filePath, job.outputs.srtPath, outVideoPath, targetLang);
+            this.wsHub.addLog('ffmpeg', 'success', `Video muxing complete: ${outVideoName}`);
+          }
+
+          job.muxedFiles = job.muxedFiles || {};
+          job.muxedFiles[cacheKey] = {
+            filePath: outVideoPath,
+            fileName: outVideoName,
+            format,
+            burnSubtitles: burn,
+            cuesVersion: currentCuesVersion
+          };
+          job.outputs.muxedVideoUrl = videoUrl;
+          job.outputs.muxedVideoPath = outVideoPath;
+          job.outputs.downloadVideoUrl = downloadUrl;
+          broadcastProgress('ready', 100, 'MP4 video with Khmer subtitles ready!');
+
+          return {
+            ok: true,
+            status: 'ready',
+            key: cacheKey,
+            format,
+            burnSubtitles: burn,
+            fileName: outVideoName,
+            downloadUrl,
+            muxedVideoUrl: videoUrl,
+            muxedVideoPath: outVideoPath
+          };
+        } catch (err: any) {
+          const msg = err?.message || 'Exporting video failed';
+          broadcastProgress('error', 0, msg);
+          this.wsHub.addLog('ffmpeg', 'error', msg);
+          throw err;
+        } finally {
+          this.muxInFlight.delete(lockKey);
+        }
+      })();
+
+      this.muxInFlight.set(lockKey, task);
+    }
+
+    if (options.async) {
+      void task.catch(() => {});
+      return {
+        ok: true,
+        status: 'processing',
+        key: cacheKey,
+        format,
+        burnSubtitles: burn,
+        fileName: outVideoName,
+        downloadUrl,
+        muxedVideoUrl: videoUrl
+      };
+    }
+
+    return await task;
+  }
+
+  getMuxedVideoDownload(jobId: string, key?: string) {
+    const job = this.activeJobs.get(jobId);
+    if (!job) return null;
+    if (key && job.muxedFiles?.[key] && fs.existsSync(job.muxedFiles[key].filePath)) {
+      return job.muxedFiles[key];
+    }
+    if (job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath)) {
+      return {
+        filePath: job.outputs.muxedVideoPath,
+        fileName: path.basename(job.outputs.muxedVideoPath)
+      };
+    }
+    return null;
+  }
+
+  async pickOutputFolder(): Promise<{ folderPath: string | null; cancelled?: boolean }> {
+    if (process.platform !== 'darwin') {
+      return { folderPath: this.outputsDir };
+    }
+    try {
+      const { stdout } = await execFileAsync('osascript', [
+        '-e',
+        'tell application "System Events" to activate',
+        '-e',
+        'POSIX path of (choose folder with prompt "Choose folder to save 9:16 Reels")'
+      ]);
+      const chosen = String(stdout || '').trim().replace(/\/+$/, '');
+      return { folderPath: chosen || null };
+    } catch (err: any) {
+      if (String(err?.stderr || err?.message || '').includes('-128')) {
+        return { folderPath: null, cancelled: true };
+      }
+      throw new Error(`Could not open folder picker: ${err?.message || 'error'}`);
+    }
+  }
+
+  private resolveOutputDir(customDirRaw?: string): { targetDir: string; isCustom: boolean } {
+    const raw = typeof customDirRaw === 'string' ? customDirRaw.trim() : '';
+    const expanded = raw.startsWith('~')
+      ? path.join(os.homedir(), raw.slice(1).replace(/^\/+/, ''))
+      : raw;
+    if (expanded) {
+      const resolved = path.resolve(expanded);
+      fs.mkdirSync(resolved, { recursive: true });
+      return { targetDir: resolved, isCustom: true };
+    }
+    fs.mkdirSync(this.outputsDir, { recursive: true });
+    return { targetDir: this.outputsDir, isCustom: false };
+  }
+
+  async exportReel(
+    jobId: string,
+    options: {
+      startTime?: string | number;
+      durationSec?: number;
+      badge?: string;
+      title?: string;
+      subtitle?: string;
+      cta?: string;
+      pageName?: string;
+      voiceover?: boolean;
+      outputDir?: string;
+    } = {}
+  ) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video') {
+      throw new Error('Video job not found');
+    }
+    if (job.status === 'running') {
+      throw new ConflictException('Wait until subtitle translation finishes before exporting a 9:16 Reel.');
+    }
+
+    // Prefer already burned-in Khmer subtitled MP4 if present; otherwise burn ONLY this clip's Khmer cues automatically!
+    const hasAlreadyBurned = Boolean(job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath));
+    const sourceVideoPath = hasAlreadyBurned ? job.outputs.muxedVideoPath : job.filePath;
+    if (!sourceVideoPath || !fs.existsSync(sourceVideoPath)) {
+      throw new Error('Source video file not found on disk');
+    }
+
+    const baseName = path
+      .basename(job.fileName, path.extname(job.fileName))
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 48);
+    const startSec = parseTimestampToSeconds(options.startTime ?? 0);
+    const durSec = Math.max(10, Math.min(900, Number(options.durationSec) || 75));
+    const stampTag = formatSecondsToClock(startSec).replace(/:/g, 'm') + 's';
+    const wantVoiceover = Boolean(options.voiceover);
+    const outFileName = `${baseName}_Reel_${stampTag}${wantVoiceover ? '_vo' : ''}_9x16.mp4`;
+    const { targetDir } = this.resolveOutputDir(options.outputDir);
+    const outFilePath = path.join(targetDir, outFileName);
+    const cacheKey = `reel_${stampTag}_${durSec}s${wantVoiceover ? '_vo' : ''}`;
+    const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
+    const reelUrl = `/outputs/${encodeURIComponent(outFileName)}`;
+
+    this.wsHub.addLog(
+      'ffmpeg',
+      'info',
+      `Exporting 9:16 Facebook Reel (${formatSecondsToClock(startSec)}, ${durSec}s): ${outFileName}...`
+    );
+
+    const res = await exportVerticalReel(sourceVideoPath, outFilePath, {
+      startSec,
+      durationSec: durSec,
+      badge: options.badge || 'រឿងគំនូរជីវចលចិន',
+      title: options.title || 'ឈុតប្រយុទ្ធពិសេស!',
+      subtitle: options.subtitle || '',
+      cta: options.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!',
+      pageName: options.pageName || 'The Donghua',
+      cues: job.cues || [],
+      alreadyBurned: hasAlreadyBurned,
+      voiceover: wantVoiceover,
+      targetLanguage: job.targetLanguage || 'km',
+      synthesizeTts: wantVoiceover
+        ? (text: string, lang: string, cue?: any) => this.synthesizeTtsAudio(text, lang, { jobId, cue })
+        : undefined,
+      onProgress: (percent: number, message: string) => {
+        this.wsHub.broadcast('export_progress', {
+          jobId: job.id,
+          status: percent >= 100 ? 'ready' : 'processing',
+          format: 'reel',
+          percent,
+          message,
+          ...(percent >= 100 ? { downloadUrl, fileName: outFileName } : {})
+        });
+      }
+    });
+
+    job.muxedFiles = job.muxedFiles || {};
+    job.muxedFiles[cacheKey] = {
+      filePath: outFilePath,
+      fileName: outFileName,
+      format: 'mp4',
+      burnSubtitles: true,
+      cuesVersion: job.cuesVersion || 0
+    };
+    job.outputs = {
+      ...(job.outputs || {}),
+      reelUrl,
+      reelDownloadUrl: downloadUrl,
+      reelFileName: outFileName
+    };
+    this.wsHub.addLog('ffmpeg', 'success', `9:16 Reel ready: ${outFileName}`);
+
+    return {
+      ok: true,
+      fileName: outFileName,
+      outputPath: outFilePath,
+      downloadUrl,
+      reelUrl,
+      startClock: res.startClock,
+      durationSec: res.durationSec,
+      sizeBytes: res.sizeBytes,
+      caption: res.caption
+    };
+  }
+
+  async suggestReels(jobId: string, model?: string) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video') {
+      throw new Error('Video job not found');
+    }
+    const media = job.filePath && fs.existsSync(job.filePath)
+      ? await probeMediaInfo(job.filePath).catch(() => ({ durationSec: 0 }))
+      : { durationSec: 0 };
+    const isBrowserReady = this.browserService.getStatus().status !== 'disconnected';
+    const poolRouter = isBrowserReady ? this.browserService.getPoolRouter() : null;
+    const result = await suggestSmartReelClips(
+      job.cues || [],
+      job.fileName || '',
+      media.durationSec || 0,
+      poolRouter,
+      { model: model || job.model }
+    );
+    return {
+      ok: true,
+      ...result
+    };
+  }
+
+  /**
+   * Split a full episode into 3, 4, or 5 sequential parts cleanly aligned to cue silence gaps
+   * so we never post the full episode as a single long video.
+   */
+  async exportEpisodeParts(
+    jobId: string,
+    options: {
+      partCount?: number;
+      aspect?: '9:16' | '16:9';
+      badge?: string;
+      title?: string;
+      subtitle?: string;
+      cta?: string;
+      pageName?: string;
+      voiceover?: boolean;
+      outputDir?: string;
+    } = {}
+  ) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.inputType !== 'video') {
+      throw new Error('Video job not found');
+    }
+    if (job.status === 'running') {
+      throw new ConflictException('Wait until subtitle translation finishes before splitting the episode.');
+    }
+
+    const hasAlreadyBurned = Boolean(job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath));
+    const sourceVideoPath = hasAlreadyBurned ? job.outputs.muxedVideoPath : job.filePath;
+    if (!sourceVideoPath || !fs.existsSync(sourceVideoPath)) {
+      throw new Error('Source video file not found on disk');
+    }
+
+    const partCount = Math.max(2, Math.min(5, Math.round(Number(options.partCount) || 4)));
+    const aspect = options.aspect === '16:9' ? '16:9' : '9:16';
+    const wantVoiceover = Boolean(options.voiceover);
+    const media = await probeMediaInfo(sourceVideoPath);
+    if (!media.durationSec || media.durationSec < 10) {
+      throw new Error('Unable to detect video duration for splitting');
+    }
+
+    const windows = computeEpisodePartWindows(media.durationSec, job.cues || [], partCount);
+    const { targetDir, isCustom } = this.resolveOutputDir(options.outputDir);
+    const baseName = path
+      .basename(job.fileName, path.extname(job.fileName))
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 42);
+    const baseBadge = (options.badge || 'រឿងគំនូរជីវចលចិន').trim();
+    const baseTitle = (options.title || 'ឈុតប្រយុទ្ធពិសេស!').trim();
+    const baseSubtitle = (options.subtitle || '').trim();
+    const baseCta = (options.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!').trim();
+    const synthesizeTts = wantVoiceover
+      ? (text: string, lang: string, cue?: any) => this.synthesizeTtsAudio(text, lang, { jobId, cue })
+      : undefined;
+
+    this.wsHub.addLog(
+      'ffmpeg',
+      'info',
+      `Splitting full episode into ${partCount} parts (${aspect}${wantVoiceover ? ', +VO' : ''})...`
+    );
+
+    const exportedParts: Array<{
+      partIndex: number;
+      totalParts: number;
+      startSec: number;
+      durationSec: number;
+      fileName: string;
+      outputPath: string;
+      downloadUrl: string;
+      sizeBytes: number;
+    }> = [];
+    job.muxedFiles = job.muxedFiles || {};
+
+    for (const win of windows) {
+      const partTag = `Part${win.partIndex}of${win.totalParts}`;
+      const suffix = aspect === '9:16' ? '9x16' : '16x9';
+      const outFileName = `${baseName}_${partTag}${wantVoiceover ? '_vo' : ''}_${suffix}.mp4`;
+      const outFilePath = path.join(targetDir, outFileName);
+      const cacheKey = `ep_${partTag}_${suffix}${wantVoiceover ? '_vo' : ''}`;
+      const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
+
+      const onPartProgress = (p: number, msg: string) => {
+        const overall = Math.min(99, Math.round((((win.partIndex - 1) + p / 100) / win.totalParts) * 100));
+        this.wsHub.broadcast('export_progress', {
+          jobId: job.id,
+          status: 'processing',
+          format: 'parts',
+          percent: overall,
+          message: `Part ${win.partIndex}/${win.totalParts}: ${msg}`
+        });
+      };
+
+      let res: any;
+      if (aspect === '9:16') {
+        const khPart = `${toKhmerDigits(win.partIndex)}/${toKhmerDigits(win.totalParts)}`;
+        const partCta =
+          win.partIndex < win.totalParts
+            ? `តភាគទី ${toKhmerDigits(win.partIndex + 1)} · ${baseCta}`
+            : baseCta;
+        res = await exportVerticalReel(sourceVideoPath, outFilePath, {
+          startSec: win.startSec,
+          durationSec: win.durationSec,
+          badge: `${baseBadge} · ភាគ ${khPart}`,
+          title: baseTitle,
+          subtitle: `${baseSubtitle ? `${baseSubtitle} · ` : ''}PART ${win.partIndex}/${win.totalParts}`,
+          cta: partCta,
+          pageName: options.pageName || 'The Donghua',
+          cues: job.cues || [],
+          alreadyBurned: hasAlreadyBurned,
+          voiceover: wantVoiceover,
+          targetLanguage: job.targetLanguage || 'km',
+          synthesizeTts,
+          onProgress: onPartProgress
+        });
+      } else {
+        res = await exportHorizontalPart(sourceVideoPath, outFilePath, {
+          startSec: win.startSec,
+          durationSec: win.durationSec,
+          cues: job.cues || [],
+          alreadyBurned: hasAlreadyBurned,
+          voiceover: wantVoiceover,
+          targetLanguage: job.targetLanguage || 'km',
+          synthesizeTts,
+          onProgress: onPartProgress
+        });
+      }
+
+      job.muxedFiles[cacheKey] = {
+        filePath: outFilePath,
+        fileName: outFileName,
+        format: 'mp4',
+        burnSubtitles: true,
+        cuesVersion: job.cuesVersion || 0
+      };
+
+      exportedParts.push({
+        partIndex: win.partIndex,
+        totalParts: win.totalParts,
+        startSec: win.startSec,
+        durationSec: res.durationSec,
+        fileName: outFileName,
+        outputPath: outFilePath,
+        downloadUrl: isCustom ? downloadUrl : `/outputs/${encodeURIComponent(outFileName)}`,
+        sizeBytes: res.sizeBytes
+      });
+    }
+
+    this.wsHub.broadcast('export_progress', {
+      jobId: job.id,
+      status: 'ready',
+      format: 'parts',
+      percent: 100,
+      message: `Split & exported ${partCount} episode parts!`
+    });
+    this.wsHub.addLog('ffmpeg', 'success', `Exported ${partCount} split episode parts to ${targetDir}`);
+
+    return {
+      ok: true,
+      partCount,
+      aspect,
+      outputDir: targetDir,
+      parts: exportedParts
+    };
+  }
+
+  private formatChapterSec(sec: number): string {
+    const whole = Math.max(0, Math.round(sec));
+    const hrs = Math.floor(whole / 3600);
+    const mins = Math.floor((whole % 3600) / 60);
+    const secs = whole % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  private enrichNarrationTimestamps(segments: Array<{ part?: string; previewTimestamp?: string; text: string }>) {
+    let cursorSec = 0;
+    return segments.map((seg, i) => {
+      const part = cleanTranslatedSubtitleText(seg?.part || `វគ្គទី ${i + 1}`, 'km') || `វគ្គទី ${i + 1}`;
+      const text = cleanTranslatedSubtitleText(seg?.text || '', 'km');
+      const compactLen = text.replace(/\s+/g, '').length;
+      const sentences = text ? text.split(/[។!?！？]+/).filter((x) => x.trim().length > 0).length : 1;
+      const segDurSec = Math.max(8, Math.round(compactLen / 10 + Math.max(1, sentences) * 0.35));
+      const startSec = cursorSec;
+      const endSec = cursorSec + segDurSec;
+      cursorSec = endSec;
+      const startTime = this.formatChapterSec(startSec);
+      const endTime = this.formatChapterSec(endSec);
+      const rawPreviewTs = String(seg?.previewTimestamp || '')
+        .replace(/[^0-9:\-–—\s.~a-zA-Z]/g, '')
+        .trim()
+        .slice(0, 32);
+      return {
+        part,
+        ...(rawPreviewTs ? { previewTimestamp: rawPreviewTs } : {}),
+        startSec,
+        endSec,
+        startTime,
+        endTime,
+        timestamp: `${startTime} – ${endTime}`,
+        text
+      };
+    });
+  }
+
+  async generateNovelChapterRecap(params: {
+    novelTitle: string;
+    chapter: string;
+    contentType?: 'episode' | 'preview' | 'novel_chapter';
+    recapStyle?: 'reel' | 'full' | 'breakdown' | 'qa_story';
+    viewerQuestion?: string;
+    rawText?: string;
+    previewPath?: string;
+    model?: string;
+  }) {
+    if (!params?.novelTitle?.trim()) {
+      throw new Error('Novel or Donghua title is required');
+    }
+    if (this.browserService.getStatus().status === 'disconnected') {
+      await this.browserService.launchBrowser();
+    }
+
+    const contentType = params.contentType || 'episode';
+    const style = params.recapStyle || 'qa_story';
+    const styleGuide = getTranslationStyleGuide('km', 'dramatic');
+    const styleInstructions =
+      style === 'qa_story'
+        ? 'Write a natural, conversational 4–5 minute Cambodian Donghua Q&A & Lore Storytelling script ("សម្រាយរឿងបែបនិយាយធម្មជាតិ & ឆ្លើយសំណួរអ្នកគាំទ្រ", ~2200–2800 Khmer characters across 4–5 spoken chapters). Talk directly to viewers like a passionate Cambodian Donghua YouTuber/Facebook narrator ("បាទ សួស្តីបងប្អូនទាំងអស់គ្នា!", "មានអ្នកគាំទ្រសួរមកថា...", "អូខេ បងប្អូន តោះយើងមកមើលតាមសាច់រឿងប្រលោមលោកដើម...", "ចំណុចសំខាន់ត្រង់នេះគឺ...", "និយាយរួមទៅ..."). Avoid stiff literal translation phrasing—make every sentence sound like real spoken Cambodian speech.'
+        : style === 'reel'
+        ? 'Write a punchy, high-retention 1-2 minute Cambodian Facebook Reels / TikTok storytelling script ("សម្រាយរឿងខ្លី") with an explosive 3-second opening hook and cliffhanger ending using natural spoken Cambodian.'
+        : style === 'breakdown'
+        ? 'Write a detailed Cambodian Donghua lore, character power-level, cultivation realm, and secret-technique breakdown matching this exact arc in natural spoken Khmer.'
+        : 'Write a complete, vivid, emotional 5-8 minute Cambodian Donghua storytelling narration script ("សម្រាយរឿងពេញភាគ") divided into clear spoken scenes ready for Khmer voiceover.';
+
+    const mappingRule =
+      contentType === 'preview'
+        ? `CRITICAL DONGHUA PREVIEW -> NOVEL MATCHING RULE:\n` +
+          `- The user selected a DONGHUA PREVIEW (${params.chapter?.trim() || 'Next Episode Preview'}), NOT a raw novel chapter number!\n` +
+          `- First identify the EXACT Web Novel chapter range that corresponds to this Donghua preview (usually ~4–5.5 Web Novel chapters per episode; NEVER confuse Donghua EP N with Novel Chapter N, and NEVER jump ahead to unrelated later volumes like Ch. 1050 when summarizing EP ~171!).\n` +
+          `- Cross-check the exact characters, arc, location, and fight/conflict shown in the preview video/notes/web anchors BEFORE writing, then summarize directly from the original Web Novel up through everything shown in that Donghua preview—explaining the full story context, hidden motives, battle outcome, and spoilers that the short preview leaves out.\n`
+        : contentType === 'episode'
+        ? `CRITICAL DONGHUA EPISODE -> NOVEL MATCHING RULE:\n` +
+          `- The user selected a DONGHUA EPISODE (${params.chapter?.trim() || 'Latest Episode'}), NOT Novel Chapter #N!\n` +
+          `- First map this exact Donghua Episode to its true corresponding Web Novel chapter range (~4–5.5 Web Novel chapters per episode; NEVER confuse Donghua EP N with Novel Chapter N!).\n` +
+          `- Cross-check the arc & key characters against the web/wiki anchors first, then retell the complete story of that exact Donghua episode enriched with accurate details, inner thoughts, and cultivation lore from the matching Web Novel chapters.\n`
+        : `CRITICAL NOVEL CHAPTER RULE:\n` +
+          `- Summarize the exact specified Web Novel chapter(s) (${params.chapter?.trim() || 'Latest Chapter'}) accurately and also note which Donghua episode it corresponds to if already adapted.\n`;
+
+    // Automatically search Fandom Wikis & Web for real novel chapter / Donghua episode context (zero manual work!)
+    this.wsHub.addLog('system', 'info', `Auto-checking web & novel wiki for ${params.novelTitle} (${params.chapter || 'Episode'})...`);
+    const autoFetched = await autoFetchNovelContext(
+      params.novelTitle,
+      params.chapter || '',
+      contentType
+    ).catch(() => ({ contextText: '', sources: [] }));
+
+    const autoWebBlock = autoFetched?.contextText
+      ? `\nAUTO-FETCHED REAL WEB / WIKI / NOVEL REFERENCES (GROUND YOUR STORY IN THESE VERIFIED FACTS):\n${autoFetched.contextText}\n`
+      : '';
+    const extraNotes = params.rawText?.trim()
+      ? `\nUser-provided preview description / chapter text / notes (use this as primary anchor to lock the exact scene):\n${params.rawText.trim().slice(0, 8000)}\n`
+      : '';
+    const viewerQBlock = params.viewerQuestion?.trim()
+      ? `\nVIEWER QUESTION TO ANSWER AT THE START (CRITICAL — answer this question directly in Part 1):\n"${params.viewerQuestion.trim()}"\n`
+      : `\nVIEWER QUESTION OPENING STYLE:\n- Generate a realistic, engaging Cambodian viewer comment question in "questionCard" about this exact episode/chapter (like "តើ... អាចប្រយុទ្ធឈ្នះ... ទេ?"), and open Part 1 of narrationScript by greeting viewers and answering that exact question smoothly!\n`;
+
+    const hasPreviewVideo = Boolean(params.previewPath && fs.existsSync(params.previewPath));
+    const previewVideoNote = hasPreviewVideo
+      ? `\nATTACHED DONGHUA PREVIEW VIDEO (CRITICAL SCENE-FIRST VERIFICATION):\n- Watch and listen carefully to the attached Donghua Preview video clip FIRST from 00:00 all the way to the very last second!\n- Cover EVERY visual scene & timestamp in the preview video without skipping any second (note each scene's "previewTimestamp" like "00:00–00:10", "00:10–00:22", etc. sequentially across narrationScript).\n- Match those EXACT preview scenes to the corresponding Web Novel chapter range (verify it matches the arc/chapters in the references above—do NOT summarize earlier or much later unrelated chapters!).\n- Write the complete Khmer សម្រាយរឿង from the novel explaining the buildup and exact moments shown across every timestamp of this preview video.\n`
+      : '';
+
+    const prompt =
+      `You are a top Cambodian Donghua & Chinese Web Novel storyteller ("អ្នកសម្រាយរឿងគំនូរជីវចលចិន").\n` +
+      `Series / Novel: ${params.novelTitle.trim()}\n` +
+      `Target: ${params.chapter?.trim() || 'Latest Episode'} (Mode: ${contentType})\n` +
+      `Task: ${styleInstructions}\n\n` +
+      `${mappingRule}\n` +
+      viewerQBlock +
+      previewVideoNote +
+      `${styleGuide}\n` +
+      autoWebBlock +
+      extraNotes +
+      `\nReturn ONLY a valid JSON object (no extra prose outside JSON) with this exact shape:\n` +
+      `{\n` +
+      `  "novelTitle": "Series name in English & Khmer",\n` +
+      `  "chapterLabel": "Donghua EP ... / Preview ...",\n` +
+      `  "novelChapterRange": "ប្រលោមលោកជំពូក ~XXX–YYY (exact matching novel chapters)",\n` +
+      `  "hookTitle": "Catchy viral Khmer hook title (6-12 words)",\n` +
+      `  "questionCard": {\n` +
+      `    "author": "Viewer Name (e.g. Pīī Ñhà)",\n` +
+      `    "text": "Viewer question in natural Khmer matching this episode/chapter"\n` +
+      `  },\n` +
+      `  "summary": "2-3 sentence spoken Khmer overview matching the exact Donghua episode/preview from the novel",\n` +
+      `  "narrationScript": [\n` +
+      `    { "part": "វគ្គទី ១ · សំណួរអ្នកគាំទ្រ និងដើមចមរឿង", "previewTimestamp": "${hasPreviewVideo ? '00:00–00:10' : ''}", "text": "បាទ សួស្តីបងប្អូនទាំងអស់គ្នា! ... (natural spoken Cambodian narration ready for voiceover)" }\n` +
+      `  ],\n` +
+      `  "keyEvents": ["Important plot point 1 in Khmer", "Important plot point 2 in Khmer"],\n` +
+      `  "characters": [\n` +
+      `    { "sourceName": "王林", "khmerName": "វ៉ាងលីន", "realmOrRole": "កម្រិត... / តួនាទី..." }\n` +
+      `  ],\n` +
+      `  "nextPreviewTease": "1-2 sentence spoken Khmer cliffhanger teasing what happens right after this episode/preview",\n` +
+      `  "reelCaption": "Short punchy pipe-separated Khmer Facebook Reel title like: ចំណងជើងទី១ | ចំណងជើងកម្រិតឬវគ្គ |"\n` +
+      `}`;
+
+    const poolRouter = this.browserService.getPoolRouter();
+    this.wsHub.addLog('gemini', 'info', `Generating Khmer novel recap: ${params.novelTitle} (${params.chapter || 'Episode'}, ${contentType})...`);
+
+    const raw = await poolRouter.enqueuePrompt(prompt, {
+      filePath: hasPreviewVideo ? params.previewPath : undefined,
+      model: params.model,
+      statusLabel: hasPreviewVideo
+        ? `Watching Preview video & writing Khmer សម្រាយរឿង (${params.novelTitle})...`
+        : `Matching Donghua -> Novel សម្រាយរឿង (${params.novelTitle} ${params.chapter || ''})...`,
+      newChat: true,
+      timeoutMs: 210000
+    });
+
+    const cleaned = String(raw || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+    const sIdx = cleaned.indexOf('{');
+    const eIdx = cleaned.lastIndexOf('}');
+    if (sIdx !== -1 && eIdx > sIdx) {
+      try {
+        const parsed = JSON.parse(cleaned.slice(sIdx, eIdx + 1));
+        return {
+          ok: true,
+          novelTitle: parsed.novelTitle || params.novelTitle,
+          chapterLabel: parsed.chapterLabel || params.chapter || 'ភាគថ្មី',
+          novelChapterRange: cleanTranslatedSubtitleText(parsed.novelChapterRange || '', 'km'),
+          hookTitle: cleanTranslatedSubtitleText(parsed.hookTitle || '', 'km') || params.novelTitle,
+          questionCard: {
+            author: String(parsed?.questionCard?.author || 'អ្នកគាំទ្រ').trim(),
+            text:
+              params.viewerQuestion?.trim() ||
+              cleanTranslatedSubtitleText(parsed?.questionCard?.text || '', 'km')
+          },
+          summary: cleanTranslatedSubtitleText(parsed.summary || '', 'km'),
+          narrationScript: Array.isArray(parsed.narrationScript)
+            ? this.enrichNarrationTimestamps(parsed.narrationScript)
+            : [],
+          keyEvents: Array.isArray(parsed.keyEvents)
+            ? parsed.keyEvents.map((e: any) => cleanTranslatedSubtitleText(String(e || ''), 'km')).filter(Boolean)
+            : [],
+          characters: Array.isArray(parsed.characters)
+            ? parsed.characters.map((c: any) => ({
+                sourceName: String(c?.sourceName || '').trim(),
+                khmerName: cleanTranslatedSubtitleText(c?.khmerName || '', 'km'),
+                realmOrRole: cleanTranslatedSubtitleText(c?.realmOrRole || '', 'km')
+              }))
+            : [],
+          nextPreviewTease: cleanTranslatedSubtitleText(parsed.nextPreviewTease || '', 'km'),
+          reelCaption: cleanTranslatedSubtitleText(parsed.reelCaption || '', 'km'),
+          sources: autoFetched?.sources || []
+        };
+      } catch (_) {}
+    }
+
+    // Fallback if model returned plain Khmer text instead of JSON
+    const plain = cleanTranslatedSubtitleText(cleaned, 'km');
+    return {
+      ok: true,
+      novelTitle: params.novelTitle,
+      chapterLabel: params.chapter || 'ភាគថ្មី',
+      novelChapterRange: '',
+      hookTitle: `${params.novelTitle} ${params.chapter || ''}`.trim(),
+      summary: plain.slice(0, 260),
+      narrationScript: this.enrichNarrationTimestamps([{ part: 'អត្ថបទសម្រាយរឿង', text: plain }]),
+      keyEvents: [],
+      characters: [],
+      nextPreviewTease: '',
+      reelCaption: `${params.novelTitle} ${params.chapter || ''} 🔥 #DonghuaKhmer #សម្រាយរឿង #គំនូរជីវចលចិន`,
+      sources: autoFetched?.sources || []
+    };
+  }
+
+  async exportNovelVideo(params: {
+    previewPath: string;
+    narrationScript: Array<{ part?: string; text: string }>;
+    novelTitle?: string;
+    chapterLabel?: string;
+    hookTitle?: string;
+    badge?: string;
+    subtitle?: string;
+    cta?: string;
+    aspect?: '9:16' | '16:9';
+    videoLayoutStyle?: 'clean_black' | 'reel_overlay';
+    questionCardAuthor?: string;
+    questionCardText?: string;
+    videoSyncMode?: 'smart' | 'slowmo' | 'loop';
+    voiceGender?: 'male' | 'female';
+    voiceEngine?: 'edge' | 'voxcpm';
+    partCount?: number;
+    outputDir?: string;
+  }) {
+    if (!params.previewPath || !fs.existsSync(params.previewPath)) {
+      throw new Error('Uploaded preview video file was not found on disk');
+    }
+    const aspect = params.aspect === '16:9' ? '16:9' : '9:16';
+    const syncMode = params.videoSyncMode || 'smart';
+    const gender = params.voiceGender === 'female' ? 'female' : 'male';
+    const safeTitle = (params.novelTitle || 'Donghua_Recap')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 36);
+    const safeEp = (params.chapterLabel || 'Preview')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 24);
+    const outFileName = `${safeTitle}_${safeEp}_Summary_${aspect.replace(':', 'x')}.mp4`;
+
+    const { targetDir, isCustom } = this.resolveOutputDir(params.outputDir);
+    const outFilePath = path.join(targetDir, outFileName);
+
+    this.wsHub.addLog(
+      'ffmpeg',
+      'info',
+      `Exporting សម្រាយរឿង video (${aspect}, ${syncMode}, ${gender}, parts=${params.partCount || 1}): ${outFileName}...`
+    );
+
+    const res = await exportNovelRecapVideo(params.previewPath, params.narrationScript, outFilePath, {
+      aspect,
+      videoLayoutStyle: params.videoLayoutStyle || 'clean_black',
+      questionCardAuthor: params.questionCardAuthor,
+      questionCardText: params.questionCardText,
+      videoSyncMode: syncMode,
+      partCount: params.partCount,
+      hookTitle: params.hookTitle,
+      badge: params.badge || `សម្រាយរឿង • ${params.chapterLabel || 'ភាគថ្មី'}`,
+      subtitle: params.subtitle || (params.novelTitle || '').toUpperCase(),
+      cta: params.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!',
+      synthesizeTts: (text: string) =>
+        this.synthesizeTtsAudio(text, 'km', {
+          engine: params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge',
+          profileOverride: {
+            gender,
+            f0Hz: gender === 'female' ? 218 : 126
+          }
+        })
+    });
+
+    this.wsHub.addLog('ffmpeg', 'success', `សម្រាយរឿង video ready: ${outFilePath}`);
+    const partsWithUrl = Array.isArray(res.parts)
+      ? res.parts.map((p: any) => ({
+          ...p,
+          downloadUrl: isCustom ? undefined : `/outputs/${encodeURIComponent(p.fileName)}`
+        }))
+      : undefined;
+    return {
+      ok: true,
+      fileName: res.fileName,
+      outputPath: res.outputPath,
+      downloadUrl: isCustom ? undefined : `/outputs/${encodeURIComponent(res.fileName)}`,
+      durationSec: res.durationSec,
+      cueCount: res.cueCount,
+      chapters: res.chapters,
+      sizeBytes: res.sizeBytes,
+      ...(partsWithUrl ? { parts: partsWithUrl } : {})
+    };
+  }
+}

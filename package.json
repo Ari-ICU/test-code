@@ -1,0 +1,14 @@
+{
+  "name": "gemini-router",
+  "version": "1.0.0",
+  "description": "Automated Gemini Web Browser Router & Movie/Video/Subtitle Translator (NestJS + Next.js)",
+  "scripts": {
+    "start": "node scripts/dev.js",
+    "dev": "node scripts/dev.js",
+    "backend": "cd backend && npm run dev",
+    "frontend": "cd frontend && npm run dev",
+    "translate": "node backend/src/cli.js",
+    "reel": "node scripts/export-reel.js",
+    "test": "node backend/test/test_parser.js"
+  }
+}

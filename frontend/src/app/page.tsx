@@ -1,0 +1,2806 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Film,
+  Globe,
+  Play,
+  RotateCw,
+  Eye,
+  Upload,
+  Download,
+  FileText,
+  Sparkles,
+  X,
+  Settings2,
+  Video,
+  Search,
+  Zap,
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  Loader2,
+  Clock,
+  Trash2
+} from 'lucide-react';
+import Link from 'next/link';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Progress } from '@/components/ui/progress';
+import { Dropdown, DropdownOption } from '@/components/ui/dropdown';
+
+interface SubtitleCue {
+  index: number;
+  startTime: string;
+  endTime: string;
+  startMs?: number;
+  endMs?: number;
+  text: string;
+  translatedText?: string;
+}
+
+interface BrowserStatus {
+  status: 'disconnected' | 'launching' | 'login_required' | 'ready' | 'busy';
+  currentAction?: string;
+  queueLength?: number;
+  messageCountInCurrentChat?: number;
+  url?: string;
+}
+
+interface TranslationJob {
+  id: string;
+  fileName: string;
+  inputType: 'video' | 'subtitle';
+  targetLanguage: string;
+  status: 'starting' | 'running' | 'completed' | 'error' | 'cancelled';
+  phase?: string;
+  episodeGlossary?: string;
+  percent: number;
+  message?: string;
+  cues?: SubtitleCue[];
+  outputs?: {
+    srtUrl?: string;
+    srtPath?: string;
+    muxedVideoUrl?: string;
+    downloadVideoUrl?: string;
+  };
+  exportState?: {
+    status: 'processing' | 'ready' | 'error';
+    percent?: number;
+    message?: string;
+    downloadUrl?: string;
+    fileName?: string;
+  };
+}
+
+const DEFAULT_LANGUAGES: Record<string, string> = {
+  km: 'Khmer (ភាសាខ្មែរ)'
+};
+
+const LANGUAGE_OPTIONS: DropdownOption[] = Object.entries(DEFAULT_LANGUAGES).map(([code, name]) => ({
+  value: code,
+  label: name,
+  badge: code.toUpperCase()
+}));
+
+const VIDEO_MODE_OPTIONS: DropdownOption<'auto' | 'audio' | 'video'>[] = [
+  {
+    value: 'auto',
+    label: 'Auto (recommended)',
+    description: 'Auto-extracts existing movie subtitles or falls back to audio chunks'
+  },
+  {
+    value: 'audio',
+    label: 'Audio only (fast)',
+    description: 'Converts dialogue to lightweight MP3 chunks for Gemini upload'
+  },
+  {
+    value: 'video',
+    label: 'Scene Upload (Visual)',
+    description: 'Uploads compressed video scenes for visual OCR translation'
+  }
+];
+
+const TRANSLATION_STYLE_OPTIONS: DropdownOption<'modern' | 'simple' | 'dramatic'>[] = [
+  {
+    value: 'dramatic',
+    label: 'Epic Donghua (រឿងចិនបុរាណ)',
+    description: 'Dramatic Xianxia Khmer with Khmer character names',
+    badge: 'REEL'
+  },
+  {
+    value: 'modern',
+    label: 'Modern Spoken Khmer',
+    description: 'Natural everyday Cambodian movie dialogue'
+  },
+  {
+    value: 'simple',
+    label: 'Simple & Short',
+    description: 'Concise, easy-to-read lines for fast scenes'
+  }
+];
+
+const REEL_DURATION_OPTIONS: DropdownOption<number>[] = [
+  { value: 45, label: '45s', description: 'Fast hook clip' },
+  { value: 60, label: '60s', description: 'Classic Reel length' },
+  { value: 75, label: '75s', description: 'Best retention' },
+  { value: 90, label: '90s', description: 'Extended highlight' }
+];
+
+const SPLIT_PARTS_OPTIONS: DropdownOption<3 | 4 | 5>[] = [
+  { value: 3, label: '3 Parts (ភាគ ១–៣)', description: 'បែងចែកភាគពេញជា ៣ ផ្នែកស្មើគ្នា (មិនកាត់ចំកណ្តាលប្រយោគ)' },
+  { value: 4, label: '4 Parts (ភាគ ១–៤ · ណែនាំ)', description: 'បែងចែកជា ៤ ផ្នែក — ល្អបំផុតសម្រាប់ Facebook Reels & Watch', badge: 'BEST' },
+  { value: 5, label: '5 Parts (ភាគ ១–៥)', description: 'បែងចែកជា ៥ ផ្នែកខ្លីៗ ងាយរក្សាអ្នកមើលដល់ចប់' }
+];
+
+const SPLIT_ASPECT_OPTIONS: DropdownOption<'9:16' | '16:9'>[] = [
+  { value: '9:16', label: '9:16 Reels (បញ្ឈរ)', description: 'មាន Badge ភាគ ១/៤, Hook Title និង តភាគទី N CTA', badge: 'REELS' },
+  { value: '16:9', label: '16:9 Landscape MP4', description: 'ទម្រង់ផ្តេកដើម ជាមួយអក្សរខ្មែរច្បាស់តាមភាគនីមួយៗ' }
+];
+
+const DEFAULT_MODEL_OPTIONS: DropdownOption[] = [
+  {
+    value: 'auto',
+    label: 'Auto (Adapts to your needs)',
+    description: 'Automatically picks the best Gemini mode for your prompt',
+    badge: 'AUTO'
+  },
+  {
+    value: '4-hydrogen',
+    label: '4 Hydrogen (Everyday help)',
+    description: 'Fast & accurate translation for movies & subtitles',
+    badge: 'DEFAULT'
+  },
+  {
+    value: '4-neon',
+    label: '4 Neon (Deeper analysis)',
+    description: 'Balanced reasoning for nuanced dialogue and context',
+    badge: 'NEW'
+  },
+  {
+    value: '4-carbon',
+    label: '4 Carbon (Code & complex work)',
+    description: 'Maximum power for heavy reasoning and complex structure',
+    badge: 'PRO'
+  }
+];
+
+async function parseJsonSafely<T = any>(res: Response, defaultError = 'Request failed'): Promise<T> {
+  if (!res.ok) {
+    let errMsg = `${defaultError} (${res.status})`;
+    try {
+      const errData = await res.json();
+      errMsg = errData.message || errData.error || errMsg;
+    } catch (_) {
+      const text = await res.text().catch(() => '');
+      if (text) errMsg = text.slice(0, 300);
+    }
+    throw new Error(errMsg);
+  }
+  return await res.json();
+}
+
+export default function DashboardPage() {
+  // Browser State
+  const [browserStatus, setBrowserStatus] = useState<BrowserStatus>({
+    status: 'disconnected',
+    currentAction: 'Waiting for browser launch...'
+  });
+  const [screenshotModalOpen, setScreenshotModalOpen] = useState(false);
+  const [screenshotSrc, setScreenshotSrc] = useState<string | null>(null);
+
+  // Form State
+  const [inputMode, setInputMode] = useState<'upload' | 'local'>('upload');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [detectedLocalPath, setDetectedLocalPath] = useState<string | null>(null);
+  const [localPathInput, setLocalPathInput] = useState('');
+  const [targetLanguage, setTargetLanguage] = useState('km');
+  const [translationStyle, setTranslationStyle] = useState<'modern' | 'simple' | 'dramatic'>('dramatic');
+  const [modelOptions, setModelOptions] = useState<DropdownOption[]>(DEFAULT_MODEL_OPTIONS);
+  const [selectedModel, setSelectedModel] = useState('4-hydrogen');
+  const [batchSize, setBatchSize] = useState(25);
+  const [videoMode, setVideoMode] = useState<'auto' | 'audio' | 'video'>('auto');
+  const [audioChunkDurationSec, setAudioChunkDurationSec] = useState(150);
+  const [movieContext, setMovieContext] = useState('');
+
+  // Active Job State
+  const [currentJob, setCurrentJob] = useState<TranslationJob | null>(null);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [existingSrtInfo, setExistingSrtInfo] = useState<{
+    srtPath: string;
+    srtFileName: string;
+    cueCount: number;
+  } | null>(null);
+  const [isLoadingSrt, setIsLoadingSrt] = useState(false);
+  const srtFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Advanced Settings Toggle
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showActiveAdvanced, setShowActiveAdvanced] = useState(false);
+
+  // In-app Popup Modal & Toast Notifications (replaces native browser alert())
+  const [popupNotice, setPopupNotice] = useState<{
+    title: string;
+    message: string;
+    variant: 'info' | 'warning' | 'error' | 'success';
+  } | null>(null);
+  const [toasts, setToasts] = useState<
+    Array<{ id: number; message: string; variant: 'info' | 'success' | 'warning' | 'error' }>
+  >([]);
+  const toastIdRef = useRef(0);
+
+  const showPopup = (
+    title: string,
+    message: string,
+    variant: 'info' | 'warning' | 'error' | 'success' = 'info'
+  ) => {
+    setPopupNotice({ title, message, variant });
+  };
+
+  const showToast = (
+    message: string,
+    variant: 'info' | 'success' | 'warning' | 'error' = 'info'
+  ) => {
+    const id = ++toastIdRef.current;
+    setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPopupNotice(null);
+        setScreenshotModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Studio View: Subtitles vs Video Player vs Real-Time Debug Logs
+  const [, setStudioView] = useState<'subtitles' | 'player'>('player');
+  const [subtitleSearch, setSubtitleSearch] = useState('');
+
+  // Video Player & Subtitle Sync State
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [activeCueIndex, setActiveCueIndex] = useState<number | null>(null);
+  const [autoFollowCues, setAutoFollowCues] = useState(true);
+  const [showBilingualOverlay, setShowBilingualOverlay] = useState(false);
+  const [aligningVoice, setAligningVoice] = useState(false);
+  const [timingOffsetMs, setTimingOffsetMs] = useState(0);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [polishingTranslation, setPolishingTranslation] = useState(false);
+  const [isExportingVideo, setIsExportingVideo] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{ percent: number; message: string } | null>(null);
+  const pendingAutoDownloadRef = useRef(false);
+  const [showReelPanel, setShowReelPanel] = useState(false);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showTimelineTools, setShowTimelineTools] = useState(false);
+  const [isExportingReel, setIsExportingReel] = useState(false);
+  const [reelStart, setReelStart] = useState('01:30');
+  const [reelDuration, setReelDuration] = useState(75);
+  const [reelBadge, setReelBadge] = useState('រឿងគំនូរជីវចលចិន • ភាគថ្មី');
+  const [reelTitle, setReelTitle] = useState('ឈុតប្រយុទ្ធពិសេស!');
+  const [reelSubtitle, setReelSubtitle] = useState('RENEGADE IMMORTAL | WANG LIN');
+  const [reelCta, setReelCta] = useState('Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!');
+  const [reelOutputDir, setReelOutputDir] = useState('');
+  const [splitPartCount, setSplitPartCount] = useState<3 | 4 | 5>(4);
+  const [splitAspect, setSplitAspect] = useState<'9:16' | '16:9'>('9:16');
+  const [isPickingFolder, setIsPickingFolder] = useState(false);
+  const [reelBatchStatus, setReelBatchStatus] = useState<string | null>(null);
+  const [reelCaption, setReelCaption] = useState('');
+  const [isSuggestingReels, setIsSuggestingReels] = useState(false);
+  const [smartReelClips, setSmartReelClips] = useState<
+    Array<{ startSec: number; startTime: string; durationSec: number; badge: string; title: string; subtitle: string; reason: string }>
+  >([]);
+  const reelPreviewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [reelPreviewPlaying, setReelPreviewPlaying] = useState(false);
+  const [reelPreviewSec, setReelPreviewSec] = useState(90);
+
+  const cueListRef = useRef<HTMLDivElement | null>(null);
+
+  // ---------- Subtitle sync engine ----------
+  // Latest values mirrored into refs so the animation-frame loop never reads stale state
+  const cuesRef = useRef<SubtitleCue[]>([]);
+  const activeIdxRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => { cuesRef.current = currentJob?.cues || []; }, [currentJob?.cues]);
+
+  // Find which line is on screen right now (cues are time-ordered → binary search)
+  const findCueAt = (ms: number) => {
+    const list = cuesRef.current;
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const c = list[mid];
+      const s = c.startMs ?? 0;
+      const e = c.endMs ?? 0;
+      if (ms < s) hi = mid - 1;
+      else if (ms > e) lo = mid + 1;
+      else return mid;
+    }
+    return list.findIndex((c) => (c.startMs ?? 0) <= ms && (c.endMs ?? 0) >= ms);
+  };
+
+  // One sync tick: update the active subtitle cue
+  const syncTick = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    const list = cuesRef.current;
+    if (list.length === 0) {
+      if (activeIdxRef.current !== null) {
+        activeIdxRef.current = null;
+        setActiveCueIndex(null);
+      }
+      return;
+    }
+
+    const nowMs = v.currentTime * 1000;
+    const idx = findCueAt(!v.paused ? nowMs + 45 : nowMs);
+    if (idx !== activeIdxRef.current) {
+      activeIdxRef.current = idx === -1 ? null : idx;
+      setActiveCueIndex(idx === -1 ? null : idx);
+    }
+  };
+
+  // Smooth 60fps loop while the video plays (timeupdate alone only fires ~4×/sec)
+  const startSyncLoop = () => {
+    if (rafRef.current !== null) return;
+    const loop = () => {
+      syncTick();
+      rafRef.current = requestAnimationFrame(loop);
+    };
+    rafRef.current = requestAnimationFrame(loop);
+  };
+  const stopSyncLoop = () => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+  };
+  useEffect(() => () => stopSyncLoop(), []);
+
+  // Re-sync instantly when cues update
+  useEffect(() => {
+    activeIdxRef.current = -2 as any;
+    syncTick();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentJob?.cues]);
+
+  const handleVideoPlay = () => {
+    syncTick();
+    startSyncLoop();
+  };
+  const handleVideoPause = () => {
+    stopSyncLoop();
+  };
+  const handleVideoSeeked = () => {
+    activeIdxRef.current = -2 as any; // force refresh
+    syncTick();
+  };
+  const handleVideoTimeUpdate = () => syncTick();
+
+  // Jump video to specific cue timestamp
+  const jumpToCue = (cue: SubtitleCue, _index?: number) => {
+    if (cue.startMs !== undefined && videoRef.current) {
+      activeIdxRef.current = -2 as any;
+      videoRef.current.currentTime = cue.startMs / 1000 + 0.01;
+      videoRef.current.play();
+    }
+    setStudioView('player');
+  };
+
+  // Keep the currently spoken subtitle visible in the list (paused while user edits text or turns off Follow)
+  useEffect(() => {
+    if (!autoFollowCues || activeCueIndex === null || !cueListRef.current) return;
+    const list = cueListRef.current;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (activeEl && list.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+      return;
+    }
+    const el = list.querySelector(`[data-idx="${activeCueIndex}"]`) as HTMLElement | null;
+    if (el) {
+      list.scrollTo({ top: el.offsetTop - list.clientHeight / 2 + el.clientHeight / 2, behavior: 'smooth' });
+    }
+  }, [activeCueIndex, autoFollowCues]);
+
+  // WebSocket Connection to NestJS backend on :3456
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let reconnectTimeout: any = null;
+
+    function connect() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl =
+        process.env.NEXT_PUBLIC_WS_URL ||
+        `${protocol}//${window.location.hostname}:3456`;
+      try {
+        ws = new WebSocket(wsUrl);
+
+        ws.onmessage = (event) => {
+          try {
+            const { type, payload } = JSON.parse(event.data);
+            if (type === 'init') {
+              if (payload.browser) setBrowserStatus(payload.browser);
+              if (Array.isArray(payload.jobs) && payload.jobs.length > 0) {
+                const activeOrLastJob = payload.jobs.find((j: any) => j.status === 'running') || payload.jobs[0];
+                if (activeOrLastJob) {
+                  setCurrentJob(activeOrLastJob);
+                  setIsTranslating(activeOrLastJob.status === 'running' || activeOrLastJob.status === 'starting');
+                }
+              }
+            } else if (type === 'browser_status') {
+              setBrowserStatus(payload);
+            } else if (type === 'models_updated') {
+              if (Array.isArray(payload?.models) && payload.models.length > 0) {
+                setModelOptions(payload.models);
+              }
+            } else if (type === 'job_cleared') {
+              setCurrentJob(null);
+              setIsTranslating(false);
+              setActiveCueIndex(null);
+              setSelectedFile(null);
+              setLocalPathInput('');
+              setDetectedLocalPath(null);
+              setExistingSrtInfo(null);
+              setIsExportingVideo(false);
+              setExportProgress(null);
+              pendingAutoDownloadRef.current = false;
+            } else if (type === 'export_progress') {
+              if (payload?.status === 'ready') {
+                setIsExportingVideo(false);
+                setExportProgress(null);
+                showToast('MP4 video with Khmer subtitles is ready!', 'success');
+                if (pendingAutoDownloadRef.current && payload?.downloadUrl) {
+                  pendingAutoDownloadRef.current = false;
+                  triggerVideoAttachmentDownload(
+                    payload.downloadUrl,
+                    payload.fileName || 'video.km.mp4'
+                  );
+                }
+              } else if (payload?.status === 'error') {
+                setIsExportingVideo(false);
+                setExportProgress(null);
+                if (pendingAutoDownloadRef.current) {
+                  pendingAutoDownloadRef.current = false;
+                  showPopup('Export MP4 Failed', payload?.message || 'Export failed', 'error');
+                }
+              } else {
+                setIsExportingVideo(true);
+                setExportProgress({
+                  percent: Number(payload?.percent) || 0,
+                  message: payload?.message || 'Burning Khmer subtitles into MP4...'
+                });
+              }
+            } else if (type === 'job_update') {
+              setCurrentJob((prev) => {
+                if (!prev || prev.id === payload.id || payload.status === 'running' || payload.status === 'completed') {
+                  return { ...(prev || {}), ...payload };
+                }
+                return prev;
+              });
+              if (payload.status === 'running' || payload.status === 'starting') {
+                setIsTranslating(true);
+              } else if (payload.status === 'completed' || payload.status === 'error' || payload.status === 'cancelled') {
+                setIsTranslating(false);
+              }
+            }
+          } catch (_) {}
+        };
+
+        ws.onclose = () => {
+          reconnectTimeout = setTimeout(connect, 2500);
+        };
+      } catch (_) {
+        reconnectTimeout = setTimeout(connect, 3000);
+      }
+    }
+
+    connect();
+
+    // Check initial browser status & logs
+    fetch('/api/browser/status')
+      .then((res) => res.json())
+      .then((data) => setBrowserStatus(data))
+      .catch(() => {});
+
+    // Sync current active / completed jobs from backend
+    fetch('/api/jobs')
+      .then((res) => res.json())
+      .then((data) => {
+        if (Array.isArray(data.jobs) && data.jobs.length > 0) {
+          const activeOrLast = data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
+          if (activeOrLast) {
+            setCurrentJob(activeOrLast);
+            setIsTranslating(activeOrLast.status === 'running' || activeOrLast.status === 'starting');
+          }
+        }
+      })
+      .catch(() => {});
+
+    // Fetch dynamic Gemini models from live browser
+    fetch('/api/browser/models')
+      .then((res) => res.json())
+      .then((data) => {
+        if (Array.isArray(data?.models) && data.models.length > 0) {
+          setModelOptions(data.models);
+          if (data.currentModel) {
+            const match = data.models.find((m: any) => m.value === data.currentModel);
+            if (match) setSelectedModel(match.value);
+          }
+        }
+      })
+      .catch(() => {});
+
+
+    return () => {
+      if (ws) ws.close();
+      if (reconnectTimeout) clearTimeout(reconnectTimeout);
+    };
+  }, []);
+
+  const checkExistingOutputSrt = async (fileName: string, lang = targetLanguage) => {
+    if (!fileName || !/\.(mp4|mkv|mov|webm|avi|m4v|ts|mp3|wav|m4a)$/i.test(fileName)) {
+      setExistingSrtInfo(null);
+      return;
+    }
+    try {
+      const res = await fetch('/api/jobs/find-existing-srt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName, targetLanguage: lang })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.found && data?.srtPath) {
+        setExistingSrtInfo({
+          srtPath: data.srtPath,
+          srtFileName: data.srtFileName,
+          cueCount: Number(data.cueCount) || 0
+        });
+      } else {
+        setExistingSrtInfo(null);
+      }
+    } catch (_) {
+      setExistingSrtInfo(null);
+    }
+  };
+
+  useEffect(() => {
+    const candidateName =
+      currentJob?.fileName ||
+      selectedFile?.name ||
+      (localPathInput.trim() ? localPathInput.trim().split(/[\\/]/).pop() || '' : '');
+    if (!candidateName) {
+      setExistingSrtInfo(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void checkExistingOutputSrt(candidateName, targetLanguage);
+    }, 250);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localPathInput, currentJob?.fileName, selectedFile?.name, targetLanguage]);
+
+  // Check matching local file on Mac when user selects a file
+  const handleFileChange = async (file: File) => {
+    setSelectedFile(file);
+    setDetectedLocalPath(null);
+    setExistingSrtInfo(null);
+
+    // Create instant preview blob URL if it's a video file
+    if (file.type.startsWith('video/') || file.name.match(/\.(mp4|mkv|mov|webm|avi)$/i)) {
+      setPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return URL.createObjectURL(file);
+      });
+      void checkExistingOutputSrt(file.name, targetLanguage);
+    }
+
+    try {
+      const res = await fetch('/api/jobs/find-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: file.name, fileSize: file.size })
+      });
+      const data = await res.json();
+      if (data.foundPath) {
+        setDetectedLocalPath(data.foundPath);
+        setLocalPathInput(data.foundPath);
+      }
+    } catch (_) {}
+  };
+
+  // Launch browser
+  const handleLaunchBrowser = async () => {
+    setBrowserStatus((prev) => ({ ...prev, status: 'launching', currentAction: 'Launching Chrome...' }));
+    try {
+      const res = await fetch('/api/browser/launch', { method: 'POST' });
+      const data = await parseJsonSafely(res, 'Failed to launch Chrome');
+      setBrowserStatus(data);
+      showToast('Connected to Gemini Chrome', 'success');
+    } catch (err: any) {
+      showPopup('Browser Launch Failed', err.message || 'Could not launch Google Chrome.', 'error');
+    }
+  };
+
+  // New Chat
+  const handleNewChat = async () => {
+    try {
+      const res = await fetch('/api/browser/new-chat', { method: 'POST' });
+      const data = await parseJsonSafely(res, 'Failed to reset chat');
+      setBrowserStatus(data);
+      showToast('Started a fresh Gemini chat', 'success');
+    } catch (err: any) {
+      showPopup('Reset Chat Failed', err.message || 'Could not reset Gemini chat.', 'error');
+    }
+  };
+
+  // Switch Model
+  const handleModelChange = async (newModel: string) => {
+    setSelectedModel(newModel);
+    try {
+      await fetch('/api/browser/model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: newModel })
+      });
+    } catch (_) {}
+  };
+
+  const handleSyncJobs = async () => {
+    try {
+      const [jobsRes, modelsRes] = await Promise.all([
+        fetch('/api/jobs'),
+        fetch('/api/browser/models?refresh=true')
+      ]);
+      const data = await jobsRes.json();
+      if (Array.isArray(data.jobs) && data.jobs.length > 0) {
+        const activeOrLast = data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
+        if (activeOrLast) {
+          setCurrentJob(activeOrLast);
+          setIsTranslating(activeOrLast.status === 'running' || activeOrLast.status === 'starting');
+        }
+      }
+      const modelsData = await modelsRes.json();
+      if (Array.isArray(modelsData?.models) && modelsData.models.length > 0) {
+        setModelOptions(modelsData.models);
+      }
+      showToast('Synced latest subtitles from server', 'info');
+    } catch (_) {
+      showToast('Could not sync with server', 'error');
+    }
+  };
+
+  // Remove all active & cached jobs on backend and reset Studio to clean state
+  const handleClearAllJobs = async () => {
+    try {
+      await fetch('/api/jobs/clear', { method: 'POST' });
+    } catch (_) {}
+    cuesRef.current = [];
+    activeIdxRef.current = null;
+    setCurrentJob(null);
+    setIsTranslating(false);
+    setActiveCueIndex(null);
+    setSelectedFile(null);
+    setDetectedLocalPath(null);
+    setLocalPathInput('');
+    setExistingSrtInfo(null);
+    setTimingOffsetMs(0);
+    setIsExportingVideo(false);
+    setExportProgress(null);
+    pendingAutoDownloadRef.current = false;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
+    showToast('Removed all jobs — ready for a new movie', 'success');
+  };
+
+  // Live Screenshot Peek
+  const handlePeekScreenshot = async () => {
+    try {
+      const res = await fetch('/api/browser/screenshot');
+      const data = await parseJsonSafely(res, 'Failed to capture screenshot');
+      if (data?.image) {
+        setScreenshotSrc(data.image);
+        setScreenshotModalOpen(true);
+      } else {
+        showPopup(
+          'Browser Not Ready',
+          'Gemini Chrome is not open yet. Click Connect Gemini in the top bar first.',
+          'warning'
+        );
+      }
+    } catch (err: any) {
+      showPopup('Screenshot Failed', err.message || 'Could not capture Gemini browser tab.', 'error');
+    }
+  };
+
+  const restartExistingJobOrLocalFallback = async (job: TranslationJob) => {
+    const payload = {
+      targetLanguage,
+      translationStyle,
+      model: selectedModel,
+      batchSize,
+      videoMode,
+      audioChunkDurationSec,
+      movieContext
+    };
+    const restartRes = await fetch(`/api/jobs/${job.id}/restart`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (restartRes.status !== 404) return restartRes;
+
+    // Fallback for an already-running backend instance before server restart: resolve local path by fileName
+    const findRes = await fetch('/api/jobs/find-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: job.fileName })
+    });
+    const findData = await findRes.json().catch(() => ({}));
+    if (findData?.foundPath) {
+      return await fetch('/api/jobs/local-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filePath: findData.foundPath, ...payload })
+      });
+    }
+    throw new Error(
+      'Please restart the backend server (`npm run dev`) to enable restarting loaded jobs, or click Switch movie to pick the file again.'
+    );
+  };
+
+  const ensureVideoFilePathForSrt = async (): Promise<{
+    jobId?: string;
+    filePath?: string;
+    fileName?: string;
+  }> => {
+    if (currentJob?.id && currentJob.inputType === 'video') {
+      return { jobId: currentJob.id };
+    }
+    const localPath = detectedLocalPath || localPathInput.trim();
+    if (localPath) {
+      return { filePath: localPath, fileName: selectedFile?.name };
+    }
+    if (selectedFile) {
+      const backendPort =
+        process.env.NEXT_PUBLIC_BACKEND_URL ||
+        (typeof window !== 'undefined'
+          ? `${window.location.protocol}//${window.location.hostname}:3456`
+          : 'http://localhost:3456');
+      const upRes = await fetch(
+        `${backendPort}/api/jobs/upload-video-only?fileName=${encodeURIComponent(selectedFile.name)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: selectedFile
+        }
+      );
+      const upData = await parseJsonSafely<{ filePath: string; fileName: string }>(
+        upRes,
+        'Failed to upload video file'
+      );
+      return { filePath: upData.filePath, fileName: selectedFile.name || upData.fileName };
+    }
+    throw new Error('Please select or enter a video file first.');
+  };
+
+  const handleLoadSrt = async (opts: { srtPath?: string; srtContent?: string; label?: string }) => {
+    if (isLoadingSrt || jobRunning) return;
+    setIsLoadingSrt(true);
+    try {
+      const videoTarget = await ensureVideoFilePathForSrt();
+      const res = await fetch('/api/jobs/load-with-srt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...videoTarget,
+          srtPath: opts.srtPath,
+          srtContent: opts.srtContent,
+          targetLanguage,
+          translationStyle
+        })
+      });
+      const data = await parseJsonSafely(res, 'Failed to load SRT subtitles');
+      setCurrentJob({
+        id: data.jobId,
+        fileName: data.fileName,
+        inputType: data.inputType,
+        targetLanguage,
+        status: data.status || 'completed',
+        percent: 100,
+        message: `Loaded ${data.cues?.length || 0} subtitles — ready to export!`,
+        cues: data.cues || [],
+        outputs: data.outputs,
+        episodeGlossary: data.episodeGlossary
+      });
+      setActiveCueIndex(null);
+      setIsTranslating(false);
+      showToast(
+        `Loaded ${data.cues?.length || 0} subtitles from ${opts.label || 'SRT'} — ready to export!`,
+        'success'
+      );
+    } catch (err: any) {
+      showPopup('Load SRT Failed', err.message || 'Could not load SRT onto this video.', 'error');
+    } finally {
+      setIsLoadingSrt(false);
+    }
+  };
+
+  const handleSrtFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const srtContent = await file.text();
+      await handleLoadSrt({ srtContent, label: file.name });
+    } catch (err: any) {
+      showPopup('Read SRT Failed', err.message || 'Could not read the selected SRT file.', 'error');
+    }
+  };
+
+  // Start Translation Job
+  const handleStartTranslate = async () => {
+    try {
+      setIsTranslating(true);
+      let res: Response;
+
+      if (inputMode === 'upload') {
+        if (!selectedFile) {
+          if (currentJob?.id) {
+            res = await restartExistingJobOrLocalFallback(currentJob);
+          } else {
+            showPopup('No File Selected', 'Please select or drop a movie or subtitle file first.', 'warning');
+            setIsTranslating(false);
+            return;
+          }
+        } else if (detectedLocalPath) {
+          res = await fetch('/api/jobs/local-path', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              filePath: detectedLocalPath,
+              targetLanguage,
+              translationStyle,
+              model: selectedModel,
+              batchSize,
+              videoMode,
+              audioChunkDurationSec,
+              movieContext
+            })
+          });
+        } else {
+          const query = new URLSearchParams({
+            fileName: selectedFile.name,
+            targetLanguage,
+            translationStyle,
+            model: selectedModel,
+            batchSize: String(batchSize),
+            videoMode,
+            audioChunkDurationSec: String(audioChunkDurationSec),
+            movieContext
+          });
+
+          // Upload directly to backend port 3456 to bypass Next.js rewrite proxy memory limits on multi-GB files
+          const backendPort =
+            process.env.NEXT_PUBLIC_BACKEND_URL ||
+            (typeof window !== 'undefined'
+              ? `${window.location.protocol}//${window.location.hostname}:3456`
+              : 'http://localhost:3456');
+
+          res = await fetch(`${backendPort}/api/jobs/upload-stream?${query.toString()}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: selectedFile
+          });
+        }
+      } else {
+        const p = localPathInput.trim();
+        if (!p) {
+          if (currentJob?.id) {
+            res = await restartExistingJobOrLocalFallback(currentJob);
+          } else {
+            showPopup('Path Required', 'Please enter the full file path on your Mac.', 'warning');
+            setIsTranslating(false);
+            return;
+          }
+        } else {
+          res = await fetch('/api/jobs/local-path', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              filePath: p,
+              targetLanguage,
+              translationStyle,
+              model: selectedModel,
+              batchSize,
+              videoMode,
+              audioChunkDurationSec,
+              movieContext
+            })
+          });
+        }
+      }
+
+      const data = await parseJsonSafely(res, 'Failed to start translation job');
+
+      setCurrentJob({
+        id: data.jobId,
+        fileName: data.fileName,
+        inputType: data.inputType,
+        targetLanguage,
+        status: 'running',
+        percent: 0,
+        message: 'Initializing Gemini Browser controller...',
+        cues: []
+      });
+      showToast('Translation job started', 'success');
+    } catch (err: any) {
+      showPopup('Translation Error', err.message || 'Could not start translation job.', 'error');
+      setIsTranslating(false);
+    }
+  };
+
+  // Cancel Job
+  const handleCancelJob = async () => {
+    if (!currentJob) return;
+    try {
+      await fetch(`/api/jobs/${currentJob.id}/cancel`, { method: 'POST' });
+      setIsTranslating(false);
+    } catch (_) {}
+  };
+
+  const triggerVideoAttachmentDownload = (relativePath: string, fileName: string) => {
+    const directOrigin =
+      process.env.NEXT_PUBLIC_BACKEND_URL ||
+      (typeof window !== 'undefined'
+        ? `${window.location.protocol}//${window.location.hostname}:3456`
+        : 'http://localhost:3456');
+    const href = relativePath.startsWith('http') ? relativePath : `${directOrigin}${relativePath}`;
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // Export & download MP4 with burned-in Khmer subtitles (async background encode + direct attachment download)
+  const handleMuxVideo = async () => {
+    if (!currentJob || isExportingVideo) return;
+    setIsExportingVideo(true);
+    pendingAutoDownloadRef.current = true;
+    setExportProgress({
+      percent: 2,
+      message: 'Preparing Khmer subtitles for MP4...'
+    });
+    try {
+      const res = await fetch(`/api/jobs/${currentJob.id}/mux-video`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'mp4', burnSubtitles: true, voiceover: false, coverHardsubs: false, async: true })
+      });
+      const data = await parseJsonSafely<{
+        ok?: boolean;
+        status?: 'ready' | 'processing';
+        downloadUrl?: string;
+        muxedVideoUrl?: string;
+        fileName?: string;
+      }>(res, 'Exporting MP4 failed');
+
+      const relUrl = data.downloadUrl || data.muxedVideoUrl;
+      const dlName = data.fileName || `${currentJob.fileName}.mp4`;
+
+      if (data.status === 'ready' && relUrl) {
+        pendingAutoDownloadRef.current = false;
+        setIsExportingVideo(false);
+        setExportProgress(null);
+        triggerVideoAttachmentDownload(relUrl, dlName);
+        return;
+      }
+
+      // Fallback status poll in case WebSocket misses the completion event
+      const startedJobId = currentJob.id;
+      const pollTimer = setInterval(async () => {
+        if (!pendingAutoDownloadRef.current) {
+          clearInterval(pollTimer);
+          return;
+        }
+        try {
+          const jr = await fetch(`/api/jobs/${startedJobId}`);
+          if (!jr.ok) return;
+          const jdata = await jr.json();
+          const st = jdata?.exportState;
+          if (!st) return;
+          if (st.status === 'ready' && (st.downloadUrl || relUrl)) {
+            clearInterval(pollTimer);
+            if (pendingAutoDownloadRef.current) {
+              pendingAutoDownloadRef.current = false;
+              setIsExportingVideo(false);
+              setExportProgress(null);
+              triggerVideoAttachmentDownload(st.downloadUrl || relUrl!, st.fileName || dlName);
+            }
+          } else if (st.status === 'error') {
+            clearInterval(pollTimer);
+            if (pendingAutoDownloadRef.current) {
+              pendingAutoDownloadRef.current = false;
+              setIsExportingVideo(false);
+              setExportProgress(null);
+              showPopup('Export MP4 Failed', st.message || 'Export failed', 'error');
+            }
+          }
+        } catch (_) {}
+      }, 3000);
+    } catch (err: any) {
+      pendingAutoDownloadRef.current = false;
+      setIsExportingVideo(false);
+      setExportProgress(null);
+      showPopup('Export MP4 Failed', err.message || String(err), 'error');
+    }
+  };
+
+  const [retranslatingIndex, setRetranslatingIndex] = useState<number | null>(null);
+
+  const parseClockToSec = (str: string) => {
+    const parts = String(str || '0').trim().split(':').map((p) => parseFloat(p) || 0);
+    if (parts.length === 3) return Math.max(0, parts[0] * 3600 + parts[1] * 60 + parts[2]);
+    if (parts.length === 2) return Math.max(0, parts[0] * 60 + parts[1]);
+    return Math.max(0, parts[0] || 0);
+  };
+
+  const formatSecToClock = (sec: number) => {
+    const s = Math.max(0, Math.floor(sec));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  };
+
+  const syncReelPreviewToStart = (startStr: string) => {
+    const sec = parseClockToSec(startStr);
+    setReelPreviewSec(sec);
+    if (reelPreviewVideoRef.current) {
+      reelPreviewVideoRef.current.currentTime = sec;
+    }
+  };
+
+  const applySmartClip = (clip: { startSec: number; startTime: string; durationSec: number; badge: string; title: string; subtitle: string }) => {
+    setReelStart(clip.startTime);
+    setReelDuration(clip.durationSec);
+    setReelTitle(clip.title);
+    setReelBadge(clip.badge);
+    setReelSubtitle(clip.subtitle);
+    setReelPreviewSec(clip.startSec);
+    if (reelPreviewVideoRef.current && Number.isFinite(clip.startSec)) {
+      reelPreviewVideoRef.current.currentTime = clip.startSec;
+    }
+    if (videoRef.current && Number.isFinite(clip.startSec)) {
+      videoRef.current.currentTime = clip.startSec;
+    }
+  };
+
+  const buildLocalSmartClips = () => {
+    const fname = currentJob?.fileName || selectedFile?.name || '';
+    const epMatch = fname.match(/(?:episode|ep\.?|ភាគ)\s*0*(\d{1,4})/i);
+    const kmDigits = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
+    const epNum = epMatch ? epMatch[1] : '';
+    const epKm = epNum ? epNum.replace(/\d/g, (d) => kmDigits[Number(d)] || d) : '';
+    const seriesRaw = epMatch
+      ? fname.slice(0, epMatch.index).replace(/[_]+/g, ' ').replace(/MULTI\s*SUB/gi, '').trim()
+      : '';
+    const series = seriesRaw && !/^\d{4}-\d{2}-\d{2}/.test(seriesRaw) ? seriesRaw.toUpperCase() : 'RENEGADE IMMORTAL';
+    const badge = epKm ? `រឿងគំនូរជីវចលចិន • ភាគ ${epKm}` : 'រឿងគំនូរជីវចលចិន • ភាគថ្មី';
+    const subtitle = epNum ? `${series} | EP ${epNum}` : series;
+
+    const dur = videoRef.current?.duration || Math.ceil(((cues[cues.length - 1]?.endMs || 600000) / 1000) + 10);
+    const minStart = Math.min(90, Math.floor(dur * 0.1));
+    const maxStart = Math.max(minStart + 10, dur - 95);
+    const dramaticRe = /[!！?？]|ស្លាប់|សម្លាប់|កំទេច|បិសាច|ប្រយុទ្ធ|ថាមពល|អមតៈ|វ៉ាងលីន|ឈាម|រន្ទះ|មហា|បំបែក/;
+
+    const candidates: Array<{ startSec: number; score: number; list: SubtitleCue[] }> = [];
+    for (let s = minStart; s <= maxStart; s += 20) {
+      const inWin = cues.filter((c) => (c.startMs ?? 0) >= s * 1000 && (c.startMs ?? 0) < (s + 70) * 1000);
+      if (inWin.length < 2) continue;
+      let score = inWin.length * 2;
+      for (const c of inWin) {
+        if (dramaticRe.test(`${c.translatedText || ''} ${c.text || ''}`)) score += 4;
+      }
+      if (s > dur * 0.45 && s < dur * 0.85) score += 6;
+      candidates.push({ startSec: s, score, list: inWin });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    const picked: Array<{ startSec: number; startTime: string; durationSec: number; badge: string; title: string; subtitle: string; reason: string }> = [];
+    for (const cand of candidates) {
+      if (picked.some((p) => Math.abs(p.startSec - cand.startSec) < 90)) continue;
+      const firstSec = Math.max(0, Math.floor((cand.list[0].startMs ?? cand.startSec * 1000) / 1000));
+      const hook = (cand.list.find((c) => /[!！]/.test(c.translatedText || ''))?.translatedText || cand.list[0]?.translatedText || 'ឈុតប្រយុទ្ធពិសេស!').trim();
+      picked.push({
+        startSec: firstSec,
+        startTime: formatSecToClock(firstSec),
+        durationSec: 70,
+        badge,
+        title: hook.length > 30 ? `${hook.slice(0, 28)}…` : hook,
+        subtitle,
+        reason: `High-action moment (${cand.list.length} lines)`
+      });
+      if (picked.length >= 3) break;
+    }
+    return picked.sort((a, b) => a.startSec - b.startSec);
+  };
+
+  const handleSuggestSmartReels = async () => {
+    if (!currentJob || isSuggestingReels) return;
+    setIsSuggestingReels(true);
+    try {
+      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/suggest-reels`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: selectedModel })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.clips) && data.clips.length > 0) {
+          setSmartReelClips(data.clips);
+          applySmartClip(data.clips[0]);
+          return;
+        }
+      }
+      // Instant client-side fallback if backend hasn't been restarted yet
+      const localClips = buildLocalSmartClips();
+      if (localClips.length > 0) {
+        setSmartReelClips(localClips);
+        applySmartClip(localClips[0]);
+      }
+    } catch (_) {
+      const localClips = buildLocalSmartClips();
+      if (localClips.length > 0) {
+        setSmartReelClips(localClips);
+        applySmartClip(localClips[0]);
+      }
+    } finally {
+      setIsSuggestingReels(false);
+    }
+  };
+
+  const openReelPanel = () => {
+    const nextOpen = !showReelPanel;
+    if (nextOpen) {
+      const dur = videoRef.current?.duration || 0;
+      const curSec = Math.floor(videoRef.current?.currentTime || 0);
+      const chosenSec = curSec > 0 && (!dur || curSec < dur - 75) ? curSec : Math.min(90, Math.floor(dur * 0.15) || 90);
+      const chosenClock = formatSecToClock(chosenSec);
+      setReelStart(chosenClock);
+      setReelPreviewSec(chosenSec);
+      setReelPreviewPlaying(false);
+      // Auto-fill episode badge & subtitle from filename
+      const fname = currentJob?.fileName || selectedFile?.name || '';
+      const epMatch = fname.match(/(?:episode|ep\.?|ភាគ)\s*0*(\d{1,4})/i);
+      if (epMatch) {
+        const kmDigits = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
+        const epKm = epMatch[1].replace(/\d/g, (d) => kmDigits[Number(d)] || d);
+        setReelBadge(`រឿងគំនូរជីវចលចិន • ភាគ ${epKm}`);
+        const seriesRaw = fname.slice(0, epMatch.index).replace(/[_]+/g, ' ').replace(/MULTI\s*SUB/gi, '').trim();
+        const series = seriesRaw && !/^\d{4}-\d{2}-\d{2}/.test(seriesRaw) ? seriesRaw.toUpperCase() : 'RENEGADE IMMORTAL';
+        setReelSubtitle(`${series} | EP ${epMatch[1]}`);
+      }
+      setTimeout(() => {
+        if (reelPreviewVideoRef.current) {
+          reelPreviewVideoRef.current.currentTime = chosenSec;
+        }
+      }, 80);
+    }
+    setShowReelPanel(nextOpen);
+  };
+
+  const toggleReelPreviewPlay = () => {
+    const v = reelPreviewVideoRef.current;
+    if (!v) return;
+    const startSec = parseClockToSec(reelStart);
+    const endSec = startSec + (Number(reelDuration) || 75);
+    if (v.paused) {
+      if (v.currentTime < startSec || v.currentTime >= endSec - 0.5) {
+        v.currentTime = startSec;
+      }
+      v.volume = 1.0;
+      v.play().catch(() => {});
+      setReelPreviewPlaying(true);
+    } else {
+      v.pause();
+      setReelPreviewPlaying(false);
+    }
+  };
+
+  const reelPreviewCueIndex = (currentJob?.cues || []).findIndex(
+    (c) => reelPreviewSec * 1000 >= (c.startMs ?? 0) && reelPreviewSec * 1000 <= (c.endMs ?? 0)
+  );
+  const reelPreviewCue = reelPreviewCueIndex >= 0 ? (currentJob?.cues || [])[reelPreviewCueIndex] : undefined;
+
+  useEffect(() => {
+    if (!showReelPanel) {
+      setReelPreviewPlaying(false);
+    }
+  }, [showReelPanel]);
+
+  useEffect(() => {
+    try {
+      const savedDir = localStorage.getItem('studio_reel_output_dir');
+      if (savedDir) setReelOutputDir(savedDir);
+    } catch (_) {}
+  }, []);
+
+  const handlePickReelFolder = async () => {
+    if (isPickingFolder) return;
+    setIsPickingFolder(true);
+    try {
+      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const res = await fetch(`${backendDirect}/api/jobs/pick-folder`, { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showPopup(
+          'Restart Backend Needed',
+          res.status === 404
+            ? 'Please restart npm run dev once so the new Finder folder picker route is active.'
+            : data?.message || `Folder picker failed (${res.status})`,
+          'warning'
+        );
+        return;
+      }
+      if (data?.folderPath) {
+        setReelOutputDir(data.folderPath);
+        try { localStorage.setItem('studio_reel_output_dir', data.folderPath); } catch (_) {}
+      }
+    } catch (err: any) {
+      showPopup('Folder Picker Unavailable', err?.message || 'You can also type or paste any folder path directly.', 'warning');
+    } finally {
+      setIsPickingFolder(false);
+    }
+  };
+
+  const handleExportReel = async () => {
+    if (!currentJob || isExportingReel) return;
+    setIsExportingReel(true);
+    setExportProgress({ percent: 5, message: 'Exporting 9:16 Facebook Reel...' });
+    try {
+      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/export-reel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          startTime: reelStart,
+          durationSec: Number(reelDuration) || 75,
+          badge: reelBadge,
+          title: reelTitle,
+          subtitle: reelSubtitle,
+          cta: reelCta,
+          voiceover: false,
+          outputDir: reelOutputDir.trim() || undefined
+        })
+      });
+      const data = await parseJsonSafely<{
+        ok?: boolean;
+        fileName?: string;
+        outputPath?: string;
+        downloadUrl?: string;
+        reelUrl?: string;
+        caption?: string;
+      }>(res, 'Exporting 9:16 Reel failed');
+      if (data.caption) setReelCaption(data.caption);
+      const dlUrl = data.downloadUrl || data.reelUrl;
+      if (dlUrl && !reelOutputDir.trim()) {
+        triggerVideoAttachmentDownload(dlUrl, data.fileName || 'reel_9x16.mp4');
+      }
+      showPopup(
+        '9:16 Reel Ready',
+        data.outputPath
+          ? `Saved to: ${data.outputPath}`
+          : `Exported ${data.fileName || 'Reel 9:16'}! Caption is ready to copy.`,
+        'success'
+      );
+    } catch (err: any) {
+      showPopup('Export 9:16 Reel Failed', err?.message || String(err), 'error');
+    } finally {
+      setIsExportingReel(false);
+      setExportProgress(null);
+    }
+  };
+
+  const handleExportAllSmartReels = async () => {
+    if (!currentJob || isExportingReel || smartReelClips.length === 0) return;
+    setIsExportingReel(true);
+    const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+    let exportedCount = 0;
+    try {
+      for (let i = 0; i < smartReelClips.length; i++) {
+        const clip = smartReelClips[i];
+        setReelBatchStatus(`Exporting Clip ${i + 1}/${smartReelClips.length}…`);
+        setExportProgress({
+          percent: Math.round(((i + 0.2) / smartReelClips.length) * 100),
+          message: `Exporting Reel ${i + 1}/${smartReelClips.length} (${clip.startTime})...`
+        });
+        const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/export-reel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            startTime: clip.startTime,
+            durationSec: clip.durationSec,
+            badge: clip.badge,
+            title: clip.title,
+            subtitle: clip.subtitle,
+            cta: reelCta,
+            voiceover: false,
+            outputDir: reelOutputDir.trim() || undefined
+          })
+        });
+        const data = await parseJsonSafely<{ fileName?: string; outputPath?: string; downloadUrl?: string; reelUrl?: string; caption?: string }>(
+          res,
+          `Exporting Clip ${i + 1} failed`
+        );
+        if (data.caption) setReelCaption(data.caption);
+        const dlUrl = data.downloadUrl || data.reelUrl;
+        if (dlUrl && !reelOutputDir.trim()) {
+          triggerVideoAttachmentDownload(dlUrl, data.fileName || `reel_clip_${i + 1}_9x16.mp4`);
+        }
+        exportedCount++;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+      showPopup('All Reels Ready', `Exported & downloaded ${exportedCount} vertical 9:16 Reels!`, 'success');
+    } catch (err: any) {
+      showPopup('Batch Reel Export Failed', err?.message || String(err), 'error');
+    } finally {
+      setReelBatchStatus(null);
+      setIsExportingReel(false);
+      setExportProgress(null);
+    }
+  };
+
+  const handleSplitEpisodeParts = async () => {
+    if (!currentJob || isExportingReel) return;
+    setIsExportingReel(true);
+    setReelBatchStatus(`Splitting EP into ${splitPartCount} parts…`);
+    setExportProgress({
+      percent: 4,
+      message: `Splitting episode into ${splitPartCount} sequential parts (${splitAspect})...`
+    });
+    try {
+      const backendDirect = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3456';
+      const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/export-parts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partCount: splitPartCount,
+          aspect: splitAspect,
+          badge: reelBadge,
+          title: reelTitle,
+          subtitle: reelSubtitle,
+          cta: reelCta,
+          voiceover: false,
+          outputDir: reelOutputDir.trim() || undefined
+        })
+      });
+      const data = await parseJsonSafely<{
+        ok?: boolean;
+        partCount?: number;
+        outputDir?: string;
+        parts?: Array<{ partIndex: number; totalParts: number; durationSec: number; fileName: string; outputPath: string; downloadUrl?: string }>;
+      }>(res, 'Splitting episode into parts failed');
+
+      const parts = Array.isArray(data.parts) ? data.parts : [];
+      if (!reelOutputDir.trim()) {
+        for (const p of parts) {
+          if (p.downloadUrl) {
+            triggerVideoAttachmentDownload(p.downloadUrl, p.fileName);
+            await new Promise((r) => setTimeout(r, 450));
+          }
+        }
+      }
+      const listSummary = parts.map((p) => `• Part ${p.partIndex}/${p.totalParts} (${Math.round(p.durationSec)}s): ${p.fileName}`).join('\n');
+      showPopup(
+        `Split EP into ${parts.length} Parts Ready!`,
+        `${data.outputDir ? `Saved to: ${data.outputDir}\n` : ''}${listSummary}`,
+        'success'
+      );
+    } catch (err: any) {
+      showPopup('Episode Split Failed', err?.message || String(err), 'error');
+    } finally {
+      setReelBatchStatus(null);
+      setIsExportingReel(false);
+      setExportProgress(null);
+    }
+  };
+
+  // Update cue translated text inline
+  const handleCueChange = async (index: number, newTranslated: string) => {
+    if (!currentJob || !currentJob.cues) return;
+    const updated = [...currentJob.cues];
+    updated[index] = { ...updated[index], translatedText: newTranslated };
+    setCurrentJob({ ...currentJob, cues: updated });
+
+    try {
+      await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cues: updated })
+      });
+    } catch (_) {}
+  };
+
+  // Update cue original source text (e.g. Chinese) inline
+  const handleOriginalTextChange = async (index: number, newText: string) => {
+    if (!currentJob || !currentJob.cues) return;
+    const updated = [...currentJob.cues];
+    updated[index] = { ...updated[index], text: newText };
+    setCurrentJob({ ...currentJob, cues: updated });
+
+    try {
+      await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cues: updated })
+      });
+    } catch (_) {}
+  };
+
+  const formatCueMsToSrt = (msRaw: number) => {
+    const ms = Math.max(0, Math.round(msRaw));
+    const h = Math.floor(ms / 3600000);
+    const m = Math.floor((ms % 3600000) / 60000);
+    const s = Math.floor((ms % 60000) / 1000);
+    const mil = ms % 1000;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(mil).padStart(3, '0')}`;
+  };
+
+  // Re-synchronize all subtitle timestamps against dialogue & on-screen hardsubs
+  const handleAlignVoice = async () => {
+    if (!currentJob?.id || !currentJob.cues?.length || aligningVoice || jobRunning) return;
+    setAligningVoice(true);
+    activeIdxRef.current = -2 as any;
+    try {
+      const data = await parseJsonSafely<{ ok?: boolean; count?: number; cues?: SubtitleCue[] }>(
+        await fetch(`/api/jobs/${currentJob.id}/align-voice`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: false })
+        }),
+        'Failed to synchronize subtitles'
+      );
+      if (Array.isArray(data.cues) && data.cues.length > 0) {
+        cuesRef.current = data.cues;
+        setCurrentJob((prev) => (prev ? { ...prev, cues: data.cues } : null));
+        setTimingOffsetMs(0);
+        syncTick();
+        showToast(`Synchronized ${data.cues.length} subtitle lines!`, 'success');
+      }
+    } catch (err: any) {
+      showPopup('Sync Timing Failed', err.message || 'Could not synchronize subtitle timing.', 'error');
+    } finally {
+      setAligningVoice(false);
+    }
+  };
+
+  // Fine-tune global subtitle timing by deltaMs (e.g. -200ms / +200ms or reset)
+  const handleShiftCuesTiming = async (deltaMs: number) => {
+    if (!currentJob?.cues?.length || deltaMs === 0) return;
+    activeIdxRef.current = -2 as any;
+    const updated = currentJob.cues.map((c) => {
+      const newS = Math.max(0, (c.startMs ?? 0) + deltaMs);
+      const dur = Math.max(400, (c.endMs ?? newS + 1500) - (c.startMs ?? 0));
+      const newE = newS + dur;
+      return {
+        ...c,
+        startMs: newS,
+        endMs: newE,
+        startTime: formatCueMsToSrt(newS),
+        endTime: formatCueMsToSrt(newE)
+      };
+    });
+    cuesRef.current = updated;
+    setCurrentJob({ ...currentJob, cues: updated });
+    setTimingOffsetMs((prev) => prev + deltaMs);
+    syncTick();
+
+    if (currentJob.id) {
+      try {
+        await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cues: updated })
+        });
+      } catch (_) {}
+    }
+  };
+
+  // Polish all subtitles in the current job into modern, conversational, easy-to-understand Khmer
+  const handlePolishTranslation = async () => {
+    if (!currentJob?.id || !currentJob.cues?.length || polishingTranslation || currentJob?.phase === 'polishing_khmer') return;
+    setPolishingTranslation(true);
+    activeIdxRef.current = -2 as any;
+    try {
+      const data = await parseJsonSafely<{ ok?: boolean; started?: boolean; cues?: SubtitleCue[] }>(
+        await fetch(`/api/jobs/${currentJob.id}/polish-translation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            translationStyle,
+            model: selectedModel
+          })
+        }),
+        'Failed to modernize Khmer translation'
+      );
+      if (Array.isArray(data.cues) && data.cues.length > 0) {
+        setCurrentJob((prev) => (prev ? { ...prev, cues: data.cues } : null));
+        showToast('Khmer subtitles modernized!', 'success');
+      } else if (data.started) {
+        setCurrentJob((prev) => (prev ? { ...prev, status: 'running', phase: 'polishing_khmer', percent: 0 } : null));
+        showToast('Modernizing Khmer subtitles in background…', 'info');
+      }
+    } catch (err: any) {
+      showPopup('Modernize Failed', err.message || 'Failed to modernize Khmer translation.', 'error');
+    } finally {
+      setPolishingTranslation(false);
+    }
+  };
+
+  // One-click Re-translate this cue via Gemini using adjacent dialogue lines for natural conversation flow
+  const handleRetranslateCue = async (
+    index: number,
+    styleOverride?: 'modern' | 'simple' | 'dramatic'
+  ) => {
+    if (!currentJob || !currentJob.cues || !currentJob.cues[index]) return;
+    const allCues = currentJob.cues;
+    const cue = allCues[index];
+    const textToTranslate = cue.text || cue.translatedText;
+    if (!textToTranslate) return;
+
+    const previousLines = allCues
+      .slice(Math.max(0, index - 2), index)
+      .map((c) => `${c.text} => ${c.translatedText || ''}`);
+    const nextLines = allCues
+      .slice(index + 1, Math.min(allCues.length, index + 3))
+      .map((c) => `${c.text} => ${c.translatedText || ''}`);
+
+    setRetranslatingIndex(index);
+    try {
+      const backendPort =
+        process.env.NEXT_PUBLIC_BACKEND_URL ||
+        (typeof window !== 'undefined'
+          ? `${window.location.protocol}//${window.location.hostname}:3456`
+          : 'http://localhost:3456');
+
+      const endpoint = currentJob.id
+        ? `${backendPort}/api/jobs/${currentJob.id}/retranslate-cue`
+        : `${backendPort}/api/jobs/retranslate-text`;
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: textToTranslate,
+          currentTranslation: cue.translatedText,
+          previousLines,
+          nextLines,
+          translationStyle: styleOverride || translationStyle,
+          targetLanguage,
+          model: selectedModel,
+          movieContext
+        })
+      });
+      const data = await parseJsonSafely<{ translatedText?: string }>(res, 'Re-translation failed');
+      if (data?.translatedText) {
+        handleCueChange(index, data.translatedText);
+        showToast('Updated subtitle line', 'success');
+      }
+    } catch (err: any) {
+      showPopup('Re-translation Failed', err.message || 'Could not refine this subtitle line.', 'error');
+    } finally {
+      setRetranslatingIndex(null);
+    }
+  };
+
+  const activeSubtitle =
+    activeCueIndex !== null && currentJob?.cues ? currentJob.cues[activeCueIndex] : null;
+
+  const cues = currentJob?.cues || [];
+  const isReady = browserStatus.status === 'ready' || browserStatus.status === 'busy';
+  const jobRunning = currentJob?.status === 'running' || currentJob?.status === 'starting';
+  const hasVideo = Boolean(currentJob?.id || previewUrl);
+  const hasMedia = Boolean(hasVideo || selectedFile || currentJob);
+
+  const statusMeta: Record<string, { label: string; dot: string }> = {
+    ready: { label: 'Gemini ready', dot: 'bg-emerald-500' },
+    busy: { label: 'Gemini working…', dot: 'bg-blue-500 animate-pulse' },
+    launching: { label: 'Connecting…', dot: 'bg-amber-500 animate-pulse' },
+    login_required: { label: 'Login required', dot: 'bg-amber-500' },
+    disconnected: { label: 'Not connected', dot: 'bg-red-500' }
+  };
+  const status = statusMeta[browserStatus.status] || statusMeta.disconnected;
+
+  const filteredCues = cues
+    .map((cue, idx) => ({ cue, idx }))
+    .filter(({ cue }) => {
+      if (!subtitleSearch.trim()) return true;
+      const q = subtitleSearch.toLowerCase();
+      return (
+        cue.text.toLowerCase().includes(q) ||
+        (cue.translatedText || '').toLowerCase().includes(q) ||
+        cue.startTime.includes(q)
+      );
+    });
+
+  return (
+    <div className="min-h-screen bg-[#08090c] text-zinc-100 flex flex-col font-sans">
+      {/* Minimalist Top Bar */}
+      <header className="h-14 border-b border-white/[0.06] bg-[#08090c]/85 backdrop-blur-xl sticky top-0 z-40 px-5 sm:px-8 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-6">
+          <div className="flex items-center gap-2.5">
+            <img src="/logo.svg" alt="Studio" className="w-7 h-7 rounded-lg" />
+            <span className="text-sm font-semibold tracking-tight text-white">Studio</span>
+          </div>
+
+          <nav className="flex items-center gap-1 text-xs">
+            <span className="px-2.5 py-1 rounded-md bg-white/[0.08] text-white font-medium">
+              Translate
+            </span>
+            <Link
+              href="/accounts"
+              className="px-2.5 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] transition-colors"
+            >
+              Accounts
+            </Link>
+          </nav>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.07] text-[11px] text-zinc-300">
+            <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`} />
+            <span className="hidden sm:inline">{status.label}</span>
+          </div>
+          {!isReady && (
+            <Button
+              size="sm"
+              onClick={handleLaunchBrowser}
+              className="h-7 px-3 text-xs gap-1.5 bg-white text-black hover:bg-zinc-200 rounded-full font-medium"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Connect
+            </Button>
+          )}
+          <div className="flex items-center gap-0.5 pl-1">
+            {hasMedia && (
+              <button
+                type="button"
+                onClick={handleClearAllJobs}
+                className="p-1.5 rounded-md text-zinc-500 hover:text-red-400 hover:bg-white/[0.05] transition-colors"
+                title="Remove job and start fresh"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSyncJobs}
+              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
+              title="Sync latest subtitles"
+            >
+              <RotateCw className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handlePeekScreenshot}
+              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
+              title="Preview Gemini tab"
+            >
+              <Eye className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className={`flex-1 w-full ${showReelPanel ? 'max-w-[1460px]' : 'max-w-[1200px]'} mx-auto px-4 sm:px-8 py-6 sm:py-8 flex flex-col transition-all`}>
+        <input
+          ref={srtFileInputRef}
+          type="file"
+          accept=".srt,.vtt"
+          onChange={handleSrtFilePicked}
+          className="hidden"
+        />
+        {!hasMedia ? (
+          /* Calm, Minimalist Upload Workspace */
+          <div className="max-w-2xl w-full mx-auto my-auto py-10 flex flex-col gap-8">
+            <div className="text-center space-y-2">
+              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                Movie &amp; Donghua Translator
+              </h1>
+              <p className="text-xs sm:text-sm text-zinc-400">
+                Drop a video or subtitle file to translate into natural Khmer and export 9:16 Reels.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.08] bg-[#101216] p-5 sm:p-6 space-y-5">
+              {inputMode === 'upload' ? (
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (e.dataTransfer.files?.[0]) handleFileChange(e.dataTransfer.files[0]);
+                  }}
+                  onClick={() => document.getElementById('studioFileInput')?.click()}
+                  className="border border-dashed border-white/[0.14] hover:border-white/35 hover:bg-white/[0.02] rounded-xl py-14 sm:py-16 text-center cursor-pointer transition-all group flex flex-col items-center justify-center gap-3"
+                >
+                  <div className="w-11 h-11 rounded-full bg-white/[0.06] group-hover:bg-white/[0.1] flex items-center justify-center text-zinc-300 group-hover:text-white transition-colors">
+                    <Upload className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-zinc-100">
+                      Drop video or subtitle file, or click to browse
+                    </p>
+                    <p className="text-xs text-zinc-500">
+                      MP4, MKV, MOV, WEBM · SRT, VTT, ASS
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Input
+                    placeholder="/Users/you/Movies/episode.mp4"
+                    value={localPathInput}
+                    onChange={(e) => setLocalPathInput(e.target.value)}
+                    className="h-11 text-xs font-mono bg-[#08090c] border-white/[0.1] text-zinc-100 rounded-xl"
+                  />
+                  <p className="text-[11px] text-zinc-500">
+                    Reads directly from disk — no upload wait for large files.
+                  </p>
+                  {localPathInput.trim() && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {existingSrtInfo && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isLoadingSrt}
+                          onClick={() =>
+                            handleLoadSrt({
+                              srtPath: existingSrtInfo.srtPath,
+                              label: existingSrtInfo.srtFileName
+                            })
+                          }
+                          className="h-8 px-3 rounded-lg text-xs font-medium bg-amber-400/15 text-amber-300 border border-amber-400/30 hover:bg-amber-400/25 gap-1.5"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {isLoadingSrt ? 'Loading…' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isLoadingSrt}
+                        onClick={() => srtFileInputRef.current?.click()}
+                        className="h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] border-white/[0.1] text-zinc-200 hover:bg-white/[0.08] gap-1.5"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Load SRT &amp; Export
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <input
+                type="file"
+                id="studioFileInput"
+                className="hidden"
+                accept=".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.srt,.vtt,.ass"
+                onChange={(e) => {
+                  if (e.target.files?.[0]) handleFileChange(e.target.files[0]);
+                }}
+              />
+
+              {/* Compact Primary Control (Khmer target locked) */}
+              <div className="space-y-1 pt-1">
+                <label className="text-[11px] text-zinc-500">Khmer dialogue style</label>
+                <Dropdown
+                  value={translationStyle}
+                  onChange={(val) => setTranslationStyle(val as any)}
+                  options={TRANSLATION_STYLE_OPTIONS}
+                />
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced(!showAdvanced)}
+                  className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 transition-colors"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  {showAdvanced ? 'Hide options' : 'More options'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInputMode(inputMode === 'upload' ? 'local' : 'upload')}
+                  className="text-zinc-500 hover:text-zinc-300 transition-colors"
+                >
+                  {inputMode === 'upload' ? 'Use local path' : 'Browse file'}
+                </button>
+              </div>
+
+              {showAdvanced && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  className="space-y-3 pt-2"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-500">Gemini model</label>
+                      <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-500">Source recognition</label>
+                      <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-500">Lines per batch</label>
+                      <Input
+                        type="number"
+                        min={5}
+                        max={60}
+                        value={batchSize}
+                        onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
+                        className="h-9 bg-[#08090c] border-white/[0.09] text-zinc-100 rounded-lg text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-500">Clip length (sec)</label>
+                      <Input
+                        type="number"
+                        min={60}
+                        max={360}
+                        value={audioChunkDurationSec}
+                        onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
+                        className="h-9 bg-[#08090c] border-white/[0.09] text-zinc-100 rounded-lg text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">Character names / glossary</label>
+                    <Textarea
+                      placeholder="e.g. Wang Lin, Xu Mu, Yao Yun"
+                      rows={2}
+                      value={movieContext}
+                      onChange={(e) => setMovieContext(e.target.value)}
+                      className="bg-[#08090c] border-white/[0.09] text-zinc-100 rounded-lg text-xs"
+                    />
+                  </div>
+                </motion.div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Focused Cinema Workspace — True 2-Side Split when 9:16 Reel panel is open (Zero Overlap!) */
+          <div className={`w-full grid grid-cols-1 ${showReelPanel ? 'lg:grid-cols-12 gap-6 items-start' : ''}`}>
+          <div className={`flex flex-col gap-5 min-w-0 ${showReelPanel ? 'lg:col-span-8' : 'w-full'}`}>
+            {/* Clean Top Action Bar */}
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="min-w-0">
+                <h1 className="text-base font-semibold text-white truncate">
+                  {currentJob?.fileName || selectedFile?.name || 'Active Movie'}
+                </h1>
+                <p className="text-xs text-zinc-500 flex items-center gap-2 mt-0.5">
+                  <span>
+                    {currentJob?.status === 'completed'
+                      ? `${cues.length} lines · Synced`
+                      : jobRunning
+                      ? `Translating · ${currentJob?.percent || 0}%`
+                      : currentJob?.status === 'error'
+                      ? 'Paused — click Re-translate to resume'
+                      : currentJob?.status === 'cancelled'
+                      ? 'Stopped'
+                      : 'Ready to translate'}
+                  </span>
+                  {activeCueIndex !== null && cues.length > 0 && (
+                    <span className="font-mono text-zinc-400">
+                      · #{activeCueIndex + 1}
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsDrawer((prev) => !prev);
+                    setShowReelPanel(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border transition-colors ${
+                    showSettingsDrawer
+                      ? 'bg-white/[0.1] text-white border-white/20'
+                      : 'bg-white/[0.03] text-zinc-300 border-white/[0.08] hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  Settings
+                </button>
+
+                {currentJob?.outputs?.srtUrl && (
+                  <a
+                    href={currentJob.outputs.srtUrl}
+                    download
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    SRT
+                  </a>
+                )}
+
+                {!jobRunning && (
+                  <>
+                    {existingSrtInfo && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleLoadSrt({
+                            srtPath: existingSrtInfo.srtPath,
+                            label: existingSrtInfo.srtFileName
+                          })
+                        }
+                        disabled={isLoadingSrt || isExportingVideo || isExportingReel}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-amber-400/15 text-amber-300 border border-amber-400/30 hover:bg-amber-400/25 disabled:opacity-40 transition-colors"
+                        title={`Load ${existingSrtInfo.srtFileName} (${existingSrtInfo.cueCount} lines) without re-translating`}
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        {isLoadingSrt ? 'Loading…' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => srtFileInputRef.current?.click()}
+                      disabled={isLoadingSrt || isExportingVideo || isExportingReel}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] disabled:opacity-40 transition-colors"
+                      title="Pick an .srt or .vtt file from disk and load it onto this video without re-translating"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Load SRT
+                    </button>
+                  </>
+                )}
+
+                {currentJob?.outputs && currentJob.inputType === 'video' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleMuxVideo()}
+                      disabled={isExportingVideo || isExportingReel || jobRunning}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] disabled:opacity-40 transition-colors"
+                      title="Export MP4 with burned-in Khmer subtitles"
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      {isExportingVideo
+                        ? `MP4 ${exportProgress?.percent ? `${exportProgress.percent}%` : '…'}`
+                        : 'MP4'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsDrawer(false);
+                        openReelPanel();
+                      }}
+                      disabled={isExportingVideo || isExportingReel || jobRunning}
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border disabled:opacity-40 transition-colors ${
+                        showReelPanel
+                          ? 'bg-white/[0.12] text-white border-white/25'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] text-zinc-200 border-white/[0.08]'
+                      }`}
+                      title="Export 9:16 Reel or Split Episode into 3–5 Parts"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {isExportingReel ? 'Exporting…' : 'Reel / Split Parts'}
+                    </button>
+                  </>
+                )}
+
+                {/* Single Clear Primary Action */}
+                {isTranslating || jobRunning ? (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="h-8 px-3.5 rounded-lg text-xs font-medium"
+                    onClick={handleCancelJob}
+                  >
+                    Stop
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    className="h-8 px-4 rounded-lg text-xs font-medium bg-white text-black hover:bg-zinc-200 gap-1.5"
+                    onClick={handleStartTranslate}
+                    disabled={!isReady}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {cues.length > 0 ? 'Re-translate' : 'Translate'}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Collapsible Settings Drawer (Hidden by default to keep workspace calm) */}
+            {showSettingsDrawer && (
+              <div className="rounded-xl border border-white/[0.08] bg-[#101216] p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">Khmer dialogue style</label>
+                    <Dropdown value={translationStyle} onChange={(val) => setTranslationStyle(val as any)} options={TRANSLATION_STYLE_OPTIONS} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">Gemini model</label>
+                    <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">Recognition</label>
+                    <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-[11px] text-zinc-500">
+                      Character names / glossary {currentJob?.episodeGlossary ? '(auto-detected)' : ''}
+                    </label>
+                    <Input
+                      placeholder="Auto-analyzed before translate, or type custom names (e.g. Wang Lin -> វ៉ាងលីន)"
+                      value={movieContext || currentJob?.episodeGlossary?.split('\n').slice(0, 6).join(', ') || ''}
+                      onChange={(e) => setMovieContext(e.target.value)}
+                      className="h-8 bg-[#08090c] border-white/[0.08] text-zinc-100 rounded-lg text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">Batch lines</label>
+                    <Input
+                      type="number"
+                      min={5}
+                      max={60}
+                      value={batchSize}
+                      onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
+                      className="h-8 bg-[#08090c] border-white/[0.08] text-zinc-100 rounded-lg text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">Clip sec</label>
+                    <Input
+                      type="number"
+                      min={60}
+                      max={360}
+                      value={audioChunkDurationSec}
+                      onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
+                      className="h-8 bg-[#08090c] border-white/[0.08] text-zinc-100 rounded-lg text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Slim Progress Bar (only when active) */}
+            {(jobRunning || exportProgress) && (
+              <div className="rounded-xl border border-white/[0.07] bg-[#101216] px-4 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-300 truncate">
+                    {exportProgress ? exportProgress.message : currentJob?.message || 'Working…'}
+                  </span>
+                  <span className="font-mono text-zinc-400">
+                    {exportProgress ? exportProgress.percent : currentJob?.percent || 0}%
+                  </span>
+                </div>
+                <Progress value={exportProgress ? exportProgress.percent : currentJob?.percent || 0} />
+              </div>
+            )}
+
+            {/* Sticky Cinema Video Stage (stays pinned in place while scrolling subtitles) */}
+            <div className="sticky top-16 z-30 rounded-2xl overflow-hidden border border-white/[0.08] bg-black shadow-2xl shadow-black/70 aspect-video max-h-[54vh] w-full flex items-center justify-center">
+              {hasVideo ? (
+                <>
+                  <video
+                    ref={videoRef}
+                    controls
+                    playsInline
+                    className="w-full h-full object-contain"
+                    src={currentJob?.id ? `/api/jobs/${currentJob.id}/video-stream` : previewUrl || undefined}
+                    onTimeUpdate={handleVideoTimeUpdate}
+                    onSeeked={handleVideoSeeked}
+                    onPlay={handleVideoPlay}
+                    onPause={handleVideoPause}
+                    onEnded={handleVideoPause}
+                  />
+                  {activeSubtitle && (
+                    <div className="absolute bottom-12 inset-x-4 text-center pointer-events-none">
+                      <div className="inline-block bg-black/80 backdrop-blur-md px-4 sm:px-5 py-2 rounded-xl border border-white/10 max-w-3xl">
+                        <div className="font-khmer text-amber-300 font-medium text-base sm:text-xl md:text-2xl leading-[1.65]">
+                          {activeSubtitle.translatedText || activeSubtitle.text}
+                        </div>
+                        {showBilingualOverlay &&
+                          activeSubtitle.text &&
+                          activeSubtitle.translatedText &&
+                          activeSubtitle.text !== activeSubtitle.translatedText && (
+                            <div className="text-zinc-300/85 text-xs sm:text-sm font-sans mt-0.5">
+                              {activeSubtitle.text}
+                            </div>
+                          )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="text-center text-zinc-600">
+                  <Video className="w-8 h-8 mx-auto mb-2 opacity-40" />
+                  <p className="text-xs">Your movie will play here</p>
+                </div>
+              )}
+            </div>
+
+            {/* Calm, Borderless Subtitle Timeline */}
+            <div className="rounded-2xl border border-white/[0.08] bg-[#101216] overflow-hidden">
+              <div className="px-4 sm:px-5 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xs font-medium text-zinc-200">Subtitles</span>
+                  {cues.length > 0 && (
+                    <span className="text-[11px] font-mono text-zinc-500">{cues.length}</span>
+                  )}
+                </div>
+
+                {cues.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <div className="relative w-44 sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2" />
+                      <input
+                        type="text"
+                        value={subtitleSearch}
+                        onChange={(e) => setSubtitleSearch(e.target.value)}
+                        placeholder="Search…"
+                        className="w-full h-7 bg-[#08090c] border border-white/[0.08] rounded-lg pl-8 pr-7 text-xs text-zinc-200 focus:outline-none focus:border-white/25 placeholder:text-zinc-600"
+                      />
+                      {subtitleSearch && (
+                        <button
+                          onClick={() => setSubtitleSearch('')}
+                          className="absolute right-2 top-1.5 text-zinc-500 hover:text-zinc-300"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowTimelineTools((prev) => !prev)}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                        showTimelineTools
+                          ? 'bg-white/[0.1] text-white border-white/20'
+                          : 'bg-transparent text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+                      }`}
+                    >
+                      Tools
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Secondary Timeline Tools (Collapsible — keeps default reading view clean) */}
+              {showTimelineTools && cues.length > 0 && (
+                <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.06] bg-[#0b0c10] flex flex-wrap items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setShowBilingualOverlay((prev) => !prev)}
+                    className={`h-7 px-2.5 rounded-md border transition-colors ${
+                      showBilingualOverlay
+                        ? 'bg-white/[0.1] text-white border-white/20'
+                        : 'text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+                    }`}
+                  >
+                    {showBilingualOverlay ? 'Bilingual: On' : 'Bilingual: Off'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAutoFollowCues((prev) => !prev)}
+                    className={`h-7 px-2.5 rounded-md border transition-colors ${
+                      autoFollowCues
+                        ? 'bg-white/[0.1] text-white border-white/20'
+                        : 'text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+                    }`}
+                  >
+                    {autoFollowCues ? 'Auto-scroll: On' : 'Auto-scroll: Off'}
+                  </button>
+                  {currentJob?.id && currentJob.inputType === 'video' && (
+                    <button
+                      type="button"
+                      onClick={handleAlignVoice}
+                      disabled={aligningVoice || jobRunning}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/[0.08] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
+                    >
+                      {aligningVoice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3" />}
+                      {aligningVoice ? 'Syncing…' : 'Sync Timing'}
+                    </button>
+                  )}
+                  <div className="inline-flex items-center h-7 rounded-md border border-white/[0.08] font-mono overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => handleShiftCuesTiming(-200)}
+                      className="px-2 h-full text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                    >
+                      -0.2s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => timingOffsetMs !== 0 && handleShiftCuesTiming(-timingOffsetMs)}
+                      className="px-2 h-full border-x border-white/[0.08] text-zinc-400 hover:text-white"
+                    >
+                      {timingOffsetMs === 0 ? '0.0s' : `${timingOffsetMs > 0 ? '+' : ''}${(timingOffsetMs / 1000).toFixed(1)}s`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleShiftCuesTiming(200)}
+                      className="px-2 h-full text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                    >
+                      +0.2s
+                    </button>
+                  </div>
+                  {currentJob?.id && (
+                    <button
+                      type="button"
+                      onClick={handlePolishTranslation}
+                      disabled={polishingTranslation || jobRunning || currentJob?.phase === 'polishing_khmer' || !isReady}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/[0.08] text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
+                    >
+                      <Sparkles className={`w-3 h-3 ${polishingTranslation ? 'animate-spin' : ''}`} />
+                      {polishingTranslation ? 'Polishing…' : 'Modernize Khmer'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div ref={cueListRef} className="relative max-h-[540px] overflow-y-auto divide-y divide-white/[0.04] scroll-smooth">
+                {filteredCues.length > 0 ? (
+                  filteredCues.map(({ cue, idx }) => {
+                    const active = activeCueIndex === idx;
+                    const isRetranslating = retranslatingIndex === idx;
+                    const rowLines = Math.min(4, Math.max(1, Math.ceil((cue.translatedText || '').length / 64)));
+                    return (
+                      <div
+                        key={idx}
+                        data-idx={idx}
+                        className={`flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-4 px-4 sm:px-5 py-3 group transition-colors ${
+                          active ? 'bg-white/[0.05]' : 'hover:bg-white/[0.02]'
+                        }`}
+                      >
+                        <button
+                          onClick={() => jumpToCue(cue, idx)}
+                          className={`font-mono text-[11px] flex items-center gap-1.5 pt-1 flex-shrink-0 sm:w-20 transition-colors ${
+                            active ? 'text-white font-medium' : 'text-zinc-500 hover:text-zinc-200'
+                          }`}
+                          title="Jump to timestamp"
+                        >
+                          <Play className="w-2.5 h-2.5 fill-current opacity-70" />
+                          {(cue.startTime || '00:00:00').slice(0, 8)}
+                        </button>
+
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <textarea
+                            rows={rowLines}
+                            value={cue.translatedText || ''}
+                            onChange={(e) => handleCueChange(idx, e.target.value)}
+                            className="w-full bg-transparent focus:bg-[#08090c] rounded-md px-1.5 py-0.5 text-[15px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none focus:ring-1 focus:ring-white/20 resize-none placeholder:text-zinc-600"
+                            placeholder="Waiting for translation…"
+                          />
+                          <input
+                            type="text"
+                            value={cue.text || ''}
+                            onChange={(e) => handleOriginalTextChange(idx, e.target.value)}
+                            className="w-full bg-transparent focus:bg-[#08090c] rounded px-1.5 py-0.5 text-[11px] text-zinc-500 focus:text-zinc-300 focus:outline-none"
+                            placeholder="Original line…"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1 pt-0.5 flex-shrink-0 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                          <button
+                            onClick={() => handleRetranslateCue(idx)}
+                            disabled={isRetranslating}
+                            className={`p-1.5 rounded-md text-zinc-500 hover:text-white hover:bg-white/[0.07] transition-colors ${
+                              isRetranslating ? 'animate-spin text-white' : ''
+                            }`}
+                            title="Refine Khmer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleRetranslateCue(idx, 'simple')}
+                            disabled={isRetranslating}
+                            className="p-1.5 rounded-md text-zinc-500 hover:text-white hover:bg-white/[0.07] transition-colors"
+                            title="Shorten line"
+                          >
+                            <Zap className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="flex flex-col items-center justify-center py-14 text-center text-zinc-600">
+                    <FileText className="w-6 h-6 mb-2 opacity-40" />
+                    <p className="text-xs">
+                      {cues.length > 0 ? 'No matching lines' : 'Subtitles will appear here'}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT SIDE (2-Column Split): Smart 9:16 Reel Export Studio — Full Preview Always Visible */}
+          {showReelPanel && currentJob?.inputType === 'video' && (
+            <aside className="lg:col-span-4 rounded-2xl border border-white/[0.08] bg-[#101216] flex flex-col">
+              {/* Drawer Header */}
+              <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2 flex-shrink-0">
+                <span className="text-xs font-semibold text-white">Smart 9:16 Reel Export</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSuggestSmartReels}
+                    disabled={isSuggestingReels || jobRunning}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[11px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white border border-white/[0.12] disabled:opacity-40 transition-colors"
+                  >
+                    {isSuggestingReels ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    {isSuggestingReels ? 'Finding…' : 'Auto-Pick'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowReelPanel(false)}
+                    className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Body: Live 9:16 Preview + Smart Clips + Fields (no clipped scroll trap) */}
+              <div className="p-4 space-y-4">
+                <div className="flex justify-center">
+                  <div className="relative w-[205px] aspect-[9/16] rounded-2xl overflow-hidden border border-white/15 bg-black shadow-2xl select-none">
+                    <div className="absolute inset-0 bg-gradient-to-b from-red-950/60 via-[#0b0c12] to-black" />
+                    <div className="absolute inset-x-3 top-[10%] flex flex-col items-center text-center gap-1 z-10 pointer-events-none">
+                      {reelBadge && (
+                        <span className="px-2 py-0.5 rounded-full bg-red-700/90 border border-amber-300/70 text-[8.5px] font-khmer text-white font-medium truncate max-w-full">
+                          {reelBadge}
+                        </span>
+                      )}
+                      {reelTitle && (
+                        <p className="text-[12px] font-khmer font-bold text-amber-300 leading-snug drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] line-clamp-2">
+                          {reelTitle}
+                        </p>
+                      )}
+                      {reelSubtitle && (
+                        <span className="text-[7.5px] font-semibold tracking-wider text-zinc-200 uppercase drop-shadow">
+                          {reelSubtitle}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 border-y border-red-500/70 bg-black overflow-hidden aspect-[16/9] z-10">
+                      {hasVideo && (
+                        <video
+                          ref={reelPreviewVideoRef}
+                          playsInline
+                          className="w-full h-full object-cover cursor-pointer"
+                          src={currentJob?.id ? `/api/jobs/${currentJob.id}/video-stream` : previewUrl || undefined}
+                          onClick={toggleReelPreviewPlay}
+                          onTimeUpdate={(e) => {
+                            const cur = e.currentTarget.currentTime;
+                            setReelPreviewSec(cur);
+                            const endSec = parseClockToSec(reelStart) + (Number(reelDuration) || 75);
+                            if (cur >= endSec) {
+                              e.currentTarget.pause();
+                              setReelPreviewPlaying(false);
+                            }
+                          }}
+                          onPause={() => setReelPreviewPlaying(false)}
+                          onPlay={() => setReelPreviewPlaying(true)}
+                        />
+                      )}
+                      {reelPreviewCue && (
+                        <div className="absolute bottom-1.5 inset-x-1.5 text-center pointer-events-none">
+                          <span className="inline-block px-2 py-0.5 rounded bg-black/80 text-[8px] font-khmer text-amber-300 leading-snug max-w-full truncate">
+                            {reelPreviewCue.translatedText || reelPreviewCue.text}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {reelCta && (
+                      <div className="absolute inset-x-3 bottom-[23%] flex justify-center z-10 pointer-events-none">
+                        <span className="px-2 py-0.5 rounded-full bg-black/70 border border-amber-300/60 text-[8px] font-khmer text-white text-center truncate max-w-full">
+                          {reelCta}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="absolute inset-x-2 bottom-2 z-20 flex items-center justify-between px-2 py-1 rounded-lg bg-black/75 backdrop-blur border border-white/10 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={toggleReelPreviewPlay}
+                        className="inline-flex items-center gap-1 text-white hover:text-amber-300 font-medium"
+                      >
+                        <Play className="w-2.5 h-2.5 fill-current" />
+                        {reelPreviewPlaying ? 'Pause' : 'Preview'}
+                      </button>
+                      <span className="font-mono text-zinc-400">
+                        {formatSecToClock(reelPreviewSec)} / {formatSecToClock(parseClockToSec(reelStart) + (Number(reelDuration) || 75))}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {smartReelClips.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-zinc-500 block">Smart Suggested Clips</span>
+                    {smartReelClips.map((clip, i) => {
+                      const active = reelStart === clip.startTime && reelTitle === clip.title;
+                      return (
+                        <button
+                          key={`${clip.startTime}-${i}`}
+                          type="button"
+                          onClick={() => applySmartClip(clip)}
+                          className={`w-full text-left p-2.5 rounded-lg border transition-colors ${
+                            active
+                              ? 'bg-white/[0.09] border-white/25'
+                              : 'bg-[#08090c] border-white/[0.07] hover:border-white/20'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+                            <span>Clip #{i + 1} · {clip.startTime}</span>
+                            <span>{clip.durationSec}s</span>
+                          </div>
+                          <p className="text-xs font-khmer text-zinc-100 font-medium truncate mt-0.5">
+                            {clip.title}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-zinc-500 block">Start (MM:SS)</span>
+                    <input
+                      type="text"
+                      value={reelStart}
+                      onChange={(e) => {
+                        setReelStart(e.target.value);
+                        syncReelPreviewToStart(e.target.value);
+                      }}
+                      className="w-full h-9 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-zinc-500 block">Duration</span>
+                    <Dropdown
+                      value={reelDuration}
+                      onChange={(val) => setReelDuration(Number(val))}
+                      options={REEL_DURATION_OPTIONS}
+                    />
+                  </div>
+                  <label className="space-y-1 col-span-2">
+                    <span className="text-[11px] text-zinc-500">Khmer Hook Title</span>
+                    <input
+                      type="text"
+                      value={reelTitle}
+                      onChange={(e) => setReelTitle(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 text-xs font-khmer"
+                    />
+                  </label>
+                  <label className="space-y-1 col-span-2">
+                    <span className="text-[11px] text-zinc-500">Top Badge</span>
+                    <input
+                      type="text"
+                      value={reelBadge}
+                      onChange={(e) => setReelBadge(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 text-xs font-khmer"
+                    />
+                  </label>
+                  <label className="space-y-1 col-span-2">
+                    <span className="text-[11px] text-zinc-500">Subtitle</span>
+                    <input
+                      type="text"
+                      value={reelSubtitle}
+                      onChange={(e) => setReelSubtitle(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 col-span-2">
+                    <span className="text-[11px] text-zinc-500">Bottom CTA</span>
+                    <input
+                      type="text"
+                      value={reelCta}
+                      onChange={(e) => setReelCta(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 text-xs font-khmer"
+                    />
+                  </label>
+                  <div className="col-span-2 space-y-1.5">
+                    <span className="text-[11px] text-zinc-500 block">Save Location (Folder)</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={reelOutputDir}
+                        onChange={(e) => {
+                          setReelOutputDir(e.target.value);
+                          try { localStorage.setItem('studio_reel_output_dir', e.target.value); } catch (_) {}
+                        }}
+                        placeholder="Default (data/outputs)"
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 font-mono text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handlePickReelFolder}
+                        disabled={isPickingFolder}
+                        className="h-8 px-2.5 rounded-lg text-[11px] font-medium bg-white/[0.07] hover:bg-white/[0.14] text-zinc-100 border border-white/[0.1] disabled:opacity-40 transition-colors whitespace-nowrap"
+                      >
+                        {isPickingFolder ? 'Opening…' : 'Browse…'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { label: 'Default', path: '' },
+                        { label: 'Desktop', path: '~/Desktop' },
+                        { label: 'Downloads', path: '~/Downloads' },
+                        { label: 'Movies', path: '~/Movies' }
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setReelOutputDir(preset.path);
+                            try { localStorage.setItem('studio_reel_output_dir', preset.path); } catch (_) {}
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] border transition-colors ${
+                            reelOutputDir === preset.path
+                              ? 'bg-white/[0.12] text-white border-white/25'
+                              : 'bg-white/[0.02] text-zinc-400 border-white/[0.07] hover:text-zinc-200'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Split Full Episode into 3, 4, or 5 sequential parts */}
+                  <div className="col-span-2 mt-1 pt-3 border-t border-white/[0.08] space-y-2.5">
+                    <div>
+                      <span className="text-xs font-semibold text-amber-300 font-khmer block">
+                        បែងចែកភាគពេញ (Split Episode ➔ 3, 4, 5 Parts)
+                      </span>
+                      <span className="text-[10px] text-zinc-500 font-khmer">
+                        កុំផុសភាគពេញតែ ១ វីដេអូ — បំបែកជា ៣, ៤ ឬ ៥ ភាគតគ្នាដោយកាត់ត្រឹមចន្លោះស្ងាត់មិនដាច់សំឡេង!
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-zinc-500 block">Split Parts</span>
+                        <Dropdown
+                          value={splitPartCount}
+                          onChange={(val) => setSplitPartCount(Number(val) as 3 | 4 | 5)}
+                          options={SPLIT_PARTS_OPTIONS}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-zinc-500 block">Part Format</span>
+                        <Dropdown
+                          value={splitAspect}
+                          onChange={(val) => setSplitAspect(val)}
+                          options={SPLIT_ASPECT_OPTIONS}
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      type="button"
+                      onClick={handleSplitEpisodeParts}
+                      disabled={isExportingReel || isExportingVideo || jobRunning}
+                      className="w-full h-9 text-xs bg-amber-400 text-black hover:bg-amber-300 rounded-lg font-semibold font-khmer"
+                    >
+                      {reelBatchStatus || `បំបែក & Export ជា ${splitPartCount} ភាគ (Part 1–${splitPartCount})`}
+                    </Button>
+                  </div>
+                </div>
+
+                {reelCaption && (
+                  <div className="p-3 rounded-lg bg-[#08090c] border border-white/[0.07] space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-zinc-400">Facebook Caption</span>
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(reelCaption)}
+                        className="text-[11px] text-white hover:underline"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <pre className="text-xs text-zinc-300 whitespace-pre-wrap font-sans leading-relaxed">{reelCaption}</pre>
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Export Buttons */}
+              <div className="p-4 border-t border-white/[0.06] flex-shrink-0 flex items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={handleExportReel}
+                  disabled={isExportingReel || jobRunning}
+                  className="flex-1 h-9 text-xs bg-white text-black hover:bg-zinc-200 rounded-lg font-medium"
+                >
+                  {reelBatchStatus || (isExportingReel ? 'Exporting…' : 'Generate Reel')}
+                </Button>
+                {smartReelClips.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleExportAllSmartReels}
+                    disabled={isExportingReel || jobRunning}
+                    className="h-9 px-3 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] text-zinc-100 border border-white/[0.1] disabled:opacity-40 transition-colors whitespace-nowrap"
+                    title="Export & download all suggested clips sequentially"
+                  >
+                    Export All ({smartReelClips.length})
+                  </button>
+                )}
+              </div>
+            </aside>
+          )}
+          </div>
+        )}
+      </main>
+
+      {/* Clean In-App Popup Modal (replaces browser alert) */}
+      <AnimatePresence>
+        {popupNotice && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setPopupNotice(null)}
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0, y: 6 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0, y: 6 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#121316] p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center flex-shrink-0 ${
+                    popupNotice.variant === 'error'
+                      ? 'bg-red-500/15 border-red-500/30 text-red-400'
+                      : popupNotice.variant === 'warning'
+                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                      : popupNotice.variant === 'success'
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                      : 'bg-blue-500/15 border-blue-500/30 text-blue-400'
+                  }`}
+                >
+                  {popupNotice.variant === 'error' ? (
+                    <AlertCircle className="w-5 h-5" />
+                  ) : popupNotice.variant === 'warning' ? (
+                    <AlertTriangle className="w-5 h-5" />
+                  ) : popupNotice.variant === 'success' ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : (
+                    <Info className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-white">{popupNotice.title}</h3>
+                    <button
+                      onClick={() => setPopupNotice(null)}
+                      className="text-zinc-500 hover:text-zinc-300 p-1 rounded-md transition-colors"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed break-words">
+                    {popupNotice.message}
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-end pt-1">
+                <Button size="sm" onClick={() => setPopupNotice(null)} className="px-5">
+                  OK
+                </Button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Corner Toast Notifications */}
+      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+        <AnimatePresence>
+          {toasts.map((t) => (
+            <motion.div
+              key={t.id}
+              initial={{ opacity: 0, y: 12, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              transition={{ duration: 0.18 }}
+              className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-xl backdrop-blur-md text-xs ${
+                t.variant === 'error'
+                  ? 'bg-[#1a1113]/95 border-red-500/40 text-red-200'
+                  : t.variant === 'warning'
+                  ? 'bg-[#1a1710]/95 border-amber-500/40 text-amber-200'
+                  : t.variant === 'success'
+                  ? 'bg-[#0f1914]/95 border-emerald-500/40 text-emerald-200'
+                  : 'bg-[#121316]/95 border-zinc-700 text-zinc-200'
+              }`}
+            >
+              {t.variant === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
+              ) : t.variant === 'warning' ? (
+                <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+              ) : t.variant === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+              ) : (
+                <Info className="w-4 h-4 text-blue-400 flex-shrink-0" />
+              )}
+              <span className="flex-1 leading-snug">{t.message}</span>
+              <button
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                className="text-zinc-400 hover:text-white p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+
+      {/* Gemini browser preview */}
+      <AnimatePresence>
+        {screenshotModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setScreenshotModalOpen(false)}
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-6"
+          >
+            <motion.div
+              initial={{ scale: 0.96 }}
+              animate={{ scale: 1 }}
+              exit={{ scale: 0.96 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-zinc-950 border border-zinc-800 rounded-xl max-w-4xl w-full overflow-hidden"
+            >
+              <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
+                <span className="text-xs font-medium text-zinc-200">Gemini browser</span>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="outline" onClick={handlePeekScreenshot}>
+                    Refresh
+                  </Button>
+                  <Button size="icon" variant="ghost" onClick={() => setScreenshotModalOpen(false)}>
+                    <X className="w-4 h-4" />
+                  </Button>
+                </div>
+              </div>
+              <div className="p-4 bg-black flex items-center justify-center max-h-[75vh] overflow-auto">
+                {screenshotSrc ? (
+                  <img src={screenshotSrc} alt="Gemini browser" className="rounded max-h-full object-contain" />
+                ) : (
+                  <span className="text-xs text-zinc-500">No screenshot</span>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

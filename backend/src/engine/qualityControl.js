@@ -1,0 +1,374 @@
+/**
+ * Automated Pre-Export Quality Control (QC) Engine for Donghua Localization
+ *
+ * Verifies:
+ *  1. Translation accuracy & clean Khmer Unicode / grammar hygiene
+ *  2. Character name & cultivation terminology consistency against episode glossary
+ *  3. Subtitle timing accuracy (overlaps, inverted spans, duration bounds, VAD drift)
+ *  4. Missing or duplicated dialogue
+ *  5. Audio & subtitle synchronization (dubbed placement alignment)
+ *  6. Audio clipping & peak headroom on exported WAV tracks
+ *  7. Consistent character voice identity across speaker clusters
+ */
+
+const fs = require('fs');
+const { formatMsToSrtTime } = require('./subtitleParser');
+const {
+  cleanTranslatedSubtitleText,
+  detectTranslationIssues,
+  isLikelyOcrNoiseSegment
+} = require('./khmerUtils');
+
+function parseGlossaryEntries(episodeGlossary) {
+  if (!episodeGlossary) return [];
+  const entries = [];
+  for (const rawLine of String(episodeGlossary).split('\n')) {
+    const line = rawLine.trim();
+    if (!line || /^SERIES\s*:/i.test(line)) continue;
+    const m = line.match(/^([^:=→\->]{1,40}?)\s*(?:->|=>|→|=|:)\s*(.+)$/);
+    if (!m) continue;
+    const src = m[1].trim();
+    const dst = m[2].trim();
+    if (src.length >= 2 && dst.length >= 1 && src !== dst) {
+      entries.push({ src, dst });
+    }
+  }
+  return entries;
+}
+
+function normalizeForDup(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}，。！？、；：“”‘’（）《》【】「」『』—…·។៕៖ៗ]/gu, '');
+}
+
+/**
+ * Automatically repair deterministic export issues without altering creative phrasing:
+ *  - Cleans Khmer Unicode & meta leaks
+ *  - Removes consecutive exact duplicate cues within 1.8s
+ *  - Resolves overlapping or inverted timestamps while preserving monotonic order
+ */
+function autoRepairCuesForExport(cues, options = {}) {
+  const targetLang = options.targetLanguage || 'km';
+  if (!Array.isArray(cues) || cues.length === 0) {
+    return { cues: [], fixesApplied: [] };
+  }
+
+  const fixesApplied = [];
+  const sorted = cues
+    .map((c) => ({
+      ...c,
+      startMs: Math.max(0, Math.round(Number(c.startMs) || 0)),
+      endMs: Math.max(0, Math.round(Number(c.endMs) || 0)),
+      translatedText: cleanTranslatedSubtitleText(c.translatedText || '', targetLang)
+    }))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const deduped = [];
+  for (const cue of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (prev) {
+      const prevKm = normalizeForDup(prev.translatedText || prev.text);
+      const curKm = normalizeForDup(cue.translatedText || cue.text);
+      const prevSrc = normalizeForDup(prev.text);
+      const curSrc = normalizeForDup(cue.text);
+      const gapMs = cue.startMs - prev.endMs;
+      if (
+        curKm &&
+        curKm === prevKm &&
+        (!curSrc || curSrc === prevSrc) &&
+        gapMs <= 1800
+      ) {
+        prev.endMs = Math.max(prev.endMs, cue.endMs);
+        fixesApplied.push({
+          type: 'deduplicated_cue',
+          index: cue.index,
+          message: `Merged consecutive duplicate cue at ${formatMsToSrtTime(cue.startMs)}`
+        });
+        continue;
+      }
+    }
+    deduped.push(cue);
+  }
+
+  for (let i = 0; i < deduped.length; i++) {
+    const c = deduped[i];
+    if (c.endMs <= c.startMs + 250) {
+      c.endMs = c.startMs + 400;
+      fixesApplied.push({
+        type: 'fixed_min_duration',
+        index: i + 1,
+        message: `Expanded too-short cue #${i + 1} to minimum 400ms`
+      });
+    }
+    if (i > 0 && c.startMs < deduped[i - 1].endMs) {
+      const prev = deduped[i - 1];
+      if (c.startMs >= prev.startMs + 350) {
+        prev.endMs = c.startMs - 20;
+        prev.endTime = formatMsToSrtTime(prev.endMs);
+      } else {
+        c.startMs = prev.endMs + 20;
+        if (c.endMs <= c.startMs + 350) {
+          c.endMs = c.startMs + 500;
+        }
+      }
+      fixesApplied.push({
+        type: 'fixed_overlap',
+        index: i + 1,
+        message: `Resolved subtitle overlap between cue #${i} and #${i + 1}`
+      });
+    }
+    c.index = i + 1;
+    c.startTime = formatMsToSrtTime(c.startMs);
+    c.endTime = formatMsToSrtTime(c.endMs);
+  }
+
+  return { cues: deduped, fixesApplied };
+}
+
+/**
+ * Inspect a 16-bit PCM WAV file for digital clipping and peak headroom.
+ */
+function analyzeWavClipping(wavPath) {
+  if (!wavPath || !fs.existsSync(wavPath)) {
+    return { checked: false, clippedSamples: 0, peakRatio: 0, passed: true };
+  }
+  const buf = fs.readFileSync(wavPath);
+  if (buf.length <= 44) {
+    return { checked: false, clippedSamples: 0, peakRatio: 0, passed: true };
+  }
+  let clippedSamples = 0;
+  let peakAbs = 0;
+  const totalSamples = Math.floor((buf.length - 44) / 2);
+  for (let i = 0; i < totalSamples; i++) {
+    const s = Math.abs(buf.readInt16LE(44 + i * 2));
+    if (s > peakAbs) peakAbs = s;
+    if (s >= 32700) clippedSamples++;
+  }
+  const peakRatio = Number((peakAbs / 32768).toFixed(4));
+  const clipRate = totalSamples > 0 ? clippedSamples / totalSamples : 0;
+  return {
+    checked: true,
+    totalSamples,
+    clippedSamples,
+    peakRatio,
+    passed: clippedSamples === 0 || clipRate < 0.0005
+  };
+}
+
+/**
+ * Run all 7 automated pre-export Quality Control checks on a localization job.
+ */
+function runFullQualityControl(cues, options = {}) {
+  const list = Array.isArray(cues) ? cues : [];
+  const targetLang = options.targetLanguage || 'km';
+  const glossaryEntries = parseGlossaryEntries(options.episodeGlossary || '');
+  const voiceTimeline = options.voiceTimeline || null;
+  const dubbedPlacements = Array.isArray(options.dubbedPlacements) ? options.dubbedPlacements : [];
+
+  const issues = [];
+
+  // 1. Translation accuracy & Khmer Unicode hygiene
+  let translationErrorCount = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const idx = c.index || i + 1;
+    const chk = detectTranslationIssues(c.text, c.translatedText, targetLang);
+    if (!chk.ok && !isLikelyOcrNoiseSegment(c.text)) {
+      translationErrorCount++;
+      issues.push({
+        category: 'translation',
+        severity: 'error',
+        cueIndex: idx,
+        message: `Cue #${idx} translation issue: ${chk.reasons.join(', ')}`
+      });
+    }
+    // Flag extreme length anomalies (likely hallucinated paragraph for a 2-char source line)
+    const srcLen = normalizeForDup(c.text).length;
+    const kmLen = normalizeForDup(c.translatedText).length;
+    if (srcLen >= 2 && srcLen <= 6 && kmLen > 120) {
+      issues.push({
+        category: 'translation',
+        severity: 'warning',
+        cueIndex: idx,
+        message: `Cue #${idx} suspiciously long translation (${kmLen} chars for ${srcLen}-char source)`
+      });
+    }
+  }
+
+  // 2. Glossary & character name consistency
+  let glossaryMismatchCount = 0;
+  if (glossaryEntries.length > 0) {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const idx = c.index || i + 1;
+      const src = String(c.text || '');
+      const km = String(c.translatedText || '');
+      for (const entry of glossaryEntries) {
+        if (src.includes(entry.src) && km && !km.includes(entry.dst)) {
+          glossaryMismatchCount++;
+          issues.push({
+            category: 'glossary',
+            severity: 'warning',
+            cueIndex: idx,
+            message: `Cue #${idx} mentions "${entry.src}" but Khmer line is missing canonical term "${entry.dst}"`
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Subtitle timing accuracy (overlaps, inverted spans, duration bounds)
+  let overlapCount = 0;
+  let timingAnomalyCount = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const idx = c.index || i + 1;
+    const dur = (c.endMs || 0) - (c.startMs || 0);
+    if (dur < 200) {
+      timingAnomalyCount++;
+      issues.push({
+        category: 'timing',
+        severity: 'error',
+        cueIndex: idx,
+        message: `Cue #${idx} duration too short (${dur}ms)`
+      });
+    } else if (dur > 9500) {
+      timingAnomalyCount++;
+      issues.push({
+        category: 'timing',
+        severity: 'warning',
+        cueIndex: idx,
+        message: `Cue #${idx} duration unusually long (${(dur / 1000).toFixed(1)}s)`
+      });
+    }
+    if (i > 0 && (c.startMs || 0) < (list[i - 1].endMs || 0)) {
+      overlapCount++;
+      issues.push({
+        category: 'timing',
+        severity: 'error',
+        cueIndex: idx,
+        message: `Cue #${idx} overlaps cue #${i} by ${(list[i - 1].endMs || 0) - (c.startMs || 0)}ms`
+      });
+    }
+  }
+
+  // 4. Missing or duplicated dialogue
+  let duplicateCount = 0;
+  for (let i = 1; i < list.length; i++) {
+    const prevKm = normalizeForDup(list[i - 1].translatedText || list[i - 1].text);
+    const curKm = normalizeForDup(list[i].translatedText || list[i].text);
+    const gap = (list[i].startMs || 0) - (list[i - 1].endMs || 0);
+    if (curKm && curKm.length >= 4 && curKm === prevKm && gap <= 2000) {
+      duplicateCount++;
+      issues.push({
+        category: 'dialogue_integrity',
+        severity: 'warning',
+        cueIndex: list[i].index || i + 1,
+        message: `Cue #${list[i].index || i + 1} duplicates previous line within ${Math.max(0, gap)}ms`
+      });
+    }
+  }
+
+  let uncoveredVadCount = 0;
+  if (Array.isArray(voiceTimeline?.vadSegments) && voiceTimeline.vadSegments.length > 0) {
+    for (const v of voiceTimeline.vadSegments) {
+      if ((v.endMs - v.startMs) < 700) continue;
+      const covered = list.some(
+        (c) => Math.min(c.endMs || 0, v.endMs) - Math.max(c.startMs || 0, v.startMs) >= 150
+      );
+      if (!covered) uncoveredVadCount++;
+    }
+    if (uncoveredVadCount > 0) {
+      issues.push({
+        category: 'dialogue_integrity',
+        severity: 'warning',
+        cueIndex: null,
+        message: `${uncoveredVadCount} detected speech burst(s) >= 700ms have no matching subtitle cue`
+      });
+    }
+  }
+
+  // 5. Audio & subtitle synchronization check
+  let maxDubDriftMs = 0;
+  let audioOverlapCount = 0;
+  for (let i = 0; i < dubbedPlacements.length; i++) {
+    const p = dubbedPlacements[i];
+    const absDrift = Math.abs(Number(p.driftMs) || 0);
+    if (absDrift > maxDubDriftMs) maxDubDriftMs = absDrift;
+    if (i > 0 && p.placedStartMs < dubbedPlacements[i - 1].placedEndMs) {
+      audioOverlapCount++;
+      issues.push({
+        category: 'audio_sync',
+        severity: 'error',
+        cueIndex: (p.cueIndex ?? i) + 1,
+        message: `Dubbed audio overlap detected at cue #${(p.cueIndex ?? i) + 1}`
+      });
+    }
+  }
+
+  // 6. Audio clipping check (if WAV provided)
+  const wavCheck = analyzeWavClipping(options.wavPath);
+  if (wavCheck.checked && !wavCheck.passed) {
+    issues.push({
+      category: 'audio_quality',
+      severity: 'error',
+      cueIndex: null,
+      message: `Digital audio clipping detected (${wavCheck.clippedSamples} clipped samples, peak ${wavCheck.peakRatio})`
+    });
+  }
+
+  // 7. Consistent voice identity across speaker clusters
+  const speakerGenders = new Map();
+  let voiceInconsistencyCount = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const spkId = c.speakerId || c.voiceProfile?.speakerId;
+    const gender = c.voiceProfile?.gender;
+    if (!spkId || !gender) continue;
+    if (speakerGenders.has(spkId) && speakerGenders.get(spkId) !== gender) {
+      voiceInconsistencyCount++;
+      issues.push({
+        category: 'voice_identity',
+        severity: 'error',
+        cueIndex: c.index || i + 1,
+        message: `Speaker ${spkId} switched gender from ${speakerGenders.get(spkId)} to ${gender}`
+      });
+    } else {
+      speakerGenders.set(spkId, gender);
+    }
+  }
+
+  const errorCount = issues.filter((it) => it.severity === 'error').length;
+  const warningCount = issues.filter((it) => it.severity === 'warning').length;
+  const score = Math.max(0, Math.min(100, 100 - errorCount * 12 - warningCount * 2));
+
+  return {
+    passed: errorCount === 0,
+    score,
+    cueCount: list.length,
+    errorCount,
+    warningCount,
+    checks: {
+      translation: { passed: translationErrorCount === 0, errorCount: translationErrorCount },
+      glossary: { passed: glossaryMismatchCount === 0, mismatchCount: glossaryMismatchCount, termCount: glossaryEntries.length },
+      timing: { passed: overlapCount === 0 && timingAnomalyCount === 0, overlapCount, timingAnomalyCount },
+      dialogueIntegrity: { passed: duplicateCount === 0, duplicateCount, uncoveredVadCount },
+      audioSync: { passed: audioOverlapCount === 0, audioOverlapCount, maxDubDriftMs },
+      audioClipping: wavCheck,
+      voiceIdentity: {
+        passed: voiceInconsistencyCount === 0,
+        speakerCount: speakerGenders.size,
+        inconsistencyCount: voiceInconsistencyCount
+      }
+    },
+    issues: issues.slice(0, 100)
+  };
+}
+
+module.exports = {
+  parseGlossaryEntries,
+  autoRepairCuesForExport,
+  analyzeWavClipping,
+  runFullQualityControl
+};

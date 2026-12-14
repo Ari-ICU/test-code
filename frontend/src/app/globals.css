@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-[#08090c] text-zinc-100 antialiased selection:bg-white/20 selection:text-white;
+    font-family: 'Inter', 'Noto Sans Khmer', 'Khmer Sangam MN', 'Khmer OS Siemreap', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+}
+
+.font-khmer {
+  font-family: 'Noto Sans Khmer', 'Khmer Sangam MN', 'Khmer OS Siemreap', sans-serif;
+  line-height: 1.8;
+  letter-spacing: 0;
+}
+
+/* Minimalist subtle scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}

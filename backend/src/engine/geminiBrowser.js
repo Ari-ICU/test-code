@@ -1,0 +1,1994 @@
+const { spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const EventEmitter = require('events');
+
+const GEMINI_URL = 'https://gemini.google.com/app';
+const DEFAULT_DEBUG_PORT = 9223;
+
+/**
+ * Lightweight Chrome DevTools Protocol (CDP) Session over Node's built-in WebSocket.
+ * Controls native Google Chrome directly without Playwright/Puppeteer overhead or Google login blocks!
+ */
+class CdpPageSession {
+  constructor(wsUrl, targetInfo = {}) {
+    this.wsUrl = wsUrl;
+    this.targetInfo = targetInfo;
+    this.ws = null;
+    this.msgId = 0;
+    this.pending = new Map();
+    this.isClosedFlag = false;
+    this.lastFileChooserBackendNodeId = null;
+    this.currentPendingUploadFile = null;
+    this.lastFileAttachedPath = null;
+    this.lastFileChooserOpenedAt = 0;
+    this.lastFileChooserError = null;
+  }
+
+  async connect() {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+
+      const timer = setTimeout(() => {
+        reject(new Error('Timed out connecting to Chrome CDP WebSocket'));
+      }, 10000);
+
+      ws.addEventListener('open', async () => {
+        clearTimeout(timer);
+        try {
+          await this.send('Page.enable');
+          await this.send('Runtime.enable');
+          await this.send('DOM.enable');
+          try {
+            await this.send('Page.setInterceptFileChooserDialog', { enabled: true });
+          } catch (_) {}
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      ws.addEventListener('message', (event) => {
+        try {
+          const data = JSON.parse(typeof event.data === 'string' ? event.data : event.data.toString());
+          if (data.id && this.pending.has(data.id)) {
+            const { resolve: res, reject: rej } = this.pending.get(data.id);
+            this.pending.delete(data.id);
+            if (data.error) {
+              rej(new Error(data.error.message || JSON.stringify(data.error)));
+            } else {
+              res(data.result);
+            }
+          } else if (data.method === 'Page.fileChooserOpened') {
+            const backendNodeId = data.params?.backendNodeId || null;
+            const fileToUpload = this.currentPendingUploadFile;
+            this.lastFileChooserBackendNodeId = backendNodeId;
+            this.lastFileChooserOpenedAt = Date.now();
+            this.lastFileChooserError = null;
+            if (fileToUpload) {
+              const absPath = path.resolve(fileToUpload);
+              const attachViaNode = async () => {
+                if (backendNodeId) {
+                  try {
+                    await this.send('DOM.setFileInputFiles', {
+                      files: [absPath],
+                      backendNodeId
+                    });
+                    this.lastFileAttachedPath = absPath;
+                    await this.evaluate(() => {
+                      const inputs = document.querySelectorAll('input[type="file"]');
+                      for (const input of inputs) {
+                        input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                        input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                      }
+                    });
+                    return;
+                  } catch (err) {
+                    this.lastFileChooserError = err?.message || String(err);
+                    console.error('[CDP] DOM.setFileInputFiles(backendNodeId) failed, trying direct DOM lookup:', this.lastFileChooserError);
+                  }
+                }
+                const ok = await this.setFileInputFilesDirect(absPath);
+                if (ok) {
+                  this.lastFileAttachedPath = absPath;
+                } else {
+                  this.lastFileChooserError = this.lastFileChooserError || 'No input[type="file"] found after fileChooserOpened';
+                }
+              };
+              attachViaNode().catch((err) => {
+                this.lastFileChooserError = err?.message || String(err);
+                console.error('[CDP] fileChooserOpened attach failed:', this.lastFileChooserError);
+              });
+            }
+          }
+        } catch (_) {}
+      });
+
+      ws.addEventListener('close', () => {
+        this.isClosedFlag = true;
+        for (const { reject: rej } of this.pending.values()) {
+          rej(new Error('Chrome tab connection closed'));
+        }
+        this.pending.clear();
+      });
+
+      ws.addEventListener('error', (err) => {
+        clearTimeout(timer);
+        reject(err.error || new Error('CDP WebSocket connection error'));
+      });
+    });
+  }
+
+  isClosed() {
+    return this.isClosedFlag || !this.ws || this.ws.readyState !== 1;
+  }
+
+  send(method, params = {}, timeoutMs = 25000) {
+    if (this.isClosed()) {
+      return Promise.reject(new Error('CDP session is not open'));
+    }
+    const id = ++this.msgId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP command timed out after ${timeoutMs}ms (${method})`));
+        }
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate(fnOrExpr, ...args) {
+    let expression;
+    if (typeof fnOrExpr === 'function') {
+      const serializedArgs = args.map((a) => JSON.stringify(a)).join(', ');
+      expression = `(${fnOrExpr.toString()})(${serializedArgs})`;
+    } else {
+      expression = String(fnOrExpr);
+    }
+
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true
+    });
+
+    if (res.exceptionDetails) {
+      throw new Error(
+        res.exceptionDetails.exception?.description ||
+          res.exceptionDetails.text ||
+          'Runtime.evaluate exception'
+      );
+    }
+
+    return res.result ? res.result.value : undefined;
+  }
+
+  async goto(url) {
+    this.lastFileChooserBackendNodeId = null;
+    await this.send('Page.navigate', { url });
+    await this.waitForTimeout(2000);
+  }
+
+  async bringToFront() {
+    try {
+      await this.send('Page.bringToFront');
+    } catch (_) {}
+  }
+
+  async getUrl() {
+    try {
+      return await this.evaluate(() => window.location.href);
+    } catch (_) {
+      return this.targetInfo.url || '';
+    }
+  }
+
+  async pressEnter() {
+    await this.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13
+    });
+    await this.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13
+    });
+  }
+
+  async pressEscape() {
+    try {
+      await this.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27
+      });
+      await this.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+        nativeVirtualKeyCode: 27
+      });
+    } catch (_) {}
+  }
+
+  async clickAt(x, y) {
+    try {
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      await this.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: rx,
+        y: ry
+      });
+      await this.waitForTimeout(60);
+      await this.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: rx,
+        y: ry,
+        button: 'left',
+        clickCount: 1
+      });
+      await this.waitForTimeout(80);
+      await this.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: rx,
+        y: ry,
+        button: 'left',
+        clickCount: 1
+      });
+    } catch (_) {}
+  }
+
+  async insertText(text) {
+    await this.send('Input.insertText', { text });
+  }
+
+  async setFileInputFilesDirect(filePath) {
+    try {
+      const absPath = path.resolve(filePath);
+      const doc = await this.send('DOM.getDocument', { depth: -1, pierce: true });
+      const { nodeIds } = await this.send('DOM.querySelectorAll', {
+        nodeId: doc.root.nodeId,
+        selector: 'input[type="file"]'
+      });
+
+      if (nodeIds && nodeIds.length > 0) {
+        const targetNodeId = nodeIds[nodeIds.length - 1];
+        await this.send('DOM.setFileInputFiles', {
+          nodeId: targetNodeId,
+          files: [absPath]
+        });
+        await this.evaluate(() => {
+          const inputs = document.querySelectorAll('input[type="file"]');
+          for (const input of inputs) {
+            input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          }
+        });
+        return true;
+      }
+      return false;
+    } catch (err) {
+      this.lastFileChooserError = err?.message || String(err);
+      return false;
+    }
+  }
+
+  async setFileInputFiles(filePath) {
+    // 1. If a filechooser was intercepted with a backendNodeId, set files directly on it
+    if (this.lastFileChooserBackendNodeId) {
+      const backendNodeId = this.lastFileChooserBackendNodeId;
+      this.lastFileChooserBackendNodeId = null;
+      try {
+        await this.send('DOM.setFileInputFiles', {
+          files: [path.resolve(filePath)],
+          backendNodeId
+        });
+        await this.evaluate(() => {
+          const inputs = document.querySelectorAll('input[type="file"]');
+          for (const input of inputs) {
+            input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          }
+        });
+        return true;
+      } catch (_) {}
+    }
+
+    // 2. Otherwise search DOM (piercing Shadow DOM) for <input type="file">
+    return this.setFileInputFilesDirect(filePath);
+  }
+
+  async screenshotBase64() {
+    const res = await this.send('Page.captureScreenshot', {
+      format: 'jpeg',
+      quality: 65
+    });
+    return res?.data ? `data:image/jpeg;base64,${res.data}` : null;
+  }
+
+  waitForTimeout(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  close() {
+    this.isClosedFlag = true;
+    try {
+      if (this.ws) this.ws.close();
+    } catch (_) {}
+  }
+}
+
+class GeminiBrowserController extends EventEmitter {
+  constructor(options = {}) {
+    super();
+    this.userDataDir =
+      options.userDataDir || path.join(process.cwd(), 'data', 'chrome-profiles', 'acc_primary');
+    this.debugPort = options.debugPort || DEFAULT_DEBUG_PORT;
+    this.page = null;
+    this.chromeProcess = null;
+    this.isLaunching = false;
+    this.status = 'disconnected'; // 'disconnected' | 'launching' | 'login_required' | 'ready' | 'busy'
+    this.currentAction = 'Idle';
+    this.lastUrl = null;
+    this.lastError = null;
+    this.queue = [];
+    this.isProcessingQueue = false;
+    this.messageCountInCurrentChat = 0;
+    this.maxMessagesPerChat = options.maxMessagesPerChat || 18;
+  }
+
+  ensureProfileDir() {
+    if (!fs.existsSync(this.userDataDir)) {
+      fs.mkdirSync(this.userDataDir, { recursive: true });
+    }
+  }
+
+  findChromeExecutable() {
+    const candidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  fetchJson(url) {
+    return new Promise((resolve, reject) => {
+      const req = http.get(url, (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(data));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      });
+      req.on('error', reject);
+      req.setTimeout(1500, () => {
+        req.destroy();
+        reject(new Error('HTTP timeout'));
+      });
+    });
+  }
+
+  async isPortOccupied(port) {
+    return new Promise((resolve) => {
+      const net = require('net');
+      const tester = net.createConnection({ port, host: '127.0.0.1' }, () => {
+        tester.destroy();
+        resolve(true);
+      });
+      tester.on('error', () => resolve(false));
+      tester.setTimeout(500, () => {
+        tester.destroy();
+        resolve(false);
+      });
+    });
+  }
+
+  async checkCdpPortReady(port = this.debugPort) {
+    try {
+      const info = await this.fetchJson(`http://127.0.0.1:${port}/json/version`);
+      return Boolean(info && info.webSocketDebuggerUrl);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async findOrCreateGeminiTab() {
+    const targets = await this.fetchJson(`http://127.0.0.1:${this.debugPort}/json/list`);
+    const pages = (targets || []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+
+    let geminiTarget =
+      pages.find((t) => (t.url || '').includes('gemini.google.com')) ||
+      pages.find((t) => (t.url || '').includes('accounts.google.com')) ||
+      pages[0];
+
+    if (!geminiTarget) {
+      // Create a new tab via /json/new
+      geminiTarget = await new Promise((resolve, reject) => {
+        const req = http.request(
+          `http://127.0.0.1:${this.debugPort}/json/new?${encodeURIComponent(GEMINI_URL)}`,
+          { method: 'PUT' },
+          (res) => {
+            let data = '';
+            res.on('data', (c) => (data += c));
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(data));
+              } catch (e) {
+                reject(e);
+              }
+            });
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+    }
+
+    const session = new CdpPageSession(geminiTarget.webSocketDebuggerUrl, geminiTarget);
+    await session.connect();
+    return session;
+  }
+
+  async launchBrowser() {
+    if (this.isLaunching) {
+      return this.getStatus();
+    }
+
+    if (this.page && !this.page.isClosed()) {
+      try {
+        await this.page.bringToFront();
+        await this.refreshAuthStatus();
+        return this.getStatus();
+      } catch (_) {
+        this.page = null;
+      }
+    }
+
+    this.isLaunching = true;
+    this.setStatus('launching', 'Opening Google Chrome with persistent Gemini profile...');
+    this.ensureProfileDir();
+
+    try {
+      const chromeExec = this.findChromeExecutable();
+      if (!chromeExec) {
+        throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
+      }
+
+      let isCdpUp = await this.checkCdpPortReady(this.debugPort);
+
+      if (!isCdpUp) {
+        // If another non-CDP process is occupying this.debugPort, pick a free port
+        while (await this.isPortOccupied(this.debugPort)) {
+          this.debugPort += 1;
+        }
+        const args = [
+          `--remote-debugging-port=${this.debugPort}`,
+          `--user-data-dir=${this.userDataDir}`,
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--disable-blink-features=AutomationControlled',
+          '--window-size=1280,900',
+          GEMINI_URL
+        ];
+
+        this.chromeProcess = spawn(chromeExec, args, {
+          detached: false,
+          stdio: 'ignore'
+        });
+
+        this.chromeProcess.on('exit', () => {
+          this.chromeProcess = null;
+          this.page = null;
+          this.setStatus('disconnected', 'Chrome window was closed');
+        });
+
+        for (let i = 0; i < 30; i++) {
+          await new Promise((r) => setTimeout(r, 400));
+          isCdpUp = await this.checkCdpPortReady(this.debugPort);
+          if (isCdpUp) break;
+        }
+      }
+
+      if (!isCdpUp) {
+        throw new Error(`Could not connect to Chrome remote debugging port ${this.debugPort}`);
+      }
+
+      this.page = await this.findOrCreateGeminiTab();
+      const currentUrl = await this.page.getUrl();
+      if (
+        !currentUrl.includes('gemini.google.com') &&
+        !currentUrl.includes('accounts.google.com')
+      ) {
+        await this.page.goto(GEMINI_URL);
+      }
+
+      await this.page.bringToFront();
+      await this.page.waitForTimeout(1500);
+      await this.refreshAuthStatus();
+      return this.getStatus();
+    } catch (err) {
+      this.lastError = err.message;
+      this.setStatus('disconnected', `Failed to launch browser: ${err.message}`);
+      throw err;
+    } finally {
+      this.isLaunching = false;
+    }
+  }
+
+  async refreshAuthStatus() {
+    if (!this.page || this.page.isClosed()) {
+      const isUp = await this.checkCdpPortReady(this.debugPort);
+      if (isUp) {
+        try {
+          this.page = await this.findOrCreateGeminiTab();
+        } catch (_) {
+          this.setStatus('disconnected', 'Browser is not open');
+          return false;
+        }
+      } else {
+        this.setStatus('disconnected', 'Browser is not open');
+        return false;
+      }
+    }
+
+    try {
+      const url = await this.page.getUrl();
+      this.lastUrl = url;
+
+      if (url.includes('accounts.google.com') || url.includes('/signin')) {
+        this.setStatus(
+          'login_required',
+          'Please sign in to your Google account once in the opened Chrome window'
+        );
+        return false;
+      }
+
+      if (!url.includes('gemini.google.com')) {
+        await this.page.goto(GEMINI_URL);
+        await this.page.waitForTimeout(1500);
+      }
+
+      const state = await this.page.evaluate(() => {
+        const textbox =
+          document.querySelector('rich-textarea div[contenteditable="true"]') ||
+          document.querySelector('div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('div[role="textbox"][contenteditable="true"]') ||
+          document.querySelector('textarea');
+
+        const signInLink = Array.from(document.querySelectorAll('a, button')).find((el) => {
+          const text = (el.innerText || '').trim().toLowerCase();
+          return (
+            (text === 'sign in' || text === 'ចូល' || text.includes('sign in to gemini')) &&
+            el.offsetParent !== null
+          );
+        });
+
+        const accountAvatar =
+          document.querySelector('a[aria-label*="Google Account"]') ||
+          document.querySelector('img.gb_Q') ||
+          document.querySelector('[data-ogsr-up]');
+
+        return {
+          hasTextbox: Boolean(textbox),
+          hasSignInButton: Boolean(signInLink && !accountAvatar),
+          hasAccountAvatar: Boolean(accountAvatar)
+        };
+      });
+
+      if (state.hasTextbox && !state.hasSignInButton) {
+        if (!this.isProcessingQueue) {
+          this.setStatus('ready', 'Connected to Gemini Web & ready for auto-chat');
+        }
+        return true;
+      } else if (state.hasTextbox && state.hasAccountAvatar) {
+        if (!this.isProcessingQueue) {
+          this.setStatus('ready', 'Connected to Gemini Web (Signed in)');
+        }
+        return true;
+      } else if (state.hasSignInButton) {
+        this.setStatus(
+          'login_required',
+          'Please click "Sign in" in the Chrome window once to save your Google session'
+        );
+        return false;
+      } else if (state.hasTextbox) {
+        if (!this.isProcessingQueue) {
+          this.setStatus('ready', 'Connected to Gemini Web');
+        }
+        return true;
+      } else {
+        this.setStatus(
+          'login_required',
+          'Waiting for Gemini chat box — please check the Chrome window'
+        );
+        return false;
+      }
+    } catch (err) {
+      this.lastError = err.message;
+      return false;
+    }
+  }
+
+  async getActiveAccountInfo() {
+    if (!this.page || this.page.isClosed()) {
+      return null;
+    }
+    try {
+      const info = await this.page.evaluate(() => {
+        const el =
+          document.querySelector('a[aria-label*="Google Account"]') ||
+          document.querySelector('a[aria-label*="គណនី Google"]') ||
+          document.querySelector('a[href*="SignOutOptions"]');
+        const aria = el?.getAttribute('aria-label') || '';
+        const match = aria.match(/\(([^)]+@gmail\.com|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\)/);
+        const email = match ? match[1] : '';
+        const nameMatch = aria.match(/Google Account:\s*([^(\n]+)/i);
+        const name = nameMatch ? nameMatch[1].trim() : '';
+        return { email, name, raw: aria };
+      });
+      return info;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  setStatus(status, action = '') {
+    this.status = status;
+    if (action) this.currentAction = action;
+    this.emit('status', this.getStatus());
+  }
+
+  getStatus() {
+    return {
+      status: this.status,
+      currentAction: this.currentAction,
+      lastError: this.lastError,
+      queueLength: this.queue.length,
+      messageCountInCurrentChat: this.messageCountInCurrentChat,
+      url: this.lastUrl
+    };
+  }
+
+  async captureScreenshotBase64() {
+    if (!this.page || this.page.isClosed()) return null;
+    try {
+      return await this.page.screenshotBase64();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async pressEscape() {
+    if (this.page && !this.page.isClosed()) {
+      try {
+        await this.page.pressEscape();
+      } catch (_) {}
+    }
+  }
+
+  async pressEnter() {
+    if (this.page && !this.page.isClosed()) {
+      try {
+        await this.page.pressEnter();
+      } catch (_) {}
+    }
+  }
+
+  async startNewChat() {
+    if (!this.page || this.page.isClosed()) {
+      await this.launchBrowser();
+    }
+
+    this.setStatus('busy', 'Starting a new Gemini chat session...');
+    try {
+      await this.pressEscape();
+      await this.page.waitForTimeout(200);
+
+      const newChatPos = await this.page.evaluate(() => {
+        const selectors = [
+          'a[aria-label*="New chat"]',
+          'button[aria-label*="New chat"]',
+          '[data-test-id="new-chat-button"]',
+          'expandable-button[aria-label*="New chat"]'
+        ];
+        for (const sel of selectors) {
+          const el = document.querySelector(sel);
+          if (el && el.offsetParent !== null) {
+            el.click();
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            }
+          }
+        }
+        const candidates = Array.from(document.querySelectorAll('a, button, span'));
+        const target = candidates.find(
+          (c) => (c.innerText || '').trim().toLowerCase() === 'new chat' && c.offsetParent !== null
+        );
+        if (target) {
+          target.click();
+          const r = target.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          }
+        }
+        return null;
+      });
+
+      if (newChatPos) {
+        await this.page.clickAt(newChatPos.x, newChatPos.y);
+        await this.page.waitForTimeout(300);
+      }
+
+      // Check if URL is reset and old conversation DOM is completely cleared (0 model-responses & 0 attachments)
+      const isCleanNewChat = async () =>
+        this.page.evaluate(() => {
+          const url = window.location.href;
+          const isBaseApp = url.endsWith('/app') || url.endsWith('/app/') || !/\/app\/[a-zA-Z0-9_-]{4,}/.test(url);
+          const mrCount = document.querySelectorAll('model-response, [data-message-author-role="model"], message-content.model-response-text').length;
+          const editor =
+            document.querySelector('rich-textarea div[contenteditable="true"]') ||
+            document.querySelector('[contenteditable="true"]');
+          const plusBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            return (
+              aria.includes('upload') ||
+              aria.includes('add file') ||
+              aria.includes('add image') ||
+              aria === 'add'
+            );
+          });
+          const inputArea =
+            document.querySelector('input-area-v2') ||
+            document.querySelector('.input-area') ||
+            document.querySelector('rich-textarea')?.closest('.input-area-container');
+          const hasLeftoverAttachment = inputArea
+            ? Boolean(inputArea.querySelector('file-card, uploader-file-card, attachment-card, .file-preview, .audio-preview, [data-test-id*="attachment"], .gem-attachment-close-button'))
+            : false;
+          return isBaseApp && mrCount === 0 && !hasLeftoverAttachment && Boolean(editor && plusBtn);
+        });
+
+      let cleanReady = await isCleanNewChat();
+      if (!cleanReady) {
+        await this.page.waitForTimeout(800);
+        cleanReady = await isCleanNewChat();
+      }
+      if (!cleanReady) {
+        await this.page.send('Page.navigate', { url: GEMINI_URL });
+        for (let w = 0; w < 25; w++) {
+          await this.page.waitForTimeout(350);
+          if (await isCleanNewChat()) {
+            cleanReady = true;
+            break;
+          }
+        }
+      }
+
+      this.messageCountInCurrentChat = 0;
+      this.page.currentPendingUploadFile = null;
+      this.page.lastFileChooserBackendNodeId = null;
+      this.page.lastFileAttachedPath = null;
+      try {
+        await this.page.send('Page.setInterceptFileChooserDialog', { enabled: true });
+      } catch (_) {}
+      this.status = 'ready';
+      this.setStatus('ready', 'Connected to Gemini Web & ready for auto-chat');
+      await this.refreshAuthStatus();
+    } catch (err) {
+      this.status = 'ready';
+      this.lastError = err.message;
+      await this.refreshAuthStatus();
+    }
+  }
+
+  async getAvailableModels() {
+    if (!this.page || this.page.isClosed()) {
+      return { models: [], currentModel: null };
+    }
+
+    try {
+      const pickerInfo = await this.page.evaluate(() => {
+        const btn =
+          document.querySelector('button[aria-label*="mode picker"]') ||
+          document.querySelector('button[aria-label*="model"]') ||
+          Array.from(document.querySelectorAll('button')).find((b) =>
+            /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(b.innerText || '')
+          );
+        if (!btn) return { found: false, currentText: null };
+        const currentText = (btn.innerText || '').trim();
+        if (btn.getAttribute('aria-expanded') !== 'true') {
+          btn.click();
+        }
+        return { found: true, currentText };
+      });
+
+      if (!pickerInfo?.found) {
+        return { models: [], currentModel: null };
+      }
+
+      await this.page.waitForTimeout(500);
+
+      const rawItems = await this.page.evaluate(() => {
+        const els = Array.from(
+          document.querySelectorAll(
+            '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button'
+          )
+        );
+        return els
+          .map((el) => (el.innerText || '').trim().split('\n').map((s) => s.trim()).filter(Boolean))
+          .filter((parts) => parts.length > 0);
+      });
+
+      // Close menu cleanly
+      await this.pressEscape();
+      await this.page.waitForTimeout(200);
+
+      const skipPrefixes = ['thinking level', 'low', 'medium', 'high'];
+      const models = [];
+      const seen = new Set();
+
+      for (const parts of rawItems) {
+        const joinedLower = parts.join(' ').toLowerCase();
+        if (skipPrefixes.some((p) => joinedLower.startsWith(p))) continue;
+
+        let name = '';
+        let description = '';
+        let badge = '';
+
+        // Gemini menu items are typically [description, modelName, optionalBadge] or [modelName, description]
+        if (parts.length === 1) {
+          name = parts[0];
+        } else {
+          const last = parts[parts.length - 1];
+          const hasBadge = /^(new|pro|beta|experimental)$/i.test(last);
+          if (hasBadge) {
+            badge = last.toUpperCase();
+          }
+          const coreParts = hasBadge ? parts.slice(0, -1) : parts;
+          if (coreParts.length >= 2) {
+            // Usually Gemini puts subtitle/category first ("Everyday help", "Deeper analysis") and model name second ("4 Hydrogen", "4 Neon")
+            // Except "Auto | Adapts to your needs" where "Auto" is first
+            if (/^auto$/i.test(coreParts[0])) {
+              name = coreParts[0];
+              description = coreParts.slice(1).join(' ');
+            } else {
+              description = coreParts[0];
+              name = coreParts.slice(1).join(' ');
+            }
+          } else {
+            name = coreParts[0];
+          }
+        }
+
+        if (!name) continue;
+        const slug = name
+          .toLowerCase()
+          .replace(/[^a-z0-9.]+/g, '-')
+          .replace(/^-|-$/g, '');
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+
+        models.push({
+          value: slug,
+          label: description ? `${name} (${description})` : name,
+          name,
+          description: description || `Gemini ${name}`,
+          badge: badge || (slug === 'auto' ? 'AUTO' : undefined)
+        });
+      }
+
+      const currentTextLower = (pickerInfo.currentText || '').toLowerCase();
+      const active = models.find((m) => currentTextLower.includes(m.name.toLowerCase()));
+
+      return {
+        models,
+        currentModel: active ? active.value : pickerInfo.currentText
+      };
+    } catch (_) {
+      try {
+        await this.pressEscape();
+      } catch (_) {}
+      return { models: [], currentModel: null };
+    }
+  }
+
+  async switchModel(targetModel = 'auto') {
+    if (!this.page || this.page.isClosed()) return false;
+    const rawTarget = String(targetModel || '').trim();
+    const modelLower = rawTarget.toLowerCase();
+    if (!modelLower || modelLower === 'default') return true;
+
+    // Normalize slug like "4-hydrogen" -> "4 hydrogen"
+    const normalizedSearch = modelLower.replace(/[-_]+/g, ' ').trim();
+
+    try {
+      const switched = await this.page.evaluate((search) => {
+        const inputArea =
+          document.querySelector('input-area-v2') ||
+          document.querySelector('.input-area') ||
+          document.querySelector('rich-textarea')?.closest('.input-area-container') ||
+          document.body;
+
+        const modelBtn =
+          document.querySelector('button[aria-label*="mode picker"]') ||
+          document.querySelector('button[aria-label*="model"]') ||
+          Array.from(inputArea.querySelectorAll('button')).find((btn) => {
+            const text = (btn.innerText || '').trim().toLowerCase();
+            const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+            return (
+              aria.includes('mode') ||
+              aria.includes('model') ||
+              /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(text)
+            );
+          });
+
+        if (!modelBtn) return { success: false, reason: 'Model button not found' };
+
+        const currentText = (modelBtn.innerText || '').trim().toLowerCase();
+        if (currentText === search || (search.length >= 3 && currentText.includes(search))) {
+          return { success: true, alreadySelected: true, current: currentText };
+        }
+
+        if (modelBtn.getAttribute('aria-expanded') !== 'true') {
+          modelBtn.click();
+        }
+        return { success: true, openedMenu: true };
+      }, normalizedSearch);
+
+      if (!switched.success || switched.alreadySelected) {
+        return Boolean(switched.success);
+      }
+
+      await this.page.waitForTimeout(450);
+
+      // Dynamically match the target model against all visible menu options
+      const optionClicked = await this.page.evaluate((search) => {
+        const menuItems = Array.from(
+          document.querySelectorAll(
+            '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], [role="option"], mat-option, .mat-mdc-menu-item, .cdk-overlay-pane button'
+          )
+        );
+
+        const visibleItems = menuItems.filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && (el.innerText || '').trim().length > 0;
+        });
+
+        // 1. Exact/substring match on normalized search (e.g. "4 hydrogen", "4 neon", "4 carbon", "auto")
+        let targetItem = visibleItems.find((el) => {
+          const text = (el.innerText || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          return text.includes(search);
+        });
+
+        // 2. Token match fallback (e.g. "gemini-2.5-flash" -> match "hydrogen" or "everyday", "pro" -> "neon"/"carbon")
+        if (!targetItem) {
+          const tokens = search.split(/\s+/).filter((t) => t.length >= 3 && t !== 'gemini');
+          targetItem = visibleItems.find((el) => {
+            const text = (el.innerText || '').trim().toLowerCase();
+            return tokens.some((tok) => text.includes(tok));
+          });
+        }
+
+        if (targetItem) {
+          targetItem.click();
+          return true;
+        }
+        return false;
+      }, normalizedSearch);
+
+      if (!optionClicked) {
+        await this.pressEscape();
+      }
+      await this.page.waitForTimeout(400);
+      return optionClicked;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  enqueuePrompt(promptText, options = {}) {
+    return new Promise((resolve, reject) => {
+      this.queue.push({
+        promptText,
+        options,
+        resolve,
+        reject
+      });
+      this.emit('status', this.getStatus());
+      this.processQueue();
+    });
+  }
+
+  clearQueue(reason = 'Queue cleared') {
+    while (this.queue && this.queue.length > 0) {
+      const item = this.queue.shift();
+      try {
+        item.reject(new Error(reason));
+      } catch (_) {}
+    }
+    this.setStatus('ready', 'Idle');
+  }
+
+  async processQueue() {
+    if (this.isProcessingQueue || !this.queue || this.queue.length === 0) return;
+    this.isProcessingQueue = true;
+
+    while (this.queue && this.queue.length > 0) {
+      const item = this.queue.shift();
+      if (item.options?.signal?.aborted) {
+        item.reject(new Error('Operation cancelled by user'));
+        continue;
+      }
+      try {
+        const result = await this._executePromptInternal(item.promptText, item.options);
+        item.resolve(result);
+      } catch (err) {
+        item.reject(err);
+      }
+    }
+
+    this.isProcessingQueue = false;
+    await this.refreshAuthStatus();
+  }
+
+  async _checkFileAttachedInDom(fileName) {
+    return this.page.evaluate((targetFileName) => {
+      const baseName = targetFileName.replace(/\.[^.]+$/, '');
+      const isVisible = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const inputArea =
+        document.querySelector('input-area-v2') ||
+        document.querySelector('.input-area') ||
+        document.querySelector('rich-textarea')?.closest('.input-area-container');
+      if (!inputArea) return false;
+
+      // A. Filename or specific attachment chip inside inputArea only
+      const areaText = inputArea.innerText || '';
+      if (
+        areaText.includes(targetFileName) ||
+        areaText.includes(baseName) ||
+        isVisible(inputArea.querySelector(`[aria-label*="${baseName}"]`)) ||
+        isVisible(inputArea.querySelector(`[aria-label*="${targetFileName}"]`)) ||
+        isVisible(inputArea.querySelector('.gem-attachment-close-button')) ||
+        isVisible(inputArea.querySelector('[class*="attachment-pill"], [class*="gem-attachment"]')) ||
+        isVisible(inputArea.querySelector('button[aria-label*="Remove file"], button[aria-label*="Remove attachment"]'))
+      ) {
+        return true;
+      }
+
+      // B. Check attachment card elements inside inputArea
+      const cardSelectors = [
+        'file-card',
+        'uploader-file-card',
+        'uploader-file-preview',
+        'attachment-card',
+        '.file-preview',
+        '.file-preview-card',
+        '.audio-preview',
+        'mat-chip',
+        '[data-test-id*="attachment"]',
+        '[data-test-id*="uploader-file"]',
+        '[data-test-id*="file-preview"]'
+      ];
+      for (const sel of cardSelectors) {
+        const el = inputArea.querySelector(sel);
+        if (isVisible(el)) return true;
+      }
+
+      // C. Check if any file input inside/near inputArea has files attached
+      const inputs = inputArea.querySelectorAll('input[type="file"]');
+      for (const inp of inputs) {
+        if (inp.files && inp.files.length > 0) return true;
+      }
+
+      return false;
+    }, fileName);
+  }
+
+  async _uploadFileViaDrop(absPath) {
+    try {
+      const stat = fs.statSync(absPath);
+      if (stat.size > 25 * 1024 * 1024) {
+        return false; // Skip base64 DataTransfer for very large files (>25MB)
+      }
+      const fileName = path.basename(absPath);
+      const ext = path.extname(fileName).toLowerCase();
+      const mimeMap = {
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.m4a': 'audio/mp4',
+        '.ogg': 'audio/ogg',
+        '.flac': 'audio/flac',
+        '.mp4': 'video/mp4',
+        '.mov': 'video/quicktime',
+        '.webm': 'video/webm',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.pdf': 'application/pdf',
+        '.txt': 'text/plain',
+        '.srt': 'text/plain'
+      };
+      const mimeType = mimeMap[ext] || 'application/octet-stream';
+      const base64Data = fs.readFileSync(absPath).toString('base64');
+
+      return await this.page.evaluate(
+        (b64, name, mime) => {
+          try {
+            const binary = atob(b64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            const file = new File([bytes], name, { type: mime });
+            const dt = new DataTransfer();
+            dt.items.add(file);
+
+            const target =
+              document.querySelector('xap-dropzone') ||
+              document.querySelector('input-area-v2') ||
+              document.querySelector('.input-area') ||
+              document.querySelector('rich-textarea div[contenteditable="true"]') ||
+              document.querySelector('rich-textarea') ||
+              document.body;
+
+            if (!target) return false;
+
+            for (const eventName of ['dragenter', 'dragover', 'drop']) {
+              const evt = new DragEvent(eventName, {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: dt
+              });
+              target.dispatchEvent(evt);
+            }
+            return true;
+          } catch (_) {
+            return false;
+          }
+        },
+        base64Data,
+        fileName,
+        mimeType
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async _uploadFileToChat(filePath, options = {}) {
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`File to upload does not exist: ${filePath}`);
+    }
+
+    const fileName = path.basename(filePath);
+    const absPath = path.resolve(filePath);
+    this.setStatus('busy', `Uploading ${fileName} into Gemini chat...`);
+
+    // Only skip upload if THIS exact file is already attached inside inputArea
+    const alreadyAttached = await this.page.evaluate((targetFileName) => {
+      const baseName = targetFileName.replace(/\.[^.]+$/, '');
+      const inputArea =
+        document.querySelector('input-area-v2') ||
+        document.querySelector('.input-area') ||
+        document.querySelector('rich-textarea')?.closest('.input-area-container');
+      if (!inputArea) return false;
+      const chip =
+        inputArea.querySelector(`button[aria-label*="${baseName}"]`) ||
+        inputArea.querySelector(`[aria-label*="${targetFileName}"]`);
+      if (!chip) return false;
+      const r = chip.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }, fileName);
+
+    if (alreadyAttached) {
+      this.page.currentPendingUploadFile = null;
+      await this._waitForFileUploadReady();
+      return true;
+    }
+
+    let lastDiag = {
+      plusFound: false,
+      menuItemFound: false,
+      fileChooserFired: false,
+      dropTried: false,
+      cdpError: null
+    };
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (options.signal?.aborted) {
+        throw new Error('Operation cancelled by user');
+      }
+      if (attempt > 1) {
+        await this.page.bringToFront();
+        await this.pressEscape();
+        await this.page.waitForTimeout(400);
+        this.page.lastFileChooserBackendNodeId = null;
+        await this.page.send('Page.navigate', { url: GEMINI_URL });
+        for (let w = 0; w < 25; w++) {
+          await this.page.waitForTimeout(300);
+          const ready = await this.page.evaluate(() => {
+            const editor =
+              document.querySelector('rich-textarea div[contenteditable="true"]') ||
+              document.querySelector('[contenteditable="true"]');
+            const plusBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+              const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+              return (
+                aria.includes('upload') ||
+                aria.includes('add file') ||
+                aria.includes('add image') ||
+                aria === 'add'
+              );
+            });
+            return Boolean(editor && plusBtn);
+          });
+          if (ready) break;
+        }
+      }
+
+      // Re-enable file chooser interception on each attempt
+      try {
+        await this.page.send('Page.setInterceptFileChooserDialog', { enabled: true });
+      } catch (_) {}
+
+      const attemptStart = Date.now();
+      this.page.currentPendingUploadFile = absPath;
+      this.page.lastFileAttachedPath = null;
+      this.page.lastFileChooserBackendNodeId = null;
+      this.page.lastFileChooserError = null;
+      lastDiag = {
+        plusFound: false,
+        menuItemFound: false,
+        fileChooserFired: false,
+        dropTried: false,
+        cdpError: null
+      };
+
+      // Dismiss any open menus or overlays first
+      await this.pressEscape();
+      await this.page.waitForTimeout(300);
+
+      // Locate and click "Upload files" from the "+" tools menu with retry polling
+      let uploadOption = null;
+      for (let m = 0; m < 5; m++) {
+        if (options.signal?.aborted) {
+          throw new Error('Operation cancelled by user');
+        }
+
+        // 1. Check if "Upload files" menu item is visible inside an overlay/menu (never match the "+" trigger button itself!)
+        uploadOption = await this.page.evaluate(() => {
+          const isVisibleRect = (el) => {
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? r : null;
+          };
+
+          // Prefer explicit Gemini local-file uploader button or items inside CDK overlay / menu
+          const explicitLocal = document.querySelector(
+            'button[data-test-id*="local-images-files-uploader"], [data-test-id*="local-images-files-uploader"] button, xap-deferred-trigger-button button'
+          );
+          if (explicitLocal) {
+            const r = isVisibleRect(explicitLocal);
+            if (r) {
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2, isExplicitLocal: true };
+            }
+          }
+
+          const menuContainers = Array.from(
+            document.querySelectorAll('.cdk-overlay-pane, [role="menu"], .mat-mdc-menu-panel, mat-menu')
+          );
+          const menuItems = [];
+          for (const c of menuContainers) {
+            menuItems.push(...Array.from(c.querySelectorAll('button, [role="menuitem"], .mat-mdc-menu-item, li, a')));
+          }
+          // Also include any [role="menuitem"] anywhere in the DOM
+          for (const el of document.querySelectorAll('[role="menuitem"]')) {
+            if (!menuItems.includes(el)) menuItems.push(el);
+          }
+
+          const match = menuItems.find((el) => {
+            const r = isVisibleRect(el);
+            if (!r) return false;
+            // Never match the "+" menu-opening trigger button itself
+            if (el.getAttribute('aria-haspopup') === 'menu' || el.getAttribute('aria-expanded') === 'true') {
+              return false;
+            }
+            const t = (el.innerText || '').trim().toLowerCase();
+            const a = (el.getAttribute('aria-label') || '').toLowerCase();
+            if (t.includes('drive') || a.includes('drive') || t.includes('github') || t.includes('import code')) {
+              return false;
+            }
+            return (
+              t === 'upload files' ||
+              t.includes('upload file') ||
+              t.includes('upload from computer') ||
+              a.includes('upload files') ||
+              a.includes('upload file')
+            );
+          });
+
+          if (match) {
+            const btn = match.closest('button, [role="menuitem"]') || match;
+            const r = isVisibleRect(btn);
+            if (r) {
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            }
+          }
+          return null;
+        });
+
+        if (uploadOption) {
+          lastDiag.menuItemFound = true;
+          break;
+        }
+
+        // 2. Menu is not yet open: find and click the "+" button inside inputArea (case-insensitive)
+        const plusInfo = await this.page.evaluate((useDomClick) => {
+          const isVisibleRect = (el) => {
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? r : null;
+          };
+
+          const inputArea =
+            document.querySelector('input-area-v2') ||
+            document.querySelector('.input-area') ||
+            document.querySelector('rich-textarea')?.closest('.input-area-container') ||
+            document.body;
+
+          const allInputBtns = Array.from(inputArea.querySelectorAll('button')).filter((b) => {
+            if (!isVisibleRect(b)) return false;
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            if (
+              aria.includes('mic') ||
+              aria.includes('dictate') ||
+              aria.includes('send') ||
+              aria.includes('submit') ||
+              aria.includes('stop') ||
+              aria.includes('mode') ||
+              aria.includes('model')
+            ) {
+              return false;
+            }
+            return true;
+          });
+
+          // Prefer explicit upload / add file trigger button
+          let targetBtn = allInputBtns.find((b) => {
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            return (
+              aria.includes('upload & tools') ||
+              aria.includes('open upload') ||
+              aria.includes('upload files') ||
+              aria.includes('upload file') ||
+              aria === 'upload' ||
+              aria.includes('add files') ||
+              aria.includes('add file') ||
+              aria === 'add'
+            );
+          });
+
+          if (!targetBtn) {
+            targetBtn = allInputBtns.find((b) => {
+              const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+              const text = (b.innerText || '').trim();
+              const icon = (
+                b.querySelector('mat-icon, span.google-symbols')?.getAttribute('fonticon') ||
+                b.querySelector('mat-icon, span.google-symbols')?.innerText ||
+                ''
+              ).toLowerCase();
+              return (
+                aria.includes('add') ||
+                aria.includes('upload') ||
+                aria.includes('insert') ||
+                aria.includes('attach') ||
+                text === '+' ||
+                icon === 'add' ||
+                icon === 'add_2' ||
+                icon === 'attach_file'
+              );
+            });
+          }
+
+          if (targetBtn) {
+            const r = targetBtn.getBoundingClientRect();
+            if (useDomClick) {
+              targetBtn.click();
+            }
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          }
+          return null;
+        }, m % 2 === 1);
+
+        if (plusInfo) {
+          lastDiag.plusFound = true;
+          if (m % 2 === 0) {
+            await this.page.clickAt(plusInfo.x, plusInfo.y);
+          }
+        }
+
+        await this.page.waitForTimeout(450);
+      }
+
+      if (uploadOption) {
+        await this.page.clickAt(uploadOption.x, uploadOption.y);
+        await this.page.waitForTimeout(600);
+        // If fileChooser didn't fire from CDP mouse click (e.g. backgrounded window), also try DOM click
+        if (this.page.lastFileChooserOpenedAt < attemptStart && this.page.lastFileAttachedPath !== absPath) {
+          await this.page.evaluate(() => {
+            const el =
+              document.querySelector('button[data-test-id*="local-images-files-uploader"]') ||
+              Array.from(
+                document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="menuitem"], [role="menu"] button, [role="menuitem"]')
+              ).find((item) => {
+                const r = item.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return false;
+                const t = (item.innerText || '').trim().toLowerCase();
+                const a = (item.getAttribute('aria-label') || '').toLowerCase();
+                if (t.includes('drive') || a.includes('drive')) return false;
+                return t.includes('upload file') || t === 'upload files' || a.includes('upload file');
+              });
+            if (el) el.click();
+          });
+        }
+      }
+
+      // 3. Strictly wait for the real file attachment card / chip to appear in the prompt area
+      let isAttached = false;
+      for (let w = 0; w < 24; w++) {
+        if (options.signal?.aborted) {
+          throw new Error('Operation cancelled by user');
+        }
+        await this.page.waitForTimeout(250);
+
+        if (this.page.lastFileChooserOpenedAt >= attemptStart) {
+          lastDiag.fileChooserFired = true;
+        }
+        if (this.page.lastFileAttachedPath === absPath) {
+          isAttached = true;
+          break;
+        }
+
+        // At 1.5s, if fileChooser still hasn't fired, try direct DOM.setFileInputFiles (piercing Shadow DOM)
+        if (w === 6 && !lastDiag.fileChooserFired) {
+          const directOk = await this.page.setFileInputFilesDirect(absPath);
+          if (directOk) {
+            this.page.lastFileAttachedPath = absPath;
+            isAttached = true;
+            break;
+          }
+        }
+
+        isAttached = await this._checkFileAttachedInDom(fileName);
+        if (isAttached) break;
+      }
+
+      // 4. Fallback: Drag-and-drop DataTransfer upload directly onto Gemini's input dropzone
+      if (!isAttached) {
+        await this.pressEscape();
+        await this.page.waitForTimeout(250);
+        const dropDispatched = await this._uploadFileViaDrop(absPath);
+        if (dropDispatched) {
+          lastDiag.dropTried = true;
+          for (let w = 0; w < 16; w++) {
+            if (options.signal?.aborted) {
+              throw new Error('Operation cancelled by user');
+            }
+            await this.page.waitForTimeout(250);
+            isAttached = await this._checkFileAttachedInDom(fileName);
+            if (isAttached) break;
+          }
+        }
+      }
+
+      lastDiag.cdpError = this.page.lastFileChooserError || null;
+
+      if (isAttached) {
+        this.page.currentPendingUploadFile = null;
+        await this._waitForFileUploadReady();
+        return true;
+      }
+
+      // If not attached, dismiss popup and retry
+      await this.pressEscape();
+      await this.page.waitForTimeout(500);
+    }
+
+    const diagParts = [
+      `plusFound=${lastDiag.plusFound}`,
+      `menuFound=${lastDiag.menuItemFound}`,
+      `fileChooser=${lastDiag.fileChooserFired}`,
+      `dropTried=${lastDiag.dropTried}`
+    ];
+    if (lastDiag.cdpError) diagParts.push(`cdpError=${lastDiag.cdpError}`);
+    throw new Error(
+      `Failed to attach ${fileName} into Gemini Web Chat (${diagParts.join(', ')}). Please ensure Google Chrome is open and responsive.`
+    );
+  }
+
+  async _waitForFileUploadReady() {
+    this.setStatus('busy', 'Waiting for Gemini to process uploaded media...');
+    await this.page.waitForTimeout(3000);
+
+    const maxWaitMs = 60000;
+    const start = Date.now();
+    while (Date.now() - start < maxWaitMs) {
+      const isUploading = await this.page.evaluate(() => {
+        const inputArea =
+          document.querySelector('input-area-v2') ||
+          document.querySelector('.input-area') ||
+          document.body;
+        const spinners = inputArea.querySelectorAll(
+          'mat-progress-spinner, mat-spinner, [role="progressbar"], .loading, .spinner'
+        );
+        for (const s of spinners) {
+          if (s.offsetParent !== null) return true;
+        }
+        return false;
+      });
+      if (!isUploading) break;
+      await this.page.waitForTimeout(1000);
+    }
+    await this.page.waitForTimeout(1200);
+  }
+
+  async _executePromptInternal(promptText, options = {}) {
+    if (!this.page || this.page.isClosed()) {
+      await this.launchBrowser();
+    }
+
+    const isReady = await this.refreshAuthStatus();
+    if (!isReady) {
+      this.setStatus(
+        'login_required',
+        'Please sign in to your Google account in the opened Chrome window (waiting up to 2 minutes)...'
+      );
+      let loggedIn = false;
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        loggedIn = await this.refreshAuthStatus();
+        if (loggedIn) break;
+      }
+      if (!loggedIn) {
+        throw new Error(
+          'Google account login required in Gemini Browser. Please sign in inside the Chrome window.'
+        );
+      }
+    }
+
+    if (
+      options.newChat ||
+      (this.messageCountInCurrentChat >= this.maxMessagesPerChat && !options.keepChat)
+    ) {
+      await this.startNewChat();
+    } else {
+      // If a stuck "Stop response" button is sitting in the input bar, reset cleanly before typing
+      const hasStuckStop = await this.page.evaluate(() => {
+        const stopBtn = document.querySelector(
+          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
+        );
+        return Boolean(stopBtn && stopBtn.offsetParent !== null);
+      });
+      if (hasStuckStop) {
+        await this.startNewChat();
+      }
+    }
+
+    if (options.model && options.model !== 'auto') {
+      await this.switchModel(options.model);
+    }
+
+    const initialResponseCount = await this._getModelResponseCount();
+    const preSendLastText = await this.page.evaluate(() => {
+      const mr = Array.from(document.querySelectorAll('model-response'));
+      const containers =
+        mr.length > 0
+          ? mr
+          : Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+      if (containers.length === 0) return '';
+      const last = containers[containers.length - 1];
+      return (last.innerText || '').trim();
+    });
+
+    if (options.filePath) {
+      await this._uploadFileToChat(options.filePath, options);
+    }
+
+    this.setStatus('busy', options.statusLabel || 'Auto-typing prompt into Gemini chat...');
+
+    // Focus and clear the Gemini input editor
+    const focused = await this.page.evaluate(() => {
+      const selectors = [
+        'rich-textarea div.ql-editor[contenteditable="true"]',
+        'div.ql-editor[contenteditable="true"]',
+        'rich-textarea div[contenteditable="true"]',
+        'div[role="textbox"][contenteditable="true"]',
+        'textarea'
+      ];
+
+      let editor = null;
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (el) {
+          editor = el;
+          break;
+        }
+      }
+
+      if (!editor) return false;
+      editor.focus();
+
+      if (editor.tagName.toLowerCase() === 'textarea') {
+        editor.value = '';
+        return true;
+      }
+
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand('delete', false, null);
+      return true;
+    });
+
+    if (!focused) {
+      throw new Error('Could not find Gemini chat input box on the page.');
+    }
+
+    await this.page.waitForTimeout(100);
+
+    // Insert full multiline prompt via CDP Input.insertText (preserves newlines and avoids Trusted Types issues)
+    await this.page.insertText(promptText);
+
+    // Dispatch input events so Quill & Angular mark the form dirty and activate the Send button
+    await this.page.evaluate(() => {
+      const editor =
+        document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+        document.querySelector('div.ql-editor[contenteditable="true"]') ||
+        document.querySelector('rich-textarea div[contenteditable="true"]') ||
+        document.querySelector('div[role="textbox"][contenteditable="true"]') ||
+        document.querySelector('textarea');
+      if (editor) {
+        editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        editor.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+        editor.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true, key: ' ' }));
+      }
+    });
+
+    await this.page.waitForTimeout(300);
+
+    // Locate the Send button (without clicking twice so we never toggle the replacement Stop button!)
+    this.setStatus('busy', options.statusLabel || 'Sending prompt & streaming Gemini response...');
+    const sendButtonResult = await this.page.evaluate(() => {
+      const editor =
+        document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+        document.querySelector('div.ql-editor[contenteditable="true"]') ||
+        document.querySelector('rich-textarea div[contenteditable="true"]') ||
+        document.querySelector('div[role="textbox"][contenteditable="true"]') ||
+        document.querySelector('textarea');
+
+      if (editor) {
+        editor.focus();
+        editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      }
+
+      const isNonSendButton = (btn) => {
+        const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+        const html = (btn.innerHTML || '').toLowerCase();
+        const icon = (
+          btn.querySelector('mat-icon, span.google-symbols')?.getAttribute('fonticon') ||
+          btn.querySelector('mat-icon, span.google-symbols')?.innerText ||
+          ''
+        ).toLowerCase();
+        return (
+          aria.includes('stop') ||
+          aria.includes('mic') ||
+          aria.includes('dictate') ||
+          aria.includes('add') ||
+          aria.includes('upload') ||
+          aria.includes('menu') ||
+          aria.includes('more') ||
+          aria.includes('mode') ||
+          aria.includes('tool') ||
+          icon.includes('stop') ||
+          icon.includes('mic') ||
+          html.includes('stop_circle')
+        );
+      };
+
+      const sendSelectors = [
+        'button.send-button:not([disabled])',
+        'button[aria-label*="Send message"]:not([disabled])',
+        'button[aria-label*="Send prompt"]:not([disabled])',
+        'button[aria-label*="Send"]:not([disabled])',
+        'button[aria-label*="Submit"]:not([disabled])',
+        'button[data-test-id*="send"]:not([disabled])',
+        '.send-button-container button:not([disabled])',
+        'button:has(mat-icon[fonticon*="arrow_upward"])',
+        'button:has(mat-icon[fonticon*="send"])',
+        'button:has(span.google-symbols)'
+      ];
+
+      for (const sel of sendSelectors) {
+        try {
+          const btn = document.querySelector(sel);
+          if (btn && btn.offsetParent !== null && !isNonSendButton(btn)) {
+            btn.removeAttribute('disabled');
+            const rect = btn.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              return {
+                found: true,
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2
+              };
+            }
+          }
+        } catch (_) {}
+      }
+
+      const inputArea =
+        document.querySelector('input-area-v2') ||
+        document.querySelector('.input-area') ||
+        document.querySelector('rich-textarea')?.closest('.input-area-container') ||
+        document.body;
+
+      const candidateButtons = Array.from(inputArea.querySelectorAll('button')).filter(
+        (btn) => btn && btn.offsetParent !== null && !isNonSendButton(btn)
+      );
+      candidateButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+
+      if (candidateButtons.length > 0) {
+        const btn = candidateButtons[0];
+        btn.removeAttribute('disabled');
+        const rect = btn.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          return {
+            found: true,
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2
+          };
+        }
+      }
+
+      return { found: false };
+    });
+
+    // Click once via real mouse event, then fallback to Enter only if text remained unsent
+    if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
+      await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
+      await this.page.waitForTimeout(350);
+      const stillUnsent = await this.page.evaluate(() => {
+        const ed =
+          document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('[contenteditable="true"]') ||
+          document.querySelector('textarea');
+        const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
+        return txt.length > 20;
+      });
+      if (stillUnsent) {
+        await this.page.pressEnter();
+      }
+    } else {
+      await this.page.pressEnter();
+    }
+
+    const responseText = await this._waitForResponseComplete(
+      initialResponseCount,
+      options.timeoutMs || 240000,
+      options.onStreamUpdate,
+      { ...options, preSendLastText }
+    );
+
+    this.messageCountInCurrentChat++;
+    return responseText;
+  }
+
+  async _getModelResponseCount() {
+    return this.page.evaluate(() => {
+      const mr = document.querySelectorAll('model-response');
+      if (mr.length > 0) return mr.length;
+      return document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text').length;
+    });
+  }
+
+  async _waitForResponseComplete(initialCount, timeoutMs = 240000, onStreamUpdate = null, options = {}) {
+    const startTime = Date.now();
+    let lastText = '';
+    let stableTicks = 0;
+    let sawNewResponse = false;
+    let lastReportedSec = 0;
+
+    await this.page.waitForTimeout(1500);
+
+    while (Date.now() - startTime < timeoutMs) {
+      if (options.signal?.aborted) {
+        throw new Error('Operation cancelled by user');
+      }
+      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
+      if (elapsedSec % 10 === 0 && elapsedSec > 0 && elapsedSec !== lastReportedSec) {
+        lastReportedSec = elapsedSec;
+        this.setStatus('busy', `Gemini translating dialogue... (${elapsedSec}s elapsed)`);
+      }
+
+      const snapshot = await this.page.evaluate((prevCount) => {
+        const errSelectors = ['.error-message', 'error-message', '[data-test-id*="error"]', '.response-error', '.toast-message'];
+        for (const sel of errSelectors) {
+          const el = document.querySelector(sel);
+          if (el && el.offsetParent !== null) {
+            const txt = (el.innerText || '').trim();
+            if (txt && !txt.toLowerCase().includes('sign in to save activity')) {
+              return { error: txt };
+            }
+          }
+        }
+
+        const mr = Array.from(document.querySelectorAll('model-response'));
+        const containers =
+          mr.length > 0
+            ? mr
+            : Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+
+        let targetContainer = null;
+        if (containers.length > prevCount) {
+          targetContainer = containers[containers.length - 1];
+        } else if (containers.length > 0 && prevCount === 0) {
+          targetContainer = containers[containers.length - 1];
+        }
+
+        const stopBtn = document.querySelector(
+          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
+        );
+        let isStopVisible = false;
+        if (stopBtn && !stopBtn.disabled && !stopBtn.hasAttribute('disabled')) {
+          const style = window.getComputedStyle(stopBtn);
+          const rect = stopBtn.getBoundingClientRect();
+          isStopVisible =
+            style.display !== 'none' &&
+            style.visibility !== 'hidden' &&
+            parseFloat(style.opacity || '1') > 0.05 &&
+            rect.width > 0 &&
+            rect.height > 0;
+        }
+
+        let extractedText = '';
+        if (targetContainer) {
+          const contentEl =
+            targetContainer.querySelector('message-content') ||
+            targetContainer.querySelector('.markdown') ||
+            targetContainer.querySelector('.model-response-text') ||
+            targetContainer;
+
+          const clone = contentEl.cloneNode(true);
+          const junkSelectors = [
+            'button',
+            'mat-icon',
+            '.code-block-decoration',
+            '.header-formatted-code',
+            'source-footnote',
+            'model-thoughts',
+            '.thoughts-container'
+          ];
+          for (const sel of junkSelectors) {
+            clone.querySelectorAll(sel).forEach((n) => n.remove());
+          }
+
+          extractedText = (clone.innerText || '').trim();
+        }
+
+        return {
+          totalContainers: containers.length,
+          isStopVisible,
+          extractedText
+        };
+      }, initialCount);
+
+      if (snapshot.error) {
+        throw new Error(`Gemini reported error: ${snapshot.error}`);
+      }
+
+      if (
+        snapshot.totalContainers > initialCount ||
+        (snapshot.extractedText && snapshot.extractedText !== lastText && snapshot.extractedText !== (options.preSendLastText || ''))
+      ) {
+        sawNewResponse = true;
+      }
+
+      if (sawNewResponse && snapshot.extractedText) {
+        if (onStreamUpdate && snapshot.extractedText !== lastText) {
+          try {
+            onStreamUpdate(snapshot.extractedText);
+          } catch (_) {}
+        }
+
+        const looksTruncatedMidCue =
+          /\n\s*TRANSLATION\s*:?\s*$/i.test(snapshot.extractedText) ||
+          (/```srt/i.test(snapshot.extractedText) && (snapshot.extractedText.match(/```/g) || []).length % 2 === 1);
+        const plateauThreshold = looksTruncatedMidCue ? 45 : 28;
+
+        if (snapshot.extractedText === lastText && (!snapshot.isStopVisible || stableTicks >= plateauThreshold)) {
+          stableTicks++;
+          if (stableTicks >= 3 && (!snapshot.isStopVisible || stableTicks >= plateauThreshold + 2)) {
+            const lower = snapshot.extractedText.toLowerCase();
+            if (
+              lower.includes('i encountered an error') ||
+              lower.includes('sorry, something went wrong') ||
+              lower.includes('audio processing error') ||
+              lower.includes("can't help with that") ||
+              lower.includes('please try your request again') ||
+              lower.includes('stopped this response') ||
+              lower.includes('you stopped')
+            ) {
+              throw new Error(`Gemini returned error response: "${snapshot.extractedText.slice(0, 150)}"`);
+            }
+            return snapshot.extractedText;
+          }
+        } else if (snapshot.extractedText === lastText) {
+          stableTicks++;
+        } else {
+          stableTicks = 0;
+          lastText = snapshot.extractedText;
+        }
+      }
+
+      await this.page.waitForTimeout(800);
+    }
+
+    const timedOutMidCue =
+      !lastText ||
+      /\n\s*TRANSLATION\s*:?\s*$/i.test(lastText) ||
+      (/```srt/i.test(lastText) && (lastText.match(/```/g) || []).length % 2 === 1);
+
+    if (!timedOutMidCue && lastText.length > 20) {
+      return lastText;
+    }
+
+    throw new Error('Timed out waiting for complete Gemini Web response');
+  }
+}
+
+module.exports = {
+  GeminiBrowserController
+};

@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.venv-voxcpm/
+__pycache__/
+*.pyc
+
+# Build outputs
+backend/dist/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo
+
+# Runtime data, uploads, models, cache & browser profiles (private/large)
+data/
+backend/data/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+*.log
+npm-debug.log*
