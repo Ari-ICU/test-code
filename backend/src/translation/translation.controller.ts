@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -13,15 +14,36 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { TranslationService } from './translation.service';
+import {
+  assertSafePath,
+  getApprovedMediaRoots,
+  getApprovedOutputRoots,
+  sanitizeErrorMessage,
+  sanitizeJobForClient,
+  validateJobId
+} from '../security/path-safety';
+import { isDirectLoopbackRequest } from '../security/security.config';
+import { streamMediaFileWithRange } from '../security/media-streamer';
+
+function safeDecodeParam(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  try {
+    return decodeURIComponent(raw);
+  } catch (_) {
+    throw new BadRequestException('Invalid URL encoding in query parameter');
+  }
+}
 
 @Controller('api/jobs')
 export class TranslationController {
+  private readonly rootDir = path.resolve(__dirname, '..', '..', '..');
+
   constructor(private readonly translationService: TranslationService) {}
 
   @Get()
   listJobs() {
     return {
-      jobs: this.translationService.getAllJobs(),
+      jobs: this.translationService.getAllJobs().map((j: any) => sanitizeJobForClient(j)),
       languages: this.translationService.getLanguages()
     };
   }
@@ -40,7 +62,7 @@ export class TranslationController {
   @Post('upload-video-only')
   async uploadVideoOnly(@Req() req: any, @Query('fileName') rawFileName?: string) {
     try {
-      const fileName = decodeURIComponent(rawFileName || 'video.mp4');
+      const fileName = path.basename(safeDecodeParam(rawFileName, 'video.mp4'));
       const file = await this.translationService.streamUpload(req, fileName);
       return {
         ok: true,
@@ -48,7 +70,8 @@ export class TranslationController {
         filePath: file.path
       };
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Video upload failed'));
     }
   }
 
@@ -66,35 +89,39 @@ export class TranslationController {
     }
   ) {
     try {
+      if (body?.jobId) validateJobId(body.jobId);
       return this.translationService.loadJobWithExistingSrt(body || {});
     } catch (err: any) {
       if (typeof err?.getStatus === 'function') throw err;
-      throw new BadRequestException(err.message);
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Failed to load SRT'));
     }
   }
 
   @Post('pick-folder')
-  async pickFolder() {
+  async pickFolder(@Req() req: any) {
+    if (!isDirectLoopbackRequest(req)) {
+      throw new ForbiddenException('Host folder picker is only available from local sessions');
+    }
     try {
       return await this.translationService.pickOutputFolder();
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Could not open folder picker'));
     }
   }
 
   @Post('upload-stream')
   async uploadStream(@Req() req: any, @Query() query: any) {
-    const fileName = decodeURIComponent(query.fileName || 'video.mp4');
+    const fileName = path.basename(safeDecodeParam(query.fileName, 'video.mp4'));
     const targetLanguage = query.targetLanguage || 'km';
     const translationStyle = query.translationStyle || 'modern';
     const batchSize = Number(query.batchSize) || 25;
     const forceAudioMode = query.forceAudioMode === 'true';
     const videoMode = query.videoMode || (forceAudioMode ? 'audio' : 'auto');
     const audioChunkDurationSec = Number(query.audioChunkDurationSec) || 150;
-    const movieContext = decodeURIComponent(query.movieContext || '');
+    const movieContext = safeDecodeParam(query.movieContext, '');
     const model = query.model || 'gemini-2.5-flash';
 
-    
     const file = await this.translationService.streamUpload(req, fileName);
     const job = this.translationService.createAndStartJob({
       fileName,
@@ -131,14 +158,19 @@ export class TranslationController {
       model = 'gemini-2.5-flash'
     } = body || {};
 
-    if (!filePath || !fs.existsSync(filePath)) {
-      throw new BadRequestException(`File not found on disk: ${filePath}`);
+    const safeFilePath = assertSafePath(filePath, getApprovedMediaRoots(this.rootDir), {
+      allowTilde: true,
+      label: 'media file'
+    });
+
+    if (!fs.existsSync(safeFilePath) || !fs.statSync(safeFilePath).isFile()) {
+      throw new BadRequestException('Requested media file was not found');
     }
 
-    const fileName = path.basename(filePath);
+    const fileName = path.basename(safeFilePath);
     const job = this.translationService.createAndStartJob({
       fileName,
-      filePath,
+      filePath: safeFilePath,
       targetLanguage,
       translationStyle,
       movieContext,
@@ -164,21 +196,24 @@ export class TranslationController {
 
   @Get(':jobId')
   getJob(@Param('jobId') jobId: string) {
-    const job = this.translationService.getJob(jobId);
+    const safeId = validateJobId(jobId);
+    const job = this.translationService.getJob(safeId);
     if (!job) throw new NotFoundException('Job not found');
-    return job;
+    return sanitizeJobForClient(job);
   }
 
   @Post(':jobId/cancel')
   cancelJob(@Param('jobId') jobId: string) {
-    const job = this.translationService.cancelJob(jobId);
+    const safeId = validateJobId(jobId);
+    const job = this.translationService.cancelJob(safeId);
     if (!job) throw new NotFoundException('Job not found');
     return { status: 'cancelled' };
   }
 
   @Post(':jobId/restart')
   restartJob(@Param('jobId') jobId: string, @Body() body?: any) {
-    const existing = this.translationService.getJob(jobId);
+    const safeId = validateJobId(jobId);
+    const existing = this.translationService.getJob(safeId);
     if (!existing) {
       throw new NotFoundException('Job not found');
     }
@@ -220,24 +255,25 @@ export class TranslationController {
 
   @Post(':jobId/update-cues')
   updateCues(@Param('jobId') jobId: string, @Body() body: { cues: any[] }) {
-    const job = this.translationService.updateCues(jobId, body?.cues || []);
+    const safeId = validateJobId(jobId);
+    const job = this.translationService.updateCues(safeId, body?.cues || []);
     if (!job) throw new NotFoundException('Job not found');
     return { ok: true, count: job.cues.length };
   }
 
   @Post(':jobId/align-voice')
   async alignVoice(@Param('jobId') jobId: string, @Body() body?: { force?: boolean }) {
-    return this.translationService.alignJobWithVoice(jobId, Boolean(body?.force));
+    return this.translationService.alignJobWithVoice(validateJobId(jobId), Boolean(body?.force));
   }
 
   @Post(':jobId/clone-voices')
   async cloneVoices(@Param('jobId') jobId: string) {
-    return this.translationService.profileJobCharacterVoices(jobId);
+    return this.translationService.profileJobCharacterVoices(validateJobId(jobId));
   }
 
   @Post(':jobId/quality-check')
   qualityCheck(@Param('jobId') jobId: string, @Body() body?: { autoFix?: boolean }) {
-    return this.translationService.runJobQualityCheck(jobId, Boolean(body?.autoFix));
+    return this.translationService.runJobQualityCheck(validateJobId(jobId), Boolean(body?.autoFix));
   }
 
   @Post(':jobId/polish-translation')
@@ -246,7 +282,7 @@ export class TranslationController {
     @Body() body?: { translationStyle?: string; model?: string }
   ) {
     return this.translationService.polishJobTranslation(
-      jobId,
+      validateJobId(jobId),
       body?.translationStyle || 'modern',
       body?.model
     );
@@ -267,8 +303,9 @@ export class TranslationController {
       model?: string;
     }
   ) {
+    const safeId = validateJobId(jobId);
     if (!body?.text) throw new BadRequestException('Text is required');
-    const job = this.translationService.getJob(jobId);
+    const job = this.translationService.getJob(safeId);
     return await this.translationService.retranslateSingleText({
       text: body.text,
       currentTranslation: body.currentTranslation,
@@ -385,8 +422,9 @@ export class TranslationController {
     @Body() body?: { format?: 'mkv' | 'mp4'; burnSubtitles?: boolean; bilingual?: boolean; voiceover?: boolean; coverHardsubs?: boolean; async?: boolean }
   ) {
     try {
+      const safeId = validateJobId(jobId);
       const format = body?.format === 'mkv' ? 'mkv' : 'mp4';
-      return await this.translationService.muxVideo(jobId, format, {
+      return await this.translationService.muxVideo(safeId, format, {
         burnSubtitles: body?.burnSubtitles,
         bilingual: body?.bilingual,
         voiceover: body?.voiceover,
@@ -394,7 +432,8 @@ export class TranslationController {
         async: Boolean(body?.async)
       });
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Video export failed'));
     }
   }
 
@@ -415,9 +454,10 @@ export class TranslationController {
     }
   ) {
     try {
-      return await this.translationService.exportReel(jobId, body || {});
+      return await this.translationService.exportReel(validateJobId(jobId), body || {});
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Reel export failed'));
     }
   }
 
@@ -438,55 +478,72 @@ export class TranslationController {
     }
   ) {
     try {
-      return await this.translationService.exportEpisodeParts(jobId, body || {});
+      return await this.translationService.exportEpisodeParts(validateJobId(jobId), body || {});
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Episode split export failed'));
     }
   }
 
   @Post(':jobId/suggest-reels')
   async suggestReels(@Param('jobId') jobId: string, @Body() body?: { model?: string }) {
     try {
-      return await this.translationService.suggestReels(jobId, body?.model);
+      return await this.translationService.suggestReels(validateJobId(jobId), body?.model);
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Reel suggestion failed'));
     }
   }
 
   @Get(':jobId/download-video')
   downloadMuxedVideo(@Param('jobId') jobId: string, @Query('key') key: string | undefined, @Res() res: any) {
-    const fileInfo = this.translationService.getMuxedVideoDownload(jobId, key);
+    const safeId = validateJobId(jobId);
+    const fileInfo = this.translationService.getMuxedVideoDownload(safeId, key);
     if (!fileInfo || !fs.existsSync(fileInfo.filePath)) {
       throw new NotFoundException('Exported subtitled video file not found. Please export the video first.');
     }
-    return res.download(fileInfo.filePath, fileInfo.fileName);
+    const safeFilePath = assertSafePath(fileInfo.filePath, getApprovedOutputRoots(this.rootDir), {
+      label: 'download file'
+    });
+    return res.download(safeFilePath, path.basename(fileInfo.fileName));
   }
 
   @Get(':jobId/sfx-audio')
   async streamSfxAudio(@Param('jobId') jobId: string, @Req() req: any, @Res() res: any) {
-    const job = this.translationService.getJob(jobId);
-    if (!job || job.inputType !== 'video' || !fs.existsSync(job.filePath)) {
+    const safeId = validateJobId(jobId);
+    const job = this.translationService.getJob(safeId);
+    if (!job || job.inputType !== 'video' || !job.filePath || !fs.existsSync(job.filePath)) {
       return res.status(404).json({ error: 'Video job not found' });
     }
     try {
-      const sfxPath = await this.translationService.ensureSfxTrack(jobId);
+      const sfxPath = await this.translationService.ensureSfxTrack(safeId);
       if (!sfxPath || !fs.existsSync(sfxPath)) {
         return res.status(404).json({ error: 'Sound effects audio unavailable for this video' });
       }
-      return this.streamFileWithRange(req, res, sfxPath, 'audio/mp4');
+      const safeSfxPath = assertSafePath(sfxPath, getApprovedMediaRoots(this.rootDir), {
+        label: 'SFX audio'
+      });
+      return await streamMediaFileWithRange(req, res, safeSfxPath, 'audio/mp4');
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Failed to prepare SFX audio track' });
+      if (typeof err?.getStatus === 'function') {
+        return res.status(err.getStatus()).json({ error: sanitizeErrorMessage(err, 'Access denied') });
+      }
+      return res.status(500).json({ error: 'Failed to prepare SFX audio track' });
     }
   }
 
   @Get(':jobId/video-stream')
-  streamVideo(@Param('jobId') jobId: string, @Req() req: any, @Res() res: any) {
-    const job = this.translationService.getJob(jobId);
-    if (!job || !fs.existsSync(job.filePath)) {
+  async streamVideo(@Param('jobId') jobId: string, @Req() req: any, @Res() res: any) {
+    const safeId = validateJobId(jobId);
+    const job = this.translationService.getJob(safeId);
+    if (!job || !job.filePath || !fs.existsSync(job.filePath)) {
       return res.status(404).json({ error: 'Video file not found' });
     }
 
-    const ext = path.extname(job.filePath).toLowerCase();
+    const safeVideoPath = assertSafePath(job.filePath, getApprovedMediaRoots(this.rootDir), {
+      label: 'video file'
+    });
+    const ext = path.extname(safeVideoPath).toLowerCase();
     const contentType =
       ext === '.webm'
         ? 'video/webm'
@@ -494,42 +551,7 @@ export class TranslationController {
         ? 'video/x-matroska'
         : 'video/mp4';
 
-    return this.streamFileWithRange(req, res, job.filePath, contentType);
-  }
-
-  private streamFileWithRange(req: any, res: any, filePath: string, contentType: string) {
-    const stat = fs.statSync(filePath);
-    const fileSize = stat.size;
-    const range = req.headers.range;
-
-    if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const rawEnd = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-      const end = Math.min(rawEnd, fileSize - 1);
-      if (isNaN(start) || start < 0 || start >= fileSize || end < start) {
-        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
-        return res.end();
-      }
-      const chunkSize = end - start + 1;
-
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
-        'Content-Type': contentType,
-        'Access-Control-Allow-Origin': '*'
-      });
-      return fs.createReadStream(filePath, { start, end }).pipe(res);
-    }
-
-    res.writeHead(200, {
-      'Accept-Ranges': 'bytes',
-      'Content-Length': fileSize,
-      'Content-Type': contentType,
-      'Access-Control-Allow-Origin': '*'
-    });
-    return fs.createReadStream(filePath).pipe(res);
+    return await streamMediaFileWithRange(req, res, safeVideoPath, contentType);
   }
 }
 

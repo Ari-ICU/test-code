@@ -4,9 +4,9 @@ import { EventsModule } from './events/events.module';
 import { RouterModule } from './router/router.module';
 import { TranslationModule } from './translation/translation.module';
 import { AccountsModule } from './accounts/accounts.module';
+import { SecurityModule } from './security/security.module';
 
 @Module({
-  imports: [EventsModule, BrowserModule, TranslationModule, RouterModule, AccountsModule]
+  imports: [SecurityModule, EventsModule, BrowserModule, TranslationModule, RouterModule, AccountsModule]
 })
 export class AppModule {}
-

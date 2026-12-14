@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { BrowserService } from '../browser/browser.service';
 import { WsHubService } from '../events/ws-hub.service';
+import { sanitizeErrorMessage } from '../security/path-safety';
 
 @Controller()
 export class RouterController {
@@ -103,12 +104,10 @@ export class RouterController {
       const completionId = `chatcmpl-gemini-${Date.now()}`;
 
       if (stream) {
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          Connection: 'keep-alive',
-          'Access-Control-Allow-Origin': '*'
-        });
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.status(200);
 
         const chunkPayload = {
           id: completionId,
@@ -168,7 +167,7 @@ export class RouterController {
     } catch (err: any) {
       return res.status(500).json({
         error: {
-          message: err.message || 'Gemini Browser Router failed to process request',
+          message: sanitizeErrorMessage(err, 'Gemini Browser Router failed to process request'),
           type: 'browser_automation_error'
         }
       });
@@ -224,7 +223,8 @@ export class RouterController {
         ]
       };
     } catch (err: any) {
-      throw new InternalServerErrorException(err.message || 'Gemini Browser Router error');
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new InternalServerErrorException(sanitizeErrorMessage(err, 'Gemini Browser Router error'));
     }
   }
 }

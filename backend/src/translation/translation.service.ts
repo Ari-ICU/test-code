@@ -6,6 +6,13 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { BrowserService } from '../browser/browser.service';
+import {
+  assertSafePath,
+  getApprovedMediaRoots,
+  getApprovedOutputRoots,
+  sanitizeJobForClient,
+  validateSimpleFileName
+} from '../security/path-safety';
 
 const execFileAsync = promisify(execFile);
 import { WsHubService } from '../events/ws-hub.service';
@@ -106,15 +113,19 @@ export class TranslationService {
   }
 
   findLocalFile(fileName: string, fileSize?: number): string | null {
-    return findMatchingLocalFile(fileName, fileSize);
+    const safeName = validateSimpleFileName(fileName);
+    return findMatchingLocalFile(safeName, fileSize);
   }
 
   findExistingOutputSrt(fileName: string, targetLanguage = 'km') {
     if (!fileName) return { found: false };
-    const baseName = path.basename(fileName, path.extname(fileName));
-    const lang = (targetLanguage || 'km').trim() || 'km';
+    const safeFileName = validateSimpleFileName(path.basename(fileName));
+    const baseName = path.basename(safeFileName, path.extname(safeFileName));
+    const lang = ((targetLanguage || 'km').trim() || 'km').replace(/[^a-zA-Z0-9_-]/g, '');
     const srtFileName = `${baseName}.${lang}.srt`;
-    const srtPath = path.join(this.outputsDir, srtFileName);
+    const srtPath = assertSafePath(path.join(this.outputsDir, srtFileName), [this.outputsDir], {
+      label: 'subtitle file'
+    });
     if (!fs.existsSync(srtPath)) {
       return { found: false };
     }
@@ -148,11 +159,19 @@ export class TranslationService {
   }) {
     const targetLang = params.targetLanguage || 'km';
     let rawSrt = params.srtContent ? String(params.srtContent) : '';
+    let safeSrtPath: string | undefined;
     if (!rawSrt) {
-      if (!params.srtPath || !fs.existsSync(params.srtPath)) {
-        throw new Error(`Subtitle file not found on disk: ${params.srtPath || '(none)'}`);
+      if (!params.srtPath) {
+        throw new Error('Subtitle file path is required');
       }
-      rawSrt = fs.readFileSync(params.srtPath, 'utf8');
+      safeSrtPath = assertSafePath(params.srtPath, getApprovedMediaRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'subtitle file'
+      });
+      if (!fs.existsSync(safeSrtPath) || !fs.statSync(safeSrtPath).isFile()) {
+        throw new Error('Subtitle file not found on disk');
+      }
+      rawSrt = fs.readFileSync(safeSrtPath, 'utf8');
     }
 
     const parsed = parseSubtitles(rawSrt);
@@ -235,9 +254,17 @@ export class TranslationService {
       };
     }
 
-    if (!params.filePath || !fs.existsSync(params.filePath)) {
-      throw new Error(`Video file not found on disk: ${params.filePath || '(none)'}`);
+    if (!params.filePath) {
+      throw new Error('Video file path is required');
     }
+    const safeVideoPath = assertSafePath(params.filePath, getApprovedMediaRoots(this.rootDir), {
+      allowTilde: true,
+      label: 'video file'
+    });
+    if (!fs.existsSync(safeVideoPath) || !fs.statSync(safeVideoPath).isFile()) {
+      throw new Error('Video file not found on disk');
+    }
+    params.filePath = safeVideoPath;
 
     const fileName = params.fileName || path.basename(params.filePath);
     const baseName = path.basename(fileName, path.extname(fileName));
@@ -552,17 +579,18 @@ export class TranslationService {
   }
 
   broadcastJob(job: any) {
+    const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
-      id: job.id,
-      status: job.status,
-      phase: job.phase,
-      percent: job.percent,
-      message: job.message,
-      cues: job.cues,
-      outputs: job.outputs,
-      exportState: job.exportState,
-      targetLanguage: job.targetLanguage,
-      fileName: job.fileName,
+      id: safe.id,
+      status: safe.status,
+      phase: safe.phase,
+      percent: safe.percent,
+      message: safe.message,
+      cues: safe.cues,
+      outputs: safe.outputs,
+      exportState: safe.exportState,
+      targetLanguage: safe.targetLanguage,
+      fileName: safe.fileName,
       inputType: job.inputType,
       episodeGlossary: job.episodeGlossary || '',
       qualityReport: job.qualityReport || null
@@ -1418,13 +1446,13 @@ export class TranslationService {
 
   private resolveOutputDir(customDirRaw?: string): { targetDir: string; isCustom: boolean } {
     const raw = typeof customDirRaw === 'string' ? customDirRaw.trim() : '';
-    const expanded = raw.startsWith('~')
-      ? path.join(os.homedir(), raw.slice(1).replace(/^\/+/, ''))
-      : raw;
-    if (expanded) {
-      const resolved = path.resolve(expanded);
-      fs.mkdirSync(resolved, { recursive: true });
-      return { targetDir: resolved, isCustom: true };
+    if (raw) {
+      const safeDir = assertSafePath(raw, getApprovedOutputRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'output directory'
+      });
+      fs.mkdirSync(safeDir, { recursive: true });
+      return { targetDir: safeDir, isCustom: true };
     }
     fs.mkdirSync(this.outputsDir, { recursive: true });
     return { targetDir: this.outputsDir, isCustom: false };
@@ -1952,9 +1980,17 @@ export class TranslationService {
     partCount?: number;
     outputDir?: string;
   }) {
-    if (!params.previewPath || !fs.existsSync(params.previewPath)) {
+    if (!params.previewPath) {
       throw new Error('Uploaded preview video file was not found on disk');
     }
+    const safePreviewPath = assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
+      allowTilde: true,
+      label: 'preview video'
+    });
+    if (!fs.existsSync(safePreviewPath) || !fs.statSync(safePreviewPath).isFile()) {
+      throw new Error('Uploaded preview video file was not found on disk');
+    }
+    params.previewPath = safePreviewPath;
     const aspect = params.aspect === '16:9' ? '16:9' : '9:16';
     const syncMode = params.videoSyncMode || 'smart';
     const gender = params.voiceGender === 'female' ? 'female' : 'male';

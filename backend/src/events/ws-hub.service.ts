@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { Server } from 'http';
 import { Socket } from 'net';
+import { isOriginAllowed, isRequestAuthenticated } from '../security/security.config';
 
 export interface LogEntry {
   id: string;
@@ -22,6 +23,17 @@ export class WsHubService {
 
   attachToServer(server: Server) {
     server.on('upgrade', (req, socket: Socket) => {
+      const origin = req.headers['origin'];
+      if (origin && !isOriginAllowed(String(origin))) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (!isRequestAuthenticated(req)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       const key = req.headers['sec-websocket-key'];
       if (!key) {
         socket.destroy();

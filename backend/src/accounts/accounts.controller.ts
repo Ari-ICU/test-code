@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
 import { AccountsService } from './accounts.service';
+import { validateAccountId } from '../security/path-safety';
 
 @Controller('api/accounts')
 export class AccountsController {
@@ -17,21 +18,21 @@ export class AccountsController {
 
   @Post(':id/launch')
   async launchAccountBrowser(@Param('id') id: string) {
-    return await this.accountsService.launchAccountBrowser(id);
+    return await this.accountsService.launchAccountBrowser(validateAccountId(id));
   }
 
   @Post(':id/check-auth')
   async checkAccountAuth(@Param('id') id: string) {
-    return await this.accountsService.checkAccountAuth(id);
+    return await this.accountsService.checkAccountAuth(validateAccountId(id));
   }
 
   @Post(':id/toggle')
   async toggleAccount(@Param('id') id: string) {
-    return await this.accountsService.toggleAccount(id);
+    return await this.accountsService.toggleAccount(validateAccountId(id));
   }
 
   @Delete(':id')
   async deleteAccount(@Param('id') id: string) {
-    return await this.accountsService.deleteAccount(id);
+    return await this.accountsService.deleteAccount(validateAccountId(id));
   }
 }

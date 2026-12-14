@@ -16,7 +16,8 @@ const { formatMsToSrtTime } = require('./subtitleParser');
 const {
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
-  isLikelyOcrNoiseSegment
+  isLikelyOcrNoiseSegment,
+  isSoundEffectCue
 } = require('./khmerUtils');
 
 function parseGlossaryEntries(episodeGlossary) {
@@ -127,15 +128,26 @@ function autoRepairCuesForExport(cues, options = {}) {
 }
 
 /**
- * Inspect a 16-bit PCM WAV file for digital clipping and peak headroom.
+ * Inspect a 16-bit PCM WAV file for readability, valid RIFF/WAVE header, non-empty audio,
+ * and digital clipping / peak headroom.
  */
 function analyzeWavClipping(wavPath) {
   if (!wavPath || !fs.existsSync(wavPath)) {
-    return { checked: false, clippedSamples: 0, peakRatio: 0, passed: true };
+    return { checked: false, readable: false, clippedSamples: 0, peakRatio: 0, passed: true };
   }
-  const buf = fs.readFileSync(wavPath);
+  let buf;
+  try {
+    buf = fs.readFileSync(wavPath);
+  } catch (_) {
+    return { checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason: 'unreadable' };
+  }
   if (buf.length <= 44) {
-    return { checked: false, clippedSamples: 0, peakRatio: 0, passed: true };
+    return { checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason: 'empty_or_truncated' };
+  }
+  const riff = buf.toString('ascii', 0, 4);
+  const wave = buf.toString('ascii', 8, 12);
+  if (riff !== 'RIFF' || wave !== 'WAVE') {
+    return { checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason: 'invalid_wav_header' };
   }
   let clippedSamples = 0;
   let peakAbs = 0;
@@ -149,10 +161,98 @@ function analyzeWavClipping(wavPath) {
   const clipRate = totalSamples > 0 ? clippedSamples / totalSamples : 0;
   return {
     checked: true,
+    readable: true,
     totalSamples,
     clippedSamples,
     peakRatio,
-    passed: clippedSamples === 0 || clipRate < 0.0005
+    passed: totalSamples > 0 && (clippedSamples === 0 || clipRate < 0.0005)
+  };
+}
+
+/**
+ * Validate dubbed audio placements against dialogue cues for missing, empty,
+ * corrupted, overlapping, or excessively time-stretched audio segments.
+ */
+function validateAudioSegments(cues, dubbedPlacements, options = {}) {
+  const list = Array.isArray(cues) ? cues : [];
+  const placements = Array.isArray(dubbedPlacements) ? dubbedPlacements : [];
+  const maxDriftMsAllowed = Number(options.maxDriftMsAllowed) || 650;
+  const maxSpeedRatio = Number(options.maxSpeedRatio) || 1.65;
+
+  const issues = [];
+  const placedIndices = new Set();
+
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    const cueIdx = p.cueIndex ?? i;
+    placedIndices.add(cueIdx);
+
+    const startMs = Number(p.placedStartMs);
+    const endMs = Number(p.placedEndMs);
+    const durMs = endMs - startMs;
+
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || durMs < 80 || p.empty || p.corrupted) {
+      issues.push({
+        category: 'audio_segment',
+        severity: 'error',
+        cueIndex: cueIdx + 1,
+        message: `Audio segment for cue #${cueIdx + 1} is empty, corrupted, or has invalid duration (${durMs}ms)`
+      });
+    }
+
+    if (i > 0 && Number.isFinite(startMs) && startMs < Number(placements[i - 1].placedEndMs)) {
+      issues.push({
+        category: 'audio_sync',
+        severity: 'error',
+        cueIndex: cueIdx + 1,
+        message: `Dubbed audio overlap detected at cue #${cueIdx + 1}`
+      });
+    }
+
+    const driftMs = Math.abs(Number(p.driftMs) || 0);
+    if (driftMs > maxDriftMsAllowed) {
+      issues.push({
+        category: 'audio_sync',
+        severity: 'warning',
+        cueIndex: cueIdx + 1,
+        message: `Audio drift of ${driftMs}ms exceeds ${maxDriftMsAllowed}ms threshold at cue #${cueIdx + 1}`
+      });
+    }
+
+    const speedRatio = Number(p.speedRatio) || 1.0;
+    if (speedRatio > maxSpeedRatio) {
+      issues.push({
+        category: 'audio_quality',
+        severity: 'warning',
+        cueIndex: cueIdx + 1,
+        message: `Excessive speech speed-up (${speedRatio.toFixed(2)}x) at cue #${cueIdx + 1}`
+      });
+    }
+  }
+
+  let missingCount = 0;
+  if (placements.length > 0 || options.requireAllSegments) {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const text = String(c.translatedText || c.text || '').trim();
+      if (!text || isSoundEffectCue(c.text)) continue;
+      if (!placedIndices.has(i)) {
+        missingCount++;
+        issues.push({
+          category: 'audio_segment',
+          severity: 'error',
+          cueIndex: c.index || i + 1,
+          message: `Missing dubbed audio segment for cue #${c.index || i + 1}`
+        });
+      }
+    }
+  }
+
+  return {
+    passed: issues.every((it) => it.severity !== 'error'),
+    missingCount,
+    segmentCount: placements.length,
+    issues
   };
 }
 
@@ -169,11 +269,13 @@ function runFullQualityControl(cues, options = {}) {
   const issues = [];
 
   // 1. Translation accuracy & Khmer Unicode hygiene
+  const allowedChineseTerms = Array.isArray(options.allowedChineseTerms) ? options.allowedChineseTerms : [];
   let translationErrorCount = 0;
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
     const idx = c.index || i + 1;
-    const chk = detectTranslationIssues(c.text, c.translatedText, targetLang);
+    if (isSoundEffectCue(c.text)) continue;
+    const chk = detectTranslationIssues(c.text, c.translatedText, targetLang, { allowedChineseTerms });
     if (!chk.ok && !isLikelyOcrNoiseSegment(c.text)) {
       translationErrorCount++;
       issues.push({
@@ -183,7 +285,7 @@ function runFullQualityControl(cues, options = {}) {
         message: `Cue #${idx} translation issue: ${chk.reasons.join(', ')}`
       });
     }
-    // Flag extreme length anomalies (likely hallucinated paragraph for a 2-char source line)
+    // Flag extreme length anomalies (hallucinated paragraph or severely truncated translation)
     const srcLen = normalizeForDup(c.text).length;
     const kmLen = normalizeForDup(c.translatedText).length;
     if (srcLen >= 2 && srcLen <= 6 && kmLen > 120) {
@@ -192,6 +294,13 @@ function runFullQualityControl(cues, options = {}) {
         severity: 'warning',
         cueIndex: idx,
         message: `Cue #${idx} suspiciously long translation (${kmLen} chars for ${srcLen}-char source)`
+      });
+    } else if (srcLen >= 18 && kmLen > 0 && kmLen < 6) {
+      issues.push({
+        category: 'translation',
+        severity: 'warning',
+        cueIndex: idx,
+        message: `Cue #${idx} suspiciously short translation (${kmLen} chars for ${srcLen}-char source)`
       });
     }
   }
@@ -370,5 +479,6 @@ module.exports = {
   parseGlossaryEntries,
   autoRepairCuesForExport,
   analyzeWavClipping,
+  validateAudioSegments,
   runFullQualityControl
 };

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import './globals.css';
+import { StudioAuthGate } from '../components/StudioAuthGate';
 
 export const metadata: Metadata = {
   title: 'Gemini Browser Router & Movie Translator Studio',
@@ -22,7 +23,10 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen bg-[#090b10] text-zinc-100" suppressHydrationWarning>{children}</body>
+      <body className="min-h-screen bg-[#090b10] text-zinc-100" suppressHydrationWarning>
+        <StudioAuthGate />
+        {children}
+      </body>
     </html>
   );
 }

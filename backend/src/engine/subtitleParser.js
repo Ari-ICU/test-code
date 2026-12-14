@@ -234,8 +234,11 @@ function formatCuesToSrt(cues, options = {}) {
   return cues
     .map((cue, idx) => {
       const number = idx + 1;
-      const start = cue.startTime || formatMsToSrtTime(cue.startMs || 0);
-      const end = cue.endTime || formatMsToSrtTime(cue.endMs || 0);
+      const startMs = Math.max(0, Math.round(cue.startMs ?? parseTimeToMs(cue.startTime)));
+      const rawEndMs = Math.round(cue.endMs ?? parseTimeToMs(cue.endTime));
+      const endMs = rawEndMs > startMs ? rawEndMs : startMs + 400;
+      const start = formatMsToSrtTime(startMs);
+      const end = formatMsToSrtTime(endMs);
       const rawPrimary = useTranslated
         ? cue.translatedText || cue.text || ''
         : cue.text || '';
@@ -424,6 +427,45 @@ function shiftCuesWithOffset(cues, offsetMs, startIndex = 1) {
   });
 }
 
+/**
+ * Validate exported SRT text for valid timestamps, monotonic ordering, zero overlaps, and clean Khmer Unicode.
+ */
+function validateSrtContent(srtText) {
+  const errors = [];
+  const warnings = [];
+  if (!srtText || typeof srtText !== 'string' || !srtText.trim()) {
+    return { valid: false, cueCount: 0, errors: ['Empty SRT content'], warnings };
+  }
+  const cues = parseSubtitles(srtText);
+  if (cues.length === 0) {
+    return { valid: false, cueCount: 0, errors: ['No valid SRT cues found'], warnings };
+  }
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i];
+    if (!Number.isFinite(c.startMs) || !Number.isFinite(c.endMs) || c.startMs < 0) {
+      errors.push(`Cue #${i + 1}: invalid timestamp`);
+      continue;
+    }
+    if (c.endMs <= c.startMs) {
+      errors.push(`Cue #${i + 1}: end time (${c.endTime}) must be greater than start time (${c.startTime})`);
+    } else if (c.endMs - c.startMs < 200) {
+      warnings.push(`Cue #${i + 1}: very short duration (${c.endMs - c.startMs}ms)`);
+    }
+    if (i > 0 && c.startMs < cues[i - 1].endMs) {
+      errors.push(`Cue #${i + 1}: overlaps previous cue #${i} by ${cues[i - 1].endMs - c.startMs}ms`);
+    }
+    if (/\uFFFD/.test(c.text) || /\u17D2(?![\u1780-\u17A2])/.test(c.text)) {
+      errors.push(`Cue #${i + 1}: broken Khmer/Unicode sequence`);
+    }
+  }
+  return {
+    valid: errors.length === 0,
+    cueCount: cues.length,
+    errors,
+    warnings
+  };
+}
+
 module.exports = {
   parseTimeToMs,
   formatMsToSrtTime,
@@ -432,6 +474,7 @@ module.exports = {
   formatCuesToSrt,
   formatCuesToVtt,
   parseBatchTranslationResponse,
-  shiftCuesWithOffset
+  shiftCuesWithOffset,
+  validateSrtContent
 };
 

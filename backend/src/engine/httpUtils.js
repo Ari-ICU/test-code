@@ -21,9 +21,7 @@ function sendJson(res, statusCode, data) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS'
+    'X-Content-Type-Options': 'nosniff'
   });
   res.end(body);
 }
@@ -85,7 +83,16 @@ function streamUploadToDisk(req, uploadsDir, originalName) {
  * for a file matching the exact fileName and fileSize so multi-GB movies don't even need to be copied!
  */
 function findMatchingLocalFile(fileName, fileSize) {
-  if (!fileName) return null;
+  if (!fileName || typeof fileName !== 'string') return null;
+  if (
+    fileName.includes('\0') ||
+    fileName.includes('/') ||
+    fileName.includes('\\') ||
+    fileName.includes('..') ||
+    fileName.startsWith('.')
+  ) {
+    return null;
+  }
   const home = os.homedir();
   const searchRoots = [
     path.join(home, 'Downloads'),
@@ -95,14 +102,25 @@ function findMatchingLocalFile(fileName, fileSize) {
     process.cwd()
   ];
 
+  const isInsideRoot = (candidate, root) => {
+    try {
+      const realCand = fs.realpathSync(candidate);
+      const realRoot = fs.realpathSync(root);
+      const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+      return realCand === realRoot || realCand.startsWith(prefix);
+    } catch (_) {
+      return false;
+    }
+  };
+
   // 1. Direct candidate check without needing readdir permissions on parent directory!
   for (const root of searchRoots) {
     const directPath = path.join(root, fileName);
     try {
-      if (fs.existsSync(directPath)) {
+      if (fs.existsSync(directPath) && isInsideRoot(directPath, root)) {
         const stat = fs.statSync(directPath);
-        if (!fileSize || stat.size === Number(fileSize)) {
-          return directPath;
+        if (stat.isFile() && (!fileSize || stat.size === Number(fileSize))) {
+          return fs.realpathSync(directPath);
         }
       }
     } catch (_) {}
@@ -161,9 +179,22 @@ function findMatchingLocalFile(fileName, fileSize) {
  * Serve a static file from baseDir safely
  */
 function serveStaticFile(req, res, baseDir, urlPath) {
-  const decoded = decodeURIComponent(urlPath.split('?')[0]);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath.split('?')[0]);
+  } catch (_) {
+    return false;
+  }
+  if (decoded.includes('\0')) return false;
   const safeRel = path.normalize(decoded).replace(/^(\.\.(\/|\\|$))+/, '');
-  let filePath = path.join(baseDir, safeRel);
+  let filePath = path.resolve(baseDir, safeRel);
+
+  let realBase;
+  try {
+    realBase = fs.realpathSync(baseDir);
+  } catch (_) {
+    return false;
+  }
 
   if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
     filePath = path.join(filePath, 'index.html');
@@ -173,13 +204,34 @@ function serveStaticFile(req, res, baseDir, urlPath) {
     return false;
   }
 
-  const ext = path.extname(filePath).toLowerCase();
+  let realFile;
+  try {
+    realFile = fs.realpathSync(filePath);
+  } catch (_) {
+    return false;
+  }
+  const basePrefix = realBase.endsWith(path.sep) ? realBase : `${realBase}${path.sep}`;
+  if (realFile !== realBase && !realFile.startsWith(basePrefix)) {
+    return false;
+  }
+
+  const ext = path.extname(realFile).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   res.writeHead(200, {
     'Content-Type': contentType,
-    'Access-Control-Allow-Origin': '*'
+    'X-Content-Type-Options': 'nosniff'
   });
-  fs.createReadStream(filePath).pipe(res);
+  const stream = fs.createReadStream(realFile);
+  const cleanup = () => {
+    if (!stream.destroyed) stream.destroy();
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  stream.on('error', () => {
+    cleanup();
+    if (!res.writableEnded) res.end();
+  });
+  stream.pipe(res);
   return true;
 }
 

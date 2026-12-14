@@ -137,12 +137,29 @@ function cleanTranslatedSubtitleText(rawText, targetLang = 'km') {
 }
 
 /**
- * Detect whether a translated cue is missing, untranslated, or contains foreign/broken Unicode.
+/**
+ * Detect whether a subtitle line is a non-dialogue sound effect or music cue
+ * (e.g., "[雷声]", "（剑鸣）", "【轰隆】", "♪ ... ♪") that should not be translated as spoken dialogue.
  */
-function detectTranslationIssues(sourceText, translatedText, targetLang = 'km') {
+function isSoundEffectCue(rawText) {
+  const t = String(rawText || '').trim();
+  if (!t) return false;
+  if (/^[♪♫🎵🎶].*[♪♫🎵🎶]$/.test(t)) return true;
+  if (/^[\[（(【][^\]）)】]{1,24}[\]）)】]$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * Detect whether a translated cue is missing, untranslated, or contains foreign/broken Unicode.
+ * Accepts optional options.allowedChineseTerms (array of intentional Chinese terms/names allowed verbatim).
+ */
+function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', options = {}) {
   const src = String(sourceText || '').trim();
   const trans = String(translatedText || '').trim();
   const code = String(targetLang || 'km').toLowerCase();
+  const allowedChineseTerms = Array.isArray(options?.allowedChineseTerms)
+    ? options.allowedChineseTerms.filter((t) => typeof t === 'string' && t.trim().length > 0)
+    : [];
   const reasons = [];
 
   if (!trans) {
@@ -156,9 +173,15 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km') 
     reasons.push('corrupt_unicode');
   }
 
+  // Strip explicitly allowed Chinese proper names/terms before checking for untranslated CJK
+  let transForCjkCheck = trans;
+  for (const term of allowedChineseTerms) {
+    transForCjkCheck = transForCjkCheck.split(term).join('');
+  }
+
   const isKhmerTarget = code === 'km' || code.includes('khmer');
   if (isKhmerTarget) {
-    if (CJK_KANA_HANGUL_RE.test(trans)) {
+    if (CJK_KANA_HANGUL_RE.test(transForCjkCheck)) {
       reasons.push('untranslated_cjk');
     }
     if (FOREIGN_SE_ASIA_RE.test(trans)) {
@@ -166,6 +189,9 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km') 
     }
     if (/\u17D2(?![\u1780-\u17A2])/.test(trans)) {
       reasons.push('orphan_coeng');
+    }
+    if (/[，。！？；：（）《》【】「」『』]/.test(transForCjkCheck)) {
+      reasons.push('cjk_punctuation_leak');
     }
 
     const hasKhmerLetters = KHMER_LETTER_RE.test(trans);
@@ -175,25 +201,29 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km') 
       reasons.push('mixed_latin_typo');
     }
     // If source was non-trivial and translation has zero Khmer letters:
-    // allow pure Romanized proper names (e.g. "Xu Mu!", "Bing'er, Meng'er", credit names)
-    // and pure numeric/ellipsis lines, while catching untranslated sentences or OCR garbage like "1y." / "១y.".
+    // allow pure Romanized proper names (e.g. "Xu Mu!", "Bing'er, Meng'er", credit names),
+    // intentional allowed Chinese names, and pure numeric/ellipsis lines.
     if (/^[\[(]?\s*SKIP\s*[\])]?$/i.test(trans)) {
       reasons.push('missing_khmer_translation');
     } else if (!hasKhmerLetters) {
+      const onlyAllowedChinese =
+        allowedChineseTerms.length > 0 && transForCjkCheck.replace(/[\s.,:;!?…\-()\[\]]/g, '') === '';
       const looksPureProperName =
         latinTokens.length >= 1 &&
         latinTokens.every((w) => /^[A-Z][a-zA-Z'’\-]*$/.test(w)) &&
         !/\d|[\u17E0-\u17E9]/.test(trans);
       const looksPureDigitsOrEllipsis = /^[\d\u17E0-\u17E9.,:;!?…\s\-]+$/.test(trans);
 
-      if (src && trans === src && (hasCjkSrc || latinTokens.length >= 2)) {
-        reasons.push('identical_to_source');
-      } else if (!looksPureProperName && !looksPureDigitsOrEllipsis) {
-        reasons.push('missing_khmer_translation');
+      if (!onlyAllowedChinese) {
+        if (src && trans === src && (hasCjkSrc || latinTokens.length >= 2)) {
+          reasons.push('identical_to_source');
+        } else if (!looksPureProperName && !looksPureDigitsOrEllipsis) {
+          reasons.push('missing_khmer_translation');
+        }
       }
     }
   } else if (code !== 'zh' && code !== 'ja' && code !== 'ko') {
-    if (CJK_KANA_HANGUL_RE.test(trans)) {
+    if (CJK_KANA_HANGUL_RE.test(transForCjkCheck)) {
       reasons.push('untranslated_cjk');
     }
     if (src && trans === src && /[a-zA-Z]{4,}/.test(src)) {
@@ -299,6 +329,7 @@ module.exports = {
   normalizeKhmerUnicode,
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
+  isSoundEffectCue,
   cleanHardsubOcrText,
   hasHardsubAdWatermark,
   isLikelyOcrNoiseSegment
