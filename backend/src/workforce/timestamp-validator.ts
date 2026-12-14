@@ -1,0 +1,237 @@
+import { TimestampIssue, TimestampProposal } from './workforce.types';
+
+export interface CueLike {
+  index?: number;
+  startMs: number;
+  endMs: number;
+  startTime?: string;
+  endTime?: string;
+  text?: string;
+  translatedText?: string;
+}
+
+export interface TimestampValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+const MIN_CUE_DURATION_MS = 250;
+const MAX_CUE_DURATION_MS = 12000;
+const MAX_KHMER_CHARS_PER_SEC = 28;
+
+/**
+ * Deterministically validate any proposed timestamp change (AI or user) before accepting it.
+ * Guarantees:
+ *  - No negative timestamps
+ *  - End time strictly greater than start time (>= 250ms)
+ *  - No unintended overlap with neighboring cues
+ *  - Non-empty evidence/reason required (never blindly trust AI timestamps)
+ */
+export function validateTimestampProposal(
+  cues: CueLike[],
+  cueIndex: number,
+  proposedStartMs: number,
+  proposedEndMs: number,
+  options: { reason?: string; evidence?: string; maxDurationSec?: number } = {}
+): TimestampValidationResult {
+  if (!Array.isArray(cues) || cueIndex < 0 || cueIndex >= cues.length) {
+    return { valid: false, error: 'Invalid cue index' };
+  }
+  if (!Number.isFinite(proposedStartMs) || !Number.isFinite(proposedEndMs)) {
+    return { valid: false, error: 'Timestamps must be finite numbers' };
+  }
+  if (proposedStartMs < 0 || proposedEndMs < 0) {
+    return { valid: false, error: 'Negative timestamps are not allowed' };
+  }
+  if (proposedEndMs <= proposedStartMs) {
+    return { valid: false, error: 'End timestamp must be strictly greater than start timestamp' };
+  }
+  const dur = proposedEndMs - proposedStartMs;
+  if (dur < MIN_CUE_DURATION_MS) {
+    return { valid: false, error: `Duration ${dur}ms is shorter than minimum ${MIN_CUE_DURATION_MS}ms` };
+  }
+  if (dur > MAX_CUE_DURATION_MS) {
+    return { valid: false, error: `Duration ${dur}ms exceeds maximum ${MAX_CUE_DURATION_MS}ms` };
+  }
+  if (options.maxDurationSec && options.maxDurationSec > 0 && proposedEndMs > options.maxDurationSec * 1000 + 500) {
+    return { valid: false, error: 'Proposed end timestamp exceeds media duration' };
+  }
+
+  // Require explicit evidence/reason so AI cannot arbitrarily shift timestamps without justification
+  const reason = String(options.reason || '').trim();
+  const evidence = String(options.evidence || '').trim();
+  if (!reason && !evidence) {
+    return { valid: false, error: 'Insufficient evidence: timestamp correction requires a reason or audio/timing evidence' };
+  }
+
+  // Prevent unintended overlap with previous or next cue
+  if (cueIndex > 0) {
+    const prev = cues[cueIndex - 1];
+    if (prev && Number.isFinite(prev.endMs) && proposedStartMs < prev.endMs) {
+      return {
+        valid: false,
+        error: `Proposed start (${proposedStartMs}ms) overlaps previous cue #${cueIndex} end (${prev.endMs}ms)`
+      };
+    }
+  }
+  if (cueIndex < cues.length - 1) {
+    const next = cues[cueIndex + 1];
+    if (next && Number.isFinite(next.startMs) && proposedEndMs > next.startMs) {
+      return {
+        valid: false,
+        error: `Proposed end (${proposedEndMs}ms) overlaps next cue #${cueIndex + 2} start (${next.startMs}ms)`
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Run deterministic Timestamp QA across all cues (separate from Translation QA).
+ * Checks negative timestamps, inverted spans, out-of-order dialogue, overlaps,
+ * duration bounds, and whether Khmer text fits the available display duration.
+ */
+export function auditCuesTimestampQa(cues: CueLike[]): {
+  issues: TimestampIssue[];
+  proposals: TimestampProposal[];
+} {
+  const list = Array.isArray(cues) ? cues : [];
+  const issues: TimestampIssue[] = [];
+  const proposals: TimestampProposal[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const startMs = Number(c.startMs);
+    const endMs = Number(c.endMs);
+    const dur = endMs - startMs;
+
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs < 0) {
+      issues.push({
+        cueIndex: i,
+        severity: 'error',
+        type: 'negative',
+        message: `Cue #${i + 1} has negative or invalid timestamp (${startMs}ms -> ${endMs}ms)`,
+        startMs: Number.isFinite(startMs) ? startMs : 0,
+        endMs: Number.isFinite(endMs) ? endMs : 0
+      });
+      continue;
+    }
+
+    if (endMs <= startMs) {
+      issues.push({
+        cueIndex: i,
+        severity: 'error',
+        type: 'inverted',
+        message: `Cue #${i + 1} end time (${endMs}ms) does not exceed start time (${startMs}ms)`,
+        startMs,
+        endMs
+      });
+      const nextStart = i < list.length - 1 ? Number(list[i + 1].startMs) : startMs + 1500;
+      const safeEnd = Math.min(startMs + 1200, nextStart > startMs + 300 ? nextStart - 20 : startMs + 400);
+      const check = validateTimestampProposal(list, i, startMs, safeEnd, {
+        reason: 'Repair inverted timestamp span',
+        evidence: 'Deterministic endMs <= startMs check'
+      });
+      if (check.valid) {
+        proposals.push({
+          id: `ts_prop_${i}_inverted`,
+          cueIndex: i,
+          originalStartMs: startMs,
+          originalEndMs: endMs,
+          proposedStartMs: startMs,
+          proposedEndMs: safeEnd,
+          reason: 'Repair inverted timestamp span',
+          evidence: 'Deterministic check: end time must exceed start time',
+          source: 'deterministic_qa',
+          status: 'proposed',
+          createdAt: nowIso
+        });
+      }
+      continue;
+    }
+
+    if (i > 0) {
+      const prev = list[i - 1];
+      if (startMs < Number(prev.startMs)) {
+        issues.push({
+          cueIndex: i,
+          severity: 'error',
+          type: 'out_of_order',
+          message: `Cue #${i + 1} starts (${startMs}ms) before previous cue #${i} (${prev.startMs}ms)`,
+          startMs,
+          endMs
+        });
+      } else if (startMs < Number(prev.endMs)) {
+        const overlapMs = Number(prev.endMs) - startMs;
+        issues.push({
+          cueIndex: i,
+          severity: 'error',
+          type: 'overlap',
+          message: `Cue #${i + 1} overlaps cue #${i} by ${overlapMs}ms`,
+          startMs,
+          endMs
+        });
+        const proposedStart = Number(prev.endMs) + 20;
+        const proposedEnd = Math.max(endMs, proposedStart + 350);
+        const check = validateTimestampProposal(list, i, proposedStart, proposedEnd, {
+          reason: `Resolve ${overlapMs}ms overlap with cue #${i}`,
+          evidence: 'Deterministic overlap detection'
+        });
+        if (check.valid) {
+          proposals.push({
+            id: `ts_prop_${i}_overlap`,
+            cueIndex: i,
+            originalStartMs: startMs,
+            originalEndMs: endMs,
+            proposedStartMs: proposedStart,
+            proposedEndMs: proposedEnd,
+            reason: `Resolve ${overlapMs}ms overlap with cue #${i}`,
+            evidence: `Previous cue #${i} ends at ${prev.endMs}ms`,
+            source: 'deterministic_qa',
+            status: 'proposed',
+            createdAt: nowIso
+          });
+        }
+      }
+    }
+
+    if (dur < MIN_CUE_DURATION_MS) {
+      issues.push({
+        cueIndex: i,
+        severity: 'error',
+        type: 'too_short',
+        message: `Cue #${i + 1} duration is too short (${dur}ms < ${MIN_CUE_DURATION_MS}ms)`,
+        startMs,
+        endMs
+      });
+    } else if (dur > MAX_CUE_DURATION_MS) {
+      issues.push({
+        cueIndex: i,
+        severity: 'warning',
+        type: 'too_long',
+        message: `Cue #${i + 1} duration is unusually long (${(dur / 1000).toFixed(1)}s)`,
+        startMs,
+        endMs
+      });
+    }
+
+    const kmText = String(c.translatedText || '').trim();
+    if (kmText.length >= 16 && dur > 0) {
+      const cps = kmText.length / (dur / 1000);
+      if (cps > MAX_KHMER_CHARS_PER_SEC) {
+        issues.push({
+          cueIndex: i,
+          severity: 'warning',
+          type: 'reading_speed',
+          message: `Cue #${i + 1} Khmer text (${kmText.length} chars) is dense for ${(dur / 1000).toFixed(1)}s window (${cps.toFixed(1)} chars/s)`,
+          startMs,
+          endMs
+        });
+      }
+    }
+  }
+
+  return { issues, proposals };
+}

@@ -7,6 +7,7 @@ import { AppModule } from './app.module';
 import { BrowserService } from './browser/browser.service';
 import { WsHubService } from './events/ws-hub.service';
 import { TranslationService } from './translation/translation.service';
+import { WorkforceService } from './workforce/workforce.service';
 import { getStudioAuthToken } from './security/security.config';
 import { createProtectedOutputsHandler, createSecurityMiddleware } from './security/security.middleware';
 import { SafeExceptionFilter } from './security/safe-exception.filter';
@@ -39,6 +40,7 @@ export function configureApp(app: INestApplication) {
   const wsHub = app.get(WsHubService);
   const browserService = app.get(BrowserService);
   const translationService = app.get(TranslationService);
+  const workforceService = app.get(WorkforceService);
 
   wsHub.onClientConnected = (socket) => {
     wsHub.sendToSocket(socket, {
@@ -47,7 +49,8 @@ export function configureApp(app: INestApplication) {
         browser: browserService.getStatus(),
         languages: translationService.getLanguages(),
         jobs: translationService.getAllJobs().map((j: any) => sanitizeJobForClient(j)),
-        logs: wsHub.getLogs()
+        logs: wsHub.getLogs(),
+        workforce: workforceService.getSnapshot()
       }
     });
   };

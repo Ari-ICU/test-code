@@ -26,7 +26,8 @@ import {
   Trash2,
   HelpCircle,
   PanelLeft,
-  Scissors
+  Scissors,
+  Bot
 } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
@@ -39,6 +40,11 @@ import { StudioMediaSidebar } from '@/components/studio/StudioMediaSidebar';
 import { StudioVideoPlayer } from '@/components/studio/StudioVideoPlayer';
 import { StudioTimeline } from '@/components/studio/StudioTimeline';
 import { StudioSubtitleEditor } from '@/components/studio/StudioSubtitleEditor';
+import {
+  StudioWorkforcePanel,
+  WorkforceSnapshotData,
+  getStatusBadgeClasses
+} from '@/components/studio/StudioWorkforcePanel';
 import { StudioCue, formatMsToSrtShort } from '@/components/studio/types';
 
 interface SubtitleCue {
@@ -334,7 +340,25 @@ export default function DashboardPage() {
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [repairingTiming, setRepairingTiming] = useState(false);
-  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [showWorkforcePanel, setShowWorkforcePanel] = useState(false);
+  const [workforceSnapshot, setWorkforceSnapshot] = useState<WorkforceSnapshotData | null>(null);
+  const [workforceBusy, setWorkforceBusy] = useState(false);
+
+  const fetchWorkforceState = async () => {
+    try {
+      const res = await fetch('/api/workforce/state', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setWorkforceSnapshot(data);
+      }
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    fetchWorkforceState();
+  }, []);
 
   // ---------- Subtitle sync engine ----------
   // Latest values mirrored into refs so the animation-frame loop never reads stale state
@@ -495,6 +519,7 @@ export default function DashboardPage() {
             const { type, payload } = JSON.parse(event.data);
             if (type === 'init') {
               if (payload.browser) setBrowserStatus(payload.browser);
+              if (payload.workforce) setWorkforceSnapshot(payload.workforce);
               if (Array.isArray(payload.jobs) && payload.jobs.length > 0) {
                 const activeOrLastJob = payload.jobs.find((j: any) => j.status === 'running') || payload.jobs[0];
                 if (activeOrLastJob) {
@@ -502,6 +527,18 @@ export default function DashboardPage() {
                   setIsTranslating(activeOrLastJob.status === 'running' || activeOrLastJob.status === 'starting');
                 }
               }
+            } else if (
+              type === 'employee_status_changed' ||
+              type === 'employee_task_started' ||
+              type === 'employee_progress' ||
+              type === 'employee_task_completed' ||
+              type === 'employee_task_failed' ||
+              type === 'translation_batch_completed' ||
+              type === 'review_batch_completed' ||
+              type === 'timestamp_issue_found' ||
+              type === 'qa_approval_updated'
+            ) {
+              fetchWorkforceState();
             } else if (type === 'browser_status') {
               setBrowserStatus(payload);
             } else if (type === 'models_updated') {
@@ -1498,16 +1535,23 @@ export default function DashboardPage() {
     updated[index] = { ...updated[index], translatedText: newTranslated };
     setCurrentJob({ ...currentJob, cues: updated });
     setSaveState('saving');
+    setSaveError(null);
 
     try {
-      await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
+      const res = await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ cues: updated })
       });
-    } catch (_) {
-    } finally {
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.message || `Save rejected (${res.status})`);
+      }
       setSaveState('saved');
+    } catch (err: any) {
+      setSaveState('error');
+      setSaveError(err?.message || 'Failed to save subtitle changes');
     }
   };
 
@@ -1528,15 +1572,78 @@ export default function DashboardPage() {
     updated[index] = target;
     setCurrentJob({ ...currentJob, cues: updated });
     setSaveState('saving');
+    setSaveError(null);
     try {
-      await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
+      const res = await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ cues: updated })
       });
-    } catch (_) {
-    } finally {
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.message || `Save rejected (${res.status})`);
+      }
       setSaveState('saved');
+    } catch (err: any) {
+      setSaveState('error');
+      setSaveError(err?.message || 'Failed to save timestamp');
+    }
+  };
+
+  const handleWorkforceVerify = async () => {
+    setWorkforceBusy(true);
+    try {
+      const res = await fetch('/api/workforce/models/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ refresh: true })
+      });
+      await parseJsonSafely(res, 'Model verification failed');
+      await fetchWorkforceState();
+    } catch (err: any) {
+      showPopup('Model Verification Failed', err?.message || 'Could not verify models', 'error');
+    } finally {
+      setWorkforceBusy(false);
+    }
+  };
+
+  const handleWorkforceConfig = async (cfg: { translatorModel?: string; reviewerModel?: string; explicitFallbackModel?: string | null }) => {
+    setWorkforceBusy(true);
+    try {
+      const res = await fetch('/api/workforce/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(cfg)
+      });
+      await parseJsonSafely(res, 'Could not update workforce config');
+      await handleWorkforceVerify();
+    } catch (err: any) {
+      showPopup('Config Update Failed', err?.message || 'Could not update model config', 'error');
+    } finally {
+      setWorkforceBusy(false);
+    }
+  };
+
+  const handleWorkforceAction = async (endpoint: string, body?: any) => {
+    if (!currentJob?.id) return;
+    setWorkforceBusy(true);
+    try {
+      const res = await fetch(`/api/workforce/jobs/${currentJob.id}/${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: body ? JSON.stringify(body) : '{}'
+      });
+      await parseJsonSafely(res, 'Workforce action failed');
+      await fetchWorkforceState();
+      await handleSyncJobs();
+    } catch (err: any) {
+      showPopup('AI Workforce Error', err?.message || 'Workforce request failed', 'error');
+    } finally {
+      setWorkforceBusy(false);
     }
   };
 
@@ -1845,9 +1952,12 @@ export default function DashboardPage() {
                   {currentJob?.fileName || selectedFile?.name || 'Untitled Project'}
                 </span>
                 <span
+                  title={saveError || undefined}
                   className={`text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 ${
                     jobRunning
                       ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : saveState === 'error'
+                      ? 'bg-red-500/15 border-red-500/40 text-red-300'
                       : saveState === 'saving'
                       ? 'bg-blue-500/15 border-blue-500/35 text-blue-300'
                       : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
@@ -1855,6 +1965,8 @@ export default function DashboardPage() {
                 >
                   {jobRunning
                     ? `Translating ${currentJob?.percent || 0}%`
+                    : saveState === 'error'
+                    ? 'Save failed'
                     : saveState === 'saving'
                     ? 'Saving...'
                     : 'Saved'}
@@ -1922,6 +2034,38 @@ export default function DashboardPage() {
               )}
             </div>
           )}
+
+          {/* AI Workforce Toggle with Dual Live Status Dots */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowWorkforcePanel((prev) => !prev);
+              setShowReelPanel(false);
+            }}
+            title="Open AI Workforce Dashboard (Gemini Translator & Gemini Pro Reviewer)"
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded border text-[11px] font-medium transition-colors ${
+              showWorkforcePanel
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                : 'bg-[#1f2229] hover:bg-[#262a33] text-zinc-200 border-[#2a2e37]'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden sm:inline">AI Workforce</span>
+            <span className="flex items-center gap-1 ml-0.5">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  getStatusBadgeClasses(workforceSnapshot?.employees?.gemini_translator?.status || 'IDLE').dot
+                }`}
+                title={`Translator: ${workforceSnapshot?.employees?.gemini_translator?.status || 'IDLE'}`}
+              />
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  getStatusBadgeClasses(workforceSnapshot?.employees?.gemini_pro_reviewer?.status || 'IDLE').dot
+                }`}
+                title={`Reviewer: ${workforceSnapshot?.employees?.gemini_pro_reviewer?.status || 'IDLE'}`}
+              />
+            </span>
+          </button>
 
           {/* Gemini Connection Indicator */}
           <div
@@ -2346,8 +2490,23 @@ export default function DashboardPage() {
             />
           </div>
 
-          {/* Right Sidebar: Subtitle Editor OR Smart 9:16 Reel / Split Parts Drawer */}
-          {!showReelPanel ? (
+          {/* Right Sidebar: AI Workforce OR Subtitle Editor OR Smart 9:16 Reel / Split Parts Drawer */}
+          {showWorkforcePanel ? (
+            <StudioWorkforcePanel
+              snapshot={workforceSnapshot}
+              currentJobId={currentJob?.id || null}
+              busy={workforceBusy}
+              onClose={() => setShowWorkforcePanel(false)}
+              onVerifyModels={handleWorkforceVerify}
+              onUpdateConfig={handleWorkforceConfig}
+              onStartPipeline={() => handleWorkforceAction('start', { batchSize })}
+              onRunReviewerOnly={() => handleWorkforceAction('review', { batchSize })}
+              onRetryFailed={() => handleWorkforceAction('retry', { batchSize })}
+              onCancelPipeline={() => handleWorkforceAction('cancel')}
+              onApproveProposal={(pid) => handleWorkforceAction(`proposals/${pid}/approve`)}
+              onRejectProposal={(pid) => handleWorkforceAction(`proposals/${pid}/reject`)}
+            />
+          ) : !showReelPanel ? (
             <StudioSubtitleEditor
               cueListRef={cueListRef}
               cues={normalizedStudioCues}

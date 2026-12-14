@@ -1,0 +1,662 @@
+'use client';
+
+import React, { useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  Check,
+  CheckCircle2,
+  Clock,
+  Cpu,
+  Layers,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  X
+} from 'lucide-react';
+import { Progress } from '@/components/ui/progress';
+
+export type EmployeeStatus =
+  | 'IDLE'
+  | 'CONNECTING'
+  | 'WORKING'
+  | 'REVIEWING'
+  | 'COMPLETED'
+  | 'ERROR'
+  | 'PAUSED'
+  | 'WAITING'
+  | 'UNAVAILABLE';
+
+export interface EmployeeCardData {
+  workerId: 'gemini_translator' | 'gemini_pro_reviewer';
+  name: string;
+  role: string;
+  configuredModel: string;
+  actualModel: string | null;
+  connectionStatus: 'connected' | 'disconnected' | 'unavailable';
+  status: EmployeeStatus;
+  currentTask: string | null;
+  currentJobId: string | null;
+  currentBatchIndex: number | null;
+  totalBatches: number;
+  progress: number;
+  completedCount: number;
+  failedCount: number;
+  approvedLines: number;
+  rejectedLines: number;
+  correctedLines: number;
+  timestampIssuesFound: number;
+  lastActivity: string | null;
+  lastError: string | null;
+  unavailableReason: string | null;
+}
+
+export interface WorkforceSnapshotData {
+  employees: {
+    gemini_translator: EmployeeCardData;
+    gemini_pro_reviewer: EmployeeCardData;
+  };
+  modelConfig: {
+    translatorModel: string;
+    reviewerModel: string;
+    explicitFallbackModel: string | null;
+  };
+  discoveredModels: Array<{
+    value: string;
+    label: string;
+    name: string;
+    badge?: string;
+    isPro?: boolean;
+  }>;
+  modelDiscoverySource: string;
+  activeJobId: string | null;
+  jobs: Record<
+    string,
+    {
+      jobId: string;
+      fileName: string;
+      approvalStatus: string;
+      batches: Array<{
+        batchIndex: number;
+        totalBatches: number;
+        startCueIndex: number;
+        endCueIndex: number;
+        stage: string;
+        translatedCount: number;
+        approvedCount: number;
+        rejectedCount: number;
+        correctedCount: number;
+        timestampIssuesCount: number;
+        lastError: string | null;
+      }>;
+      translationFindings: Array<{
+        id: string;
+        cueIndex: number;
+        severity: string;
+        category: string;
+        message: string;
+        originalChinese: string;
+        originalKhmer: string;
+        suggestedKhmer?: string;
+        applied: boolean;
+      }>;
+      timestampIssues: Array<{
+        cueIndex: number;
+        severity: string;
+        type: string;
+        message: string;
+        startMs: number;
+        endMs: number;
+      }>;
+      timestampProposals: Array<{
+        id: string;
+        cueIndex: number;
+        originalStartMs: number;
+        originalEndMs: number;
+        proposedStartMs: number;
+        proposedEndMs: number;
+        reason: string;
+        evidence: string;
+        status: 'proposed' | 'accepted' | 'rejected';
+        validationError?: string;
+      }>;
+    }
+  >;
+  activityLog: Array<{
+    id: string;
+    timestamp: string;
+    event: string;
+    workerId: string;
+    role: string;
+    model: string | null;
+    status: string;
+    message: string;
+  }>;
+}
+
+export function getStatusBadgeClasses(status: EmployeeStatus): { pill: string; dot: string } {
+  switch (status) {
+    case 'CONNECTING':
+      return { pill: 'bg-blue-500/15 text-blue-300 border-blue-500/35', dot: 'bg-blue-400 animate-pulse' };
+    case 'WORKING':
+      return { pill: 'bg-amber-500/15 text-amber-300 border-amber-500/35', dot: 'bg-amber-400 animate-pulse' };
+    case 'REVIEWING':
+      return { pill: 'bg-purple-500/15 text-purple-300 border-purple-500/35', dot: 'bg-purple-400 animate-pulse' };
+    case 'COMPLETED':
+      return { pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400' };
+    case 'ERROR':
+    case 'UNAVAILABLE':
+      return { pill: 'bg-red-500/15 text-red-300 border-red-500/35', dot: 'bg-red-400' };
+    case 'PAUSED':
+      return { pill: 'bg-zinc-600/20 text-zinc-300 border-zinc-500/35', dot: 'bg-zinc-400' };
+    case 'WAITING':
+      return { pill: 'bg-slate-600/20 text-slate-300 border-slate-500/35', dot: 'bg-slate-400' };
+    case 'IDLE':
+    default:
+      return { pill: 'bg-zinc-700/30 text-zinc-400 border-zinc-600/40', dot: 'bg-zinc-500' };
+  }
+}
+
+function getBatchStageLabel(stage: string): { label: string; cls: string } {
+  switch (stage) {
+    case 'translating':
+      return { label: 'Translating', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
+    case 'translation_completed':
+      return { label: 'Translation completed', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35' };
+    case 'reviewing':
+      return { label: 'Reviewing', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
+    case 'changes_requested':
+      return { label: 'Changes requested', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
+    case 'rechecking':
+      return { label: 'Rechecking', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
+    case 'approved':
+      return { label: 'Approved', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
+    case 'failed':
+      return { label: 'Failed', cls: 'bg-red-500/15 text-red-300 border-red-500/35' };
+    default:
+      return { label: 'Waiting', cls: 'bg-zinc-700/30 text-zinc-400 border-zinc-600/40' };
+  }
+}
+
+function formatShortTime(iso: string | null): string {
+  if (!iso) return 'Never';
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch (_) {
+    return iso;
+  }
+}
+
+interface StudioWorkforcePanelProps {
+  snapshot: WorkforceSnapshotData | null;
+  currentJobId: string | null;
+  busy: boolean;
+  onClose: () => void;
+  onVerifyModels: () => void;
+  onUpdateConfig: (cfg: { translatorModel?: string; reviewerModel?: string; explicitFallbackModel?: string | null }) => void;
+  onStartPipeline: () => void;
+  onRunReviewerOnly: () => void;
+  onRetryFailed: () => void;
+  onCancelPipeline: () => void;
+  onApproveProposal: (proposalId: string) => void;
+  onRejectProposal: (proposalId: string) => void;
+}
+
+export function StudioWorkforcePanel({
+  snapshot,
+  currentJobId,
+  busy,
+  onClose,
+  onVerifyModels,
+  onUpdateConfig,
+  onStartPipeline,
+  onRunReviewerOnly,
+  onRetryFailed,
+  onCancelPipeline,
+  onApproveProposal,
+  onRejectProposal
+}: StudioWorkforcePanelProps) {
+  const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>('queue');
+
+  const translator = snapshot?.employees?.gemini_translator;
+  const reviewer = snapshot?.employees?.gemini_pro_reviewer;
+  const jobState = currentJobId ? snapshot?.jobs?.[currentJobId] : undefined;
+  const isRunning =
+    translator?.status === 'WORKING' ||
+    reviewer?.status === 'REVIEWING' ||
+    jobState?.approvalStatus === 'in_progress';
+
+  const transStyle = getStatusBadgeClasses(translator?.status || 'IDLE');
+  const revStyle = getStatusBadgeClasses(reviewer?.status || 'IDLE');
+
+  return (
+    <aside className="w-full lg:w-[430px] xl:w-[470px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
+      {/* Header */}
+      <div className="h-9 px-3 border-b border-[#2a2e37] bg-[#15171c] flex items-center justify-between gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2">
+          <Bot className="w-3.5 h-3.5 text-amber-400" />
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-200">
+            AI Workforce
+          </span>
+          {jobState?.approvalStatus && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#1f2229] border border-[#2a2e37] text-zinc-300 capitalize">
+              {jobState.approvalStatus.replace(/_/g, ' ')}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onVerifyModels}
+            disabled={busy}
+            title="Discover and verify live models from connected Gemini browser"
+            className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[10px] font-medium text-zinc-200 disabled:opacity-40"
+          >
+            <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
+            Verify Models
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close AI Workforce panel"
+            className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#262a33]"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+        {/* Workflow Stepper */}
+        <div className="rounded-md bg-[#121316] border border-[#2a2e37] px-2.5 py-2 flex items-center justify-between text-[10px] text-zinc-400 overflow-x-auto gap-1.5">
+          <span className={translator?.status === 'WORKING' ? 'text-amber-300 font-semibold' : translator?.status === 'COMPLETED' ? 'text-emerald-400' : ''}>
+            1. Gemini Translator
+          </span>
+          <span className="text-zinc-600">-&gt;</span>
+          <span className={reviewer?.status === 'REVIEWING' ? 'text-purple-300 font-semibold' : reviewer?.status === 'COMPLETED' ? 'text-emerald-400' : ''}>
+            2. Pro Reviewer
+          </span>
+          <span className="text-zinc-600">-&gt;</span>
+          <span className={(jobState?.timestampIssues?.length || 0) === 0 && jobState ? 'text-emerald-400' : ''}>
+            3. Timing QA
+          </span>
+          <span className="text-zinc-600">-&gt;</span>
+          <span className={jobState?.approvalStatus === 'approved' ? 'text-emerald-400 font-semibold' : ''}>
+            4. Approved
+          </span>
+        </div>
+
+        {/* Action Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!isRunning ? (
+            <>
+              <button
+                type="button"
+                onClick={onStartPipeline}
+                disabled={!currentJobId || busy}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-40 transition-colors"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                Run Full Pipeline
+              </button>
+              <button
+                type="button"
+                onClick={onRunReviewerOnly}
+                disabled={!currentJobId || busy}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-200 font-medium text-[11px] disabled:opacity-40 transition-colors"
+              >
+                <ShieldCheck className="w-3 h-3 text-purple-400" />
+                Review Drafts
+              </button>
+              <button
+                type="button"
+                onClick={onRetryFailed}
+                disabled={!currentJobId || busy}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-300 text-[11px] disabled:opacity-40 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Retry Failed
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={onCancelPipeline}
+              className="inline-flex items-center gap-1.5 h-7 px-3 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-medium text-[11px]"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              Cancel Workforce Run
+            </button>
+          )}
+        </div>
+
+        {/* Employee 1 Card: Gemini Translator */}
+        <div className="rounded-lg bg-[#121316] border border-[#2a2e37] p-3 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-amber-400" />
+                <span className="text-xs font-semibold text-zinc-100">
+                  {translator?.name || 'Gemini Translator'}
+                </span>
+              </div>
+              <div className="text-[10px] text-zinc-500 mt-0.5">
+                Role: Translator · Model:{' '}
+                <span className="font-mono text-zinc-300">
+                  {translator?.actualModel || 'Not verified'}
+                </span>
+              </div>
+            </div>
+            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold ${transStyle.pill}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${transStyle.dot}`} />
+              {translator?.status || 'IDLE'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#181a1f] rounded p-2 border border-[#232730]">
+            <div>
+              <span className="text-zinc-500 block">Connection</span>
+              <span className={translator?.connectionStatus === 'connected' ? 'text-emerald-400' : 'text-zinc-400'}>
+                {translator?.connectionStatus || 'disconnected'}
+              </span>
+            </div>
+            <div>
+              <span className="text-zinc-500 block">Completed</span>
+              <span className="font-mono text-zinc-200">{translator?.completedCount ?? 0} lines</span>
+            </div>
+            <div>
+              <span className="text-zinc-500 block">Failed</span>
+              <span className={`font-mono ${(translator?.failedCount || 0) > 0 ? 'text-red-400' : 'text-zinc-400'}`}>
+                {translator?.failedCount ?? 0}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-zinc-400">
+              <span className="truncate">
+                {translator?.currentTask || 'Idle — waiting for translation job'}
+              </span>
+              <span className="font-mono text-zinc-300 ml-2">{translator?.progress ?? 0}%</span>
+            </div>
+            <Progress value={translator?.progress ?? 0} />
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] text-zinc-500">
+            <span>
+              Batch:{' '}
+              {translator?.currentBatchIndex !== null && translator?.currentBatchIndex !== undefined
+                ? `${translator.currentBatchIndex + 1}/${translator.totalBatches || 1}`
+                : 'None'}
+            </span>
+            <span>Last: {formatShortTime(translator?.lastActivity || null)}</span>
+          </div>
+
+          {translator?.lastError && (
+            <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+              <span>{translator.lastError}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Employee 2 Card: Gemini Pro Reviewer */}
+        <div className="rounded-lg bg-[#121316] border border-[#2a2e37] p-3 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
+                <span className="text-xs font-semibold text-zinc-100">
+                  {reviewer?.name || 'Gemini Pro Reviewer'}
+                </span>
+              </div>
+              <div className="text-[10px] text-zinc-500 mt-0.5">
+                Role: Senior QA Reviewer · Model:{' '}
+                <span className="font-mono text-zinc-300">
+                  {reviewer?.actualModel || 'Unavailable'}
+                </span>
+              </div>
+            </div>
+            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold ${revStyle.pill}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${revStyle.dot}`} />
+              {reviewer?.status || 'IDLE'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5 text-[10px] bg-[#181a1f] rounded p-2 border border-[#232730]">
+            <div>
+              <span className="text-zinc-500 block">Approved</span>
+              <span className="font-mono text-emerald-400">{reviewer?.approvedLines ?? 0}</span>
+            </div>
+            <div>
+              <span className="text-zinc-500 block">Corrected</span>
+              <span className="font-mono text-amber-300">{reviewer?.correctedLines ?? 0}</span>
+            </div>
+            <div>
+              <span className="text-zinc-500 block">Rejected</span>
+              <span className="font-mono text-red-400">{reviewer?.rejectedLines ?? 0}</span>
+            </div>
+            <div>
+              <span className="text-zinc-500 block">Timing</span>
+              <span className="font-mono text-purple-300">{reviewer?.timestampIssuesFound ?? 0}</span>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-zinc-400">
+              <span className="truncate">
+                {reviewer?.currentTask || 'Idle — waiting for completed translation batch'}
+              </span>
+              <span className="font-mono text-zinc-300 ml-2">{reviewer?.progress ?? 0}%</span>
+            </div>
+            <Progress value={reviewer?.progress ?? 0} />
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] text-zinc-500">
+            <span>
+              Batch:{' '}
+              {reviewer?.currentBatchIndex !== null && reviewer?.currentBatchIndex !== undefined
+                ? `${reviewer.currentBatchIndex + 1}/${reviewer.totalBatches || 1}`
+                : 'None'}
+            </span>
+            <span>Last: {formatShortTime(reviewer?.lastActivity || null)}</span>
+          </div>
+
+          {reviewer?.unavailableReason && (
+            <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2.5 py-2 space-y-2 text-[10px] text-amber-200">
+              <div className="flex items-start gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+                <span>{reviewer.unavailableReason}</span>
+              </div>
+              {(snapshot?.discoveredModels?.length || 0) > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={snapshot?.modelConfig?.explicitFallbackModel || ''}
+                    onChange={(e) => onUpdateConfig({ explicitFallbackModel: e.target.value || null })}
+                    className="flex-1 h-6 rounded bg-[#121316] border border-[#2a2e37] px-1.5 text-[10px] text-zinc-200"
+                  >
+                    <option value="">No fallback (require Gemini Pro)</option>
+                    {snapshot?.discoveredModels.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        Explicit fallback: {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {reviewer?.lastError && (
+            <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+              <span>{reviewer.lastError}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Sub-Tabs: Batch Queue | Translation QA | Timestamp QA | Activity */}
+        <div className="flex items-center gap-1 border-b border-[#2a2e37] pb-2 text-[10px]">
+          {(
+            [
+              { id: 'queue', label: `Queue (${jobState?.batches?.length || 0})`, icon: Layers },
+              { id: 'translation_qa', label: `Trans QA (${jobState?.translationFindings?.length || 0})`, icon: CheckCircle2 },
+              { id: 'timestamp_qa', label: `Timing QA (${jobState?.timestampIssues?.length || 0})`, icon: Clock },
+              { id: 'activity', label: 'Activity', icon: Activity }
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded font-medium transition-colors ${
+                  activeTab === t.id
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    : 'bg-[#1f2229] text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+              >
+                <Icon className="w-3 h-3" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tab Content */}
+        {activeTab === 'queue' && (
+          <div className="space-y-1.5">
+            {jobState?.batches?.length ? (
+              jobState.batches.map((b) => {
+                const st = getBatchStageLabel(b.stage);
+                return (
+                  <div
+                    key={b.batchIndex}
+                    className="rounded bg-[#121316] border border-[#2a2e37] px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div>
+                      <div className="font-medium text-zinc-200">
+                        Batch #{b.batchIndex + 1}{' '}
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          (Lines {b.startCueIndex + 1}-{b.endCueIndex + 1})
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-zinc-500">
+                        Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
+                      </div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded border text-[10px] font-medium ${st.cls}`}>
+                      {st.label}
+                    </span>
+                  </div>
+                );
+              })
+            ) : (
+              <p className="text-[11px] text-zinc-500 py-4 text-center">
+                No active batches yet. Click Run Full Pipeline or Review Drafts.
+              </p>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'translation_qa' && (
+          <div className="space-y-1.5">
+            {jobState?.translationFindings?.length ? (
+              jobState.translationFindings.map((f) => (
+                <div key={f.id} className="rounded bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] text-amber-300">Cue #{f.cueIndex + 1}</span>
+                    <span className={`text-[10px] ${f.applied ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {f.applied ? 'Applied' : 'Needs Review'}
+                    </span>
+                  </div>
+                  <div className="text-zinc-400 text-[10px]">{f.message}</div>
+                  {f.suggestedKhmer && (
+                    <div className="font-khmer text-zinc-100 bg-[#181a1f] rounded px-2 py-1 border border-[#232730]">
+                      {f.suggestedKhmer}
+                    </div>
+                  )}
+                </div>
+              ))
+            ) : (
+              <p className="text-[11px] text-zinc-500 py-4 text-center">
+                No translation QA findings recorded for this job.
+              </p>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'timestamp_qa' && (
+          <div className="space-y-2">
+            {jobState?.timestampProposals?.length ? (
+              jobState.timestampProposals.map((p) => (
+                <div key={p.id} className="rounded bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] text-purple-300">Cue #{p.cueIndex + 1} Timing Proposal</span>
+                    <span className="text-[10px] capitalize text-zinc-400">{p.status}</span>
+                  </div>
+                  <div className="font-mono text-[10px] text-zinc-300">
+                    {p.originalStartMs}ms-{p.originalEndMs}ms -&gt; {p.proposedStartMs}ms-{p.proposedEndMs}ms
+                  </div>
+                  <div className="text-[10px] text-zinc-400">{p.reason}</div>
+                  {p.validationError && (
+                    <div className="text-[10px] text-red-400">{p.validationError}</div>
+                  )}
+                  {p.status === 'proposed' && (
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onApproveProposal(p.id)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[10px]"
+                      >
+                        <Check className="w-3 h-3" />
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRejectProposal(p.id)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-700/40 hover:bg-zinc-700/60 border border-zinc-600/50 text-zinc-300 text-[10px]"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            ) : (
+              <p className="text-[11px] text-zinc-500 py-4 text-center">
+                No timestamp correction proposals for this job.
+              </p>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'activity' && (
+          <div className="space-y-1 font-mono text-[10px]">
+            {snapshot?.activityLog?.length ? (
+              [...snapshot.activityLog].reverse().slice(0, 25).map((ev) => (
+                <div key={ev.id} className="rounded bg-[#121316] border border-[#232730] px-2 py-1.5 space-y-0.5">
+                  <div className="flex items-center justify-between text-zinc-500">
+                    <span>{ev.event}</span>
+                    <span>{formatShortTime(ev.timestamp)}</span>
+                  </div>
+                  <div className="text-zinc-300 font-sans text-[11px]">{ev.message}</div>
+                </div>
+              ))
+            ) : (
+              <p className="text-[11px] text-zinc-500 py-4 text-center font-sans">
+                No workforce activity recorded yet.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

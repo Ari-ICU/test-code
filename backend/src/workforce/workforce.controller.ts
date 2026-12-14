@@ -1,0 +1,89 @@
+import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { validateJobId } from '../security/path-safety';
+import { WorkforceService } from './workforce.service';
+
+@Controller('api/workforce')
+export class WorkforceController {
+  constructor(private readonly workforceService: WorkforceService) {}
+
+  @Get('state')
+  getState() {
+    return this.workforceService.getSnapshot();
+  }
+
+  @Post('models/verify')
+  @HttpCode(200)
+  async verifyModels(@Body() body?: { refresh?: boolean }) {
+    return await this.workforceService.verifyModels(body?.refresh !== false);
+  }
+
+  @Post('config')
+  @HttpCode(200)
+  updateConfig(
+    @Body()
+    body: {
+      translatorModel?: string;
+      reviewerModel?: string;
+      explicitFallbackModel?: string | null;
+    }
+  ) {
+    return {
+      ok: true,
+      modelConfig: this.workforceService.updateModelConfig(body || {})
+    };
+  }
+
+  @Post('jobs/:jobId/start')
+  @HttpCode(200)
+  async startPipeline(
+    @Param('jobId') jobId: string,
+    @Body() body?: { batchSize?: number; skipTranslationIfPresent?: boolean }
+  ) {
+    const safeId = validateJobId(jobId);
+    const state = await this.workforceService.runWorkforcePipeline(safeId, {
+      batchSize: body?.batchSize,
+      skipTranslationIfPresent: Boolean(body?.skipTranslationIfPresent)
+    });
+    return { ok: true, state };
+  }
+
+  @Post('jobs/:jobId/review')
+  @HttpCode(200)
+  async reviewOnly(@Param('jobId') jobId: string, @Body() body?: { batchSize?: number }) {
+    const safeId = validateJobId(jobId);
+    const state = await this.workforceService.runWorkforcePipeline(safeId, {
+      batchSize: body?.batchSize,
+      skipTranslationIfPresent: true
+    });
+    return { ok: true, state };
+  }
+
+  @Post('jobs/:jobId/retry')
+  @HttpCode(200)
+  async retryFailed(@Param('jobId') jobId: string, @Body() body?: { batchSize?: number }) {
+    const safeId = validateJobId(jobId);
+    const state = await this.workforceService.runWorkforcePipeline(safeId, {
+      batchSize: body?.batchSize,
+      retryOnlyFailed: true
+    });
+    return { ok: true, state };
+  }
+
+  @Post('jobs/:jobId/cancel')
+  @HttpCode(200)
+  cancelPipeline(@Param('jobId') jobId: string) {
+    return this.workforceService.cancelJobWorkforce(validateJobId(jobId));
+  }
+
+  @Post('jobs/:jobId/proposals/:proposalId/approve')
+  @HttpCode(200)
+  approveProposal(@Param('jobId') jobId: string, @Param('proposalId') proposalId: string) {
+    return this.workforceService.approveTimestampProposal(validateJobId(jobId), proposalId);
+  }
+
+  @Post('jobs/:jobId/proposals/:proposalId/reject')
+  @HttpCode(200)
+  rejectProposal(@Param('jobId') jobId: string, @Param('proposalId') proposalId: string) {
+    return this.workforceService.rejectTimestampProposal(validateJobId(jobId), proposalId);
+  }
+}

@@ -1,0 +1,155 @@
+export type EmployeeId = 'gemini_translator' | 'gemini_pro_reviewer';
+
+export type EmployeeRole = 'Translator' | 'Senior QA Reviewer';
+
+export type EmployeeStatus =
+  | 'IDLE'
+  | 'CONNECTING'
+  | 'WORKING'
+  | 'REVIEWING'
+  | 'COMPLETED'
+  | 'ERROR'
+  | 'PAUSED'
+  | 'WAITING'
+  | 'UNAVAILABLE';
+
+export type BatchStage =
+  | 'waiting'
+  | 'translating'
+  | 'translation_completed'
+  | 'reviewing'
+  | 'changes_requested'
+  | 'rechecking'
+  | 'approved'
+  | 'failed';
+
+export interface DiscoveredModel {
+  value: string;
+  label: string;
+  name: string;
+  description?: string;
+  badge?: string;
+  isPro?: boolean;
+}
+
+export interface WorkforceModelConfig {
+  translatorModel: string;
+  reviewerModel: string;
+  explicitFallbackModel: string | null;
+}
+
+export interface EmployeeState {
+  workerId: EmployeeId;
+  name: string;
+  role: EmployeeRole;
+  configuredModel: string;
+  actualModel: string | null;
+  connectionStatus: 'connected' | 'disconnected' | 'unavailable';
+  status: EmployeeStatus;
+  currentTask: string | null;
+  currentJobId: string | null;
+  currentBatchIndex: number | null;
+  totalBatches: number;
+  progress: number;
+  completedCount: number;
+  failedCount: number;
+  approvedLines: number;
+  rejectedLines: number;
+  correctedLines: number;
+  timestampIssuesFound: number;
+  lastActivity: string | null;
+  lastError: string | null;
+  unavailableReason: string | null;
+}
+
+export interface BatchRecord {
+  batchIndex: number;
+  totalBatches: number;
+  startCueIndex: number;
+  endCueIndex: number;
+  cueIds: number[];
+  stage: BatchStage;
+  translatedCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  correctedCount: number;
+  timestampIssuesCount: number;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface TranslationQaFinding {
+  id: string;
+  cueIndex: number;
+  severity: 'error' | 'warning';
+  category: string;
+  message: string;
+  originalChinese: string;
+  originalKhmer: string;
+  suggestedKhmer?: string;
+  applied: boolean;
+  timestamp: string;
+}
+
+export interface TimestampIssue {
+  cueIndex: number;
+  severity: 'error' | 'warning';
+  type: 'negative' | 'inverted' | 'overlap' | 'too_short' | 'too_long' | 'reading_speed' | 'out_of_order';
+  message: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface TimestampProposal {
+  id: string;
+  cueIndex: number;
+  originalStartMs: number;
+  originalEndMs: number;
+  proposedStartMs: number;
+  proposedEndMs: number;
+  reason: string;
+  evidence: string;
+  source: 'reviewer_ai' | 'deterministic_qa';
+  status: 'proposed' | 'accepted' | 'rejected';
+  validationError?: string;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+export interface WorkforceActivityEntry {
+  id: string;
+  timestamp: string;
+  event: string;
+  workerId: EmployeeId | 'system';
+  role: EmployeeRole | 'System';
+  model: string | null;
+  jobId: string | null;
+  batchIndex: number | null;
+  status: EmployeeStatus | string;
+  progress: number;
+  message: string;
+}
+
+export interface JobWorkforceState {
+  jobId: string;
+  fileName: string;
+  approvalStatus: 'pending' | 'in_progress' | 'changes_requested' | 'approved' | 'failed' | 'cancelled';
+  batches: BatchRecord[];
+  translationFindings: TranslationQaFinding[];
+  timestampIssues: TimestampIssue[];
+  timestampProposals: TimestampProposal[];
+  updatedAt: string;
+}
+
+export interface WorkforceSnapshot {
+  employees: {
+    gemini_translator: EmployeeState;
+    gemini_pro_reviewer: EmployeeState;
+  };
+  modelConfig: WorkforceModelConfig;
+  discoveredModels: DiscoveredModel[];
+  modelDiscoverySource: 'live' | 'cache' | 'fallback' | 'none';
+  activeJobId: string | null;
+  jobs: Record<string, JobWorkforceState>;
+  activityLog: WorkforceActivityEntry[];
+}
