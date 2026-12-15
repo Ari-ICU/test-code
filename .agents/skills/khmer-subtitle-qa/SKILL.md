@@ -1,48 +1,47 @@
 ---
 name: khmer-subtitle-qa
 description: >-
-  Audits Khmer Donghua subtitles using both deterministic validators (Unicode
-  integrity, CJK/Thai/Lao/Pinyin leak checks, missing/duplicate lines, duration,
-  overlaps, glossary compliance) and AI-based linguistic review (Khmer grammar,
-  naturalness, pronoun consistency, character names). Explicitly separates
-  deterministic checks from linguistic quality. Use when reviewing Khmer subtitles,
-  running quality checks, or fixing subtitle defects.
+  Audits Khmer Donghua subtitles with configurable QA rules separating blocking
+  errors from warnings, deterministic Unicode/script checks from AI linguistic
+  review, sound-effect handling, intentional overlaps, and reviewer confidence.
+  Use when reviewing Khmer grammar, auditing subtitle quality, or fixing Khmer
+  text defects.
 ---
 
 # Khmer Subtitle Quality Assurance Skill
 
-Combine deterministic structural/script validation with linguistic review. You MUST NOT claim a subtitle is linguistically natural or accurate merely because deterministic Unicode validation passes.
+Run configurable two-layer QA separating deterministic checks from AI linguistic review. You MUST NOT claim a subtitle is linguistically accurate or natural merely because deterministic Unicode validation passes.
 
 ## Activation Conditions
 
 Activate this skill when the user asks to:
 - Review Khmer grammar, naturalness, pronouns, or translation accuracy in subtitles.
-- Check for broken Khmer Unicode, CJK/Thai/Lao/English leaks, missing lines, or duplicate cues.
+- Check for broken Khmer Unicode, CJK/Thai/Lao/Pinyin leaks, missing lines, duplicate cues, or reading-speed issues.
 - Run or debug `detectTranslationIssues`, `autoRepairCuesForExport`, `runFullQualityControl`, or `POST /api/jobs/:jobId/quality-check`.
+
+## Configurable QA Policy
+
+1. **Blocking Errors vs Warnings**:
+   - **Blocking Errors** (MUST block export): corrupt/negative/inverted timestamps, missing translations on spoken cues, CJK/Thai/Lao script leaks, broken Khmer Unicode clusters, malformed SRT/VTT syntax.
+   - **Warnings** (SHOULD be reviewed, MAY be overridden): reading-speed spikes, long lines, minor phrasing polish, justified dual-speaker overlaps.
+2. **Configurable Reading-Speed Thresholds**: Default reading-speed threshold is `28` Khmer chars/sec (`auditCuesTimestampQa` in `timestamp-validator.ts`); callers MAY configure stricter (e.g., `20`–`24` cps for slow drama) or relaxed thresholds for rapid combat bursts.
+3. **Intentional Overlapping Cues**: Unintended overlaps MUST be flagged, while justified simultaneous dual-speaker or on-screen sign overlaps MAY be explicitly permitted when marked/approved.
+4. **Sound Effects Handled Separately**: Non-verbal sound effects (`isSoundEffectCue` in `khmerUtils.js`) MUST be evaluated separately from spoken dialogue so valid SFX tags are not flagged as missing dialogue or reading-speed defects.
 
 ## Two-Layer QA Workflow
 
 ### Layer 1 — Deterministic Validation (Authoritative Gate)
-Run deterministic checks first (`khmerUtils.js`, `subtitleParser.js`, `qualityControl.js`, `timestamp-validator.ts`):
 1. Normalize Khmer Unicode (`normalizeKhmerUnicode`, `cleanTranslatedSubtitleText`).
-2. Detect script leaks (`CJK_KANA_HANGUL_RE`, `FOREIGN_SE_ASIA_RE`), empty lines, duplicate consecutive cues, and meta-label leaks via `detectTranslationIssues`.
-3. Validate glossary term presence (`parseGlossaryEntries`, `runFullQualityControl`).
-4. Validate SRT/VTT syntax, overlaps, reading speed, and duration bounds (`validateSrtContent`, `auditCuesTimestampQa`).
-5. Respect SFX exemptions (`isSoundEffectCue`) so sound-effect cues are not falsely flagged.
+2. Run `detectTranslationIssues`, `parseGlossaryEntries`, `runFullQualityControl` (`qualityControl.js`), and `validateSrtContent` / `validateVttContent` (`subtitleParser.js`).
+3. Run `auditCuesTimestampQa` (`timestamp-validator.ts`) for timing structure and reading speed.
 
-### Layer 2 — AI Linguistic Review (Requires Verified Reviewer or Explicit Fallback)
-When Layer 1 passes (or alongside deterministic findings), evaluate linguistic quality using `references/subtitle-quality-rubric.md`:
-- Natural spoken Cambodian Khmer grammar and flow.
-- Consistent speaker-listener pronouns and rank hierarchy.
-- Character name and cultivation term consistency across cues.
-- Contextual accuracy against the Chinese source (no mistranslations or invented lines).
-- Subtitle readability and concise line length for on-screen reading speed.
+### Layer 2 — AI Linguistic Review
+1. Evaluate grammar, naturalness, pronouns, character names, and meaning fidelity against the 15-point rubric (`references/subtitle-quality-rubric.md`).
+2. Track reviewer confidence (e.g., `high | medium | low` or explicit `UNAVAILABLE` when no verified reviewer ran) and verify every AI-suggested correction with `detectTranslationIssues` before applying.
 
-## Mandatory Constraints
+## Failure Recovery
 
-- You MUST report Layer 1 (deterministic) and Layer 2 (linguistic) results separately.
-- You MUST NOT mark linguistic QA as passed if no reviewer actually evaluated the Khmer meaning and grammar.
-- Any AI-suggested correction MUST pass `detectTranslationIssues` before being applied (matches `workforce.service.ts`).
+- Apply deterministic fixes via `autoRepairCuesForExport` for structural defects; re-translate or manually polish cues that fail linguistic review.
 
 ## References
 
@@ -51,5 +50,5 @@ When Layer 1 passes (or alongside deterministic findings), evaluate linguistic q
 
 ## Completion Criteria
 
-- Zero Layer 1 blocking errors (Unicode, leaks, missing/duplicate lines, overlaps, malformed SRT/VTT).
-- Linguistic findings categorized clearly (grammar, pronoun, terminology, accuracy, readability) with exact cue numbers.
+- Layer 1 (deterministic) and Layer 2 (linguistic + reviewer confidence) results are reported separately.
+- Zero unresolved blocking errors remain before export.

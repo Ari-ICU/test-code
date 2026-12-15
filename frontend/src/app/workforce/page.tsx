@@ -435,8 +435,6 @@ export default function WorkforcePage() {
                 ? `${detection.account.emailMasked} (${detection.account.planLabel})`
                 : null
             }
-            reviewerAccountPlan={detection?.account?.plan || null}
-            reviewerAccountPlanVerified={Boolean(detection?.account?.planVerified)}
             activeBatchCount={jobState?.batches?.length || 0}
             approvedBatchCount={approvedBatches}
           />
@@ -750,40 +748,11 @@ export default function WorkforcePage() {
                             </span>
                           ) : (
                             <>
-                              {(() => {
-                                const isAuto = m.value === 'auto';
-                                const plan = detection?.account?.plan;
-                                const planVer = Boolean(detection?.account?.planVerified);
-                                const label =
-                                  m.tier === 'PRO'
-                                    ? 'PRO'
-                                    : isAuto || m.tier === 'STANDARD'
-                                    ? 'FREE'
-                                    : planVer && plan === 'GOOGLE_AI_ULTRA'
-                                    ? 'ULTRA'
-                                    : planVer && plan === 'GOOGLE_AI_PRO'
-                                    ? 'PRO'
-                                    : planVer && plan === 'GOOGLE_AI_PLUS'
-                                    ? 'PLUS'
-                                    : planVer && plan === 'WORKSPACE_OR_ORGANIZATION'
-                                    ? 'WORKSPACE'
-                                    : planVer && plan === 'FREE'
-                                    ? 'FREE'
-                                    : 'UNKNOWN';
-                                const badgeTier =
-                                  label === 'PRO' || label === 'ULTRA'
-                                    ? 'PRO'
-                                    : label === 'FREE' || label === 'PLUS' || label === 'WORKSPACE'
-                                    ? 'STANDARD'
-                                    : 'UNKNOWN';
-                                return (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(badgeTier)}`}
-                                  >
-                                    {label}
-                                  </span>
-                                );
-                              })()}
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
+                              >
+                                {m.tier || 'UNKNOWN'}
+                              </span>
                               <span
                                 className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
                               >

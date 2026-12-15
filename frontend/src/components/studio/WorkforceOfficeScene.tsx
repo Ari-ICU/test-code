@@ -25,44 +25,13 @@ interface EmployeeDeskProps {
   employee?: EmployeeCardData;
   variant: 'translator' | 'reviewer';
   accountSubtitle?: string | null;
-  accountPlan?: string | null;
-  accountPlanVerified?: boolean;
   compact?: boolean;
-}
-
-function resolveDisplayTierLabel(
-  tier: ModelTier,
-  modelValue: string | null | undefined,
-  accountPlan?: string | null,
-  accountPlanVerified?: boolean
-): { label: string; styleTier: ModelTier } {
-  if (tier === 'PRO') return { label: 'PRO', styleTier: 'PRO' };
-  const isAuto = String(modelValue || '').trim().toLowerCase() === 'auto';
-  if (isAuto) return { label: 'FREE', styleTier: 'STANDARD' };
-  if (tier === 'STANDARD') return { label: 'FREE', styleTier: 'STANDARD' };
-  if (accountPlanVerified && accountPlan) {
-    switch (accountPlan) {
-      case 'GOOGLE_AI_ULTRA':
-        return { label: 'ULTRA', styleTier: 'PRO' };
-      case 'GOOGLE_AI_PRO':
-        return { label: 'PRO', styleTier: 'PRO' };
-      case 'GOOGLE_AI_PLUS':
-        return { label: 'PLUS', styleTier: 'STANDARD' };
-      case 'WORKSPACE_OR_ORGANIZATION':
-        return { label: 'WORKSPACE', styleTier: 'STANDARD' };
-      case 'FREE':
-        return { label: 'FREE', styleTier: 'STANDARD' };
-    }
-  }
-  return { label: 'UNKNOWN', styleTier: 'UNKNOWN' };
 }
 
 function EmployeeDesk({
   employee,
   variant,
   accountSubtitle,
-  accountPlan,
-  accountPlanVerified,
   compact = false
 }: EmployeeDeskProps) {
   const isTranslator = variant === 'translator';
@@ -117,12 +86,6 @@ function EmployeeDesk({
   const displayName = employee?.name || (isTranslator ? 'Gemini Translator' : 'Gemini Pro Reviewer');
   const displayRole = employee?.role || (isTranslator ? 'Translator' : 'Senior QA Reviewer');
   const displayModel = employee?.actualModelName || employee?.actualModel || (isTranslator ? 'Not verified' : 'Unavailable');
-  const tierBadge = resolveDisplayTierLabel(
-    tier,
-    employee?.actualModel || employee?.actualModelName,
-    accountPlan,
-    accountPlanVerified
-  );
 
   return (
     <div
@@ -434,8 +397,8 @@ function EmployeeDesk({
           <span className="font-mono text-zinc-100 bg-[#181b23] px-1.5 py-0.5 rounded border border-[#262b36]">
             {displayModel}
           </span>
-          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tierBadge.styleTier, false)}`}>
-            {tierBadge.label}
+          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}>
+            {tier}
           </span>
           <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(verSource)}`}>
             {verSource}
@@ -496,8 +459,6 @@ interface WorkforceOfficeSceneProps {
   translatorWorkers?: TranslatorPoolMemberData[];
   reviewer?: EmployeeCardData;
   reviewerAccountSubtitle?: string | null;
-  reviewerAccountPlan?: string | null;
-  reviewerAccountPlanVerified?: boolean;
   activeBatchCount?: number;
   approvedBatchCount?: number;
 }
@@ -507,8 +468,6 @@ export function WorkforceOfficeScene({
   translatorWorkers,
   reviewer,
   reviewerAccountSubtitle,
-  reviewerAccountPlan,
-  reviewerAccountPlanVerified,
   activeBatchCount = 0,
   approvedBatchCount = 0
 }: WorkforceOfficeSceneProps) {
@@ -615,8 +574,6 @@ export function WorkforceOfficeScene({
                   employee={cardEmployee}
                   variant="translator"
                   accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
-                  accountPlan={w.plan}
-                  accountPlanVerified={w.planVerified}
                   compact
                 />
               );
@@ -814,8 +771,6 @@ export function WorkforceOfficeScene({
           employee={reviewer}
           variant="reviewer"
           accountSubtitle={reviewerAccountSubtitle}
-          accountPlan={reviewerAccountPlan}
-          accountPlanVerified={reviewerAccountPlanVerified}
         />
       </div>
     </div>
