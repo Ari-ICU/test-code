@@ -6,7 +6,25 @@ const { CdpPageSession, GeminiBrowserController, withChromePortLock, maskEmailAd
 const CHATGPT_URL = 'https://chatgpt.com/';
 
 /**
+ * Returns true only when a visible ChatGPT model label names a specific model
+ * (e.g. "GPT-4o", "4o mini", "o3-mini", "GPT-5", "ChatGPT 4.1") rather than
+ * a generic brand/menu label like "ChatGPT" or "Model".
+ */
+function isSpecificChatGptModelLabel(label) {
+  const text = String(label || '').replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  if (/^(chatgpt|chatgpt\s+web|default|model|choose\s+a?\s*model|select\s+a?\s*model)$/i.test(text)) {
+    return false;
+  }
+  return /\b(gpt[\s-]?\d[\w.-]*|4o[\w-]*|4\.1[\w-]*|4\.5[\w-]*|5(?:\.\d+)?[\w-]*|o1[\w-]*|o3[\w-]*|o4[\w-]*|mini|thinking|instant|turbo)\b/i.test(
+    text
+  );
+}
+
+/**
  * Pure classifier for ChatGPT subscription plan & model from visible DOM signals ONLY.
+ * Strictly separates signed-in status, session health, subscription plan,
+ * selected model label, model detection, and model selection verification.
  * Never fabricates Free/Plus/Pro or verified=true without explicit DOM evidence.
  */
 function classifyChatGptDomSignals(signals) {
@@ -21,8 +39,11 @@ function classifyChatGptDomSignals(signals) {
       plan: 'UNKNOWN',
       planLabel: 'Unknown',
       planVerified: false,
+      selectedModelLabel: null,
       selectedModel: null,
       modelVerified: false,
+      modelSelectionVerified: false,
+      modelDetectionStatus: 'UNKNOWN',
       verificationSource: 'none',
       visibleEvidence: signals?.isChallenge
         ? 'Human verification / Cloudflare challenge visible'
@@ -34,7 +55,7 @@ function classifyChatGptDomSignals(signals) {
   const upgradeText = String(signals.upgradeText || '').toLowerCase();
   const planBadge = String(signals.planBadge || '').trim();
   const planBadgeLower = planBadge.toLowerCase();
-  const modelText = String(signals.modelButtonText || '').trim();
+  const modelText = String(signals.modelButtonText || '').replace(/\s+/g, ' ').trim();
 
   let plan = 'UNKNOWN';
   let planLabel = 'Unknown';
@@ -69,8 +90,17 @@ function classifyChatGptDomSignals(signals) {
     visibleEvidence = upgradeText || "Visible 'free version of ChatGPT' banner";
   }
 
-  const cleanedModel = modelText && !/^chatgpt$/i.test(modelText) ? modelText : modelText || null;
-  const modelVerified = Boolean(cleanedModel);
+  // A generic "ChatGPT" label is NOT proof of a specific model.
+  const hasSpecificModel = isSpecificChatGptModelLabel(modelText);
+  const selectedModelLabel = modelText || null;
+  const selectedModel = hasSpecificModel ? modelText : null;
+  const modelVerified = hasSpecificModel;
+  const modelDetectionStatus = hasSpecificModel
+    ? 'VERIFIED'
+    : selectedModelLabel
+    ? 'WEB_SESSION_DEFAULT'
+    : 'UNKNOWN';
+
   const isRateLimited =
     bodyLower.includes('you have reached our limit of messages') ||
     bodyLower.includes('too many requests in 1 hour');
@@ -81,8 +111,11 @@ function classifyChatGptDomSignals(signals) {
     plan,
     planLabel,
     planVerified,
-    selectedModel: cleanedModel,
+    selectedModelLabel,
+    selectedModel,
     modelVerified,
+    modelSelectionVerified: modelVerified,
+    modelDetectionStatus,
     verificationSource: planVerified || modelVerified ? 'visible_chatgpt_dom' : 'none',
     visibleEvidence
   };
@@ -441,8 +474,11 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       plan: classified.plan,
       planLabel: classified.planLabel,
       planVerified: classified.planVerified,
+      selectedModelLabel: classified.selectedModelLabel,
       selectedModel: classified.selectedModel,
       modelVerified: classified.modelVerified,
+      modelSelectionVerified: classified.modelSelectionVerified,
+      modelDetectionStatus: classified.modelDetectionStatus,
       verificationSource: classified.verificationSource === 'visible_chatgpt_dom' ? 'visible_account_subscription' : 'none',
       visibleEvidence: classified.visibleEvidence,
       lastCheckedAt: nowIso
@@ -488,17 +524,23 @@ class ChatGPTBrowserController extends GeminiBrowserController {
         model: null,
         requestedModel: requestedModel || null,
         observedModel: null,
-        observedLabel: null,
+        observedLabel: classified.selectedModelLabel,
+        modelDetectionStatus: classified.modelDetectionStatus,
         error: `ChatGPT browser session is not ready (${classified.sessionHealth})`
       };
     }
+    const requestedMatchesObserved =
+      Boolean(classified.modelVerified && classified.selectedModel) &&
+      (!requestedModel ||
+        classified.selectedModel.toLowerCase().includes(String(requestedModel).toLowerCase()));
     return {
       success: true,
-      verified: classified.modelVerified,
-      model: classified.selectedModel || 'UNKNOWN',
-      requestedModel: requestedModel || classified.selectedModel || 'UNKNOWN',
+      verified: requestedMatchesObserved,
+      model: classified.selectedModel || classified.modelDetectionStatus,
+      requestedModel: requestedModel || classified.selectedModel || classified.modelDetectionStatus,
       observedModel: classified.selectedModel,
-      observedLabel: classified.selectedModel,
+      observedLabel: classified.selectedModelLabel,
+      modelDetectionStatus: classified.modelDetectionStatus,
       error: null
     };
   }

@@ -38,7 +38,7 @@ export type ModelTier = 'PRO' | 'STANDARD' | 'UNKNOWN';
 export type VerificationSource = 'LIVE' | 'CACHE' | 'UNVERIFIED';
 
 export interface EmployeeCardData {
-  workerId: 'gemini_translator' | 'gemini_pro_reviewer';
+  workerId: 'gemini_translator' | 'gemini_pro_reviewer' | 'chatgpt_reviewer';
   name: string;
   role: string;
   configuredModel: string;
@@ -67,6 +67,9 @@ export interface EmployeeCardData {
   lastActivity: string | null;
   lastError: string | null;
   unavailableReason: string | null;
+  sessionHealth?: string;
+  modelDetectionStatus?: string;
+  retryCount?: number;
 }
 
 export interface DiscoveredModelOption {

@@ -73,8 +73,8 @@ export function formatDynamicPlanDisplay(planLabel?: string | null, planCode?: s
   if (code === 'UNKNOWN') return 'Free / Unknown';
 
   const raw = (planLabel || '').trim();
-  if (!raw || /^unknown$/i.test(raw)) return 'Free / Unknown';
-  if (/chatgpt/i.test(raw)) return 'ChatGPT Free';
+  if (!raw || /^unknown$/i.test(raw)) return 'Unknown';
+  if (/chatgpt/i.test(raw)) return raw;
   if (/^free$/i.test(raw) || /google ai free/i.test(raw)) return 'Google AI Free';
   if (/plus/i.test(raw)) return 'Google AI Plus';
   if (/ultra/i.test(raw)) return 'Google AI Ultra';
@@ -702,6 +702,7 @@ function EmployeeDesk({
 interface WorkforceOfficeSceneProps {
   translator?: EmployeeCardData;
   translatorWorkers?: TranslatorPoolMemberData[];
+  chatgptReviewer?: EmployeeCardData;
   chatgptReviewers?: Array<{
     accountId: string;
     emailMasked: string;
@@ -712,6 +713,9 @@ interface WorkforceOfficeSceneProps {
     planLabel?: string;
     planVerified?: boolean;
     selectedModel?: string | null;
+    selectedModelLabel?: string | null;
+    modelVerified?: boolean;
+    modelDetectionStatus?: string;
     sessionHealth?: string;
   }>;
   reviewer?: EmployeeCardData;
@@ -826,6 +830,7 @@ function RoomCorridorConnector({ active, color }: { active: boolean; color: stri
 export function WorkforceOfficeScene({
   translator,
   translatorWorkers,
+  chatgptReviewer,
   chatgptReviewers,
   reviewer,
   reviewerEmail,
@@ -851,19 +856,15 @@ export function WorkforceOfficeScene({
   const hasMultipleChatGpt = gptList.length > 1;
   const anyChatGptReady = gptList.some((c) => c.ready);
   const isChatGptActiveNow =
-    gptList.some((c) => c.status === 'REVIEWING') ||
-    (reviewer?.status === 'REVIEWING' &&
-      Boolean(reviewer?.currentTask && /chatgpt/i.test(reviewer.currentTask)));
+    chatgptReviewer?.status === 'REVIEWING' ||
+    gptList.some((c) => c.status === 'REVIEWING');
 
-  const isGeminiReviewerActiveNow = reviewer?.status === 'REVIEWING' && !isChatGptActiveNow;
+  const isGeminiReviewerActiveNow = reviewer?.status === 'REVIEWING' || reviewer?.status === 'WORKING';
   const hasApproved = approvedBatchCount > 0;
 
-  // When ChatGPT Final QA Pass 2 is running, show Gemini Pro Reviewer resting and the active ChatGPT desk awake!
-  const effectiveGeminiReviewer: EmployeeCardData | undefined = reviewer
-    ? isChatGptActiveNow
-      ? { ...reviewer, status: 'IDLE', currentTask: 'Passed batch to ChatGPT Final QA' }
-      : reviewer
-    : undefined;
+  // Stage 2 (Gemini Pro QA) and Stage 3 (ChatGPT Final QA) are tracked independently
+  // and can run concurrently when pipelining batches.
+  const effectiveGeminiReviewer: EmployeeCardData | undefined = reviewer;
 
   const buildChatGptEmployee = (
     acc: {
@@ -876,23 +877,32 @@ export function WorkforceOfficeScene({
       planLabel?: string;
       planVerified?: boolean;
       selectedModel?: string | null;
+      selectedModelLabel?: string | null;
+      modelVerified?: boolean;
+      modelDetectionStatus?: string;
       sessionHealth?: string;
     } | null,
     idx: number
   ): EmployeeCardData => {
     const isThisActive =
       Boolean(acc && acc.status === 'REVIEWING') ||
-      (isChatGptActiveNow && !gptList.some((c) => c.status === 'REVIEWING') && idx === 0);
-    const observedModelLabel = acc?.selectedModel || (acc?.ready ? 'Unknown (Live Chrome)' : 'Unavailable');
+      (chatgptReviewer?.status === 'REVIEWING' && !gptList.some((c) => c.status === 'REVIEWING') && idx === 0);
+    const observedModelLabel =
+      acc?.selectedModel ||
+      (acc?.modelDetectionStatus === 'WEB_SESSION_DEFAULT'
+        ? 'WEB_SESSION_DEFAULT'
+        : acc?.ready
+        ? 'UNKNOWN'
+        : 'Unavailable');
     return {
-      workerId: 'gemini_pro_reviewer',
+      workerId: 'chatgpt_reviewer',
       name: hasMultipleChatGpt ? `ChatGPT Final QA #${idx + 1}` : 'ChatGPT Final QA',
-      role: 'Final Khmer QA · Pass 2',
-      configuredModel: acc?.selectedModel || 'unknown',
+      role: `Final Khmer QA · ${acc?.sessionHealth ? acc.sessionHealth.replace(/_/g, ' ') : 'Chrome Web'}`,
+      configuredModel: acc?.selectedModel || acc?.modelDetectionStatus || 'UNKNOWN',
       actualModel: acc?.selectedModel || null,
       actualModelName: observedModelLabel,
-      modelTier: acc?.plan === 'PRO' || acc?.plan === 'PLUS' ? 'PRO' : 'STANDARD',
-      verificationSource: acc?.planVerified ? 'LIVE' : 'UNVERIFIED',
+      modelTier: acc?.plan === 'PRO' || acc?.plan === 'PLUS' ? 'PRO' : 'UNKNOWN',
+      verificationSource: acc?.modelVerified ? 'LIVE' : 'UNVERIFIED',
       verifiedAt: null,
       isExplicitFallback: false,
       connectionStatus: acc?.ready ? 'connected' : 'disconnected',
@@ -900,29 +910,40 @@ export function WorkforceOfficeScene({
         ? 'UNAVAILABLE'
         : isThisActive
         ? 'REVIEWING'
-        : reviewer?.status === 'COMPLETED'
+        : chatgptReviewer?.status === 'ERROR'
+        ? 'ERROR'
+        : chatgptReviewer?.status === 'COMPLETED'
         ? 'COMPLETED'
         : 'IDLE',
       currentTask: isThisActive
-        ? reviewer?.currentTask || 'Polishing final Khmer lines...'
+        ? chatgptReviewer?.currentTask || 'Polishing final Khmer lines...'
         : acc?.ready
-        ? null
+        ? chatgptReviewer?.status === 'COMPLETED'
+          ? chatgptReviewer.currentTask
+          : null
         : acc
-        ? 'Sign in to ChatGPT tab in /accounts'
+        ? `Session ${acc.sessionHealth || 'login_required'} — open /accounts`
         : 'Add ChatGPT (QA) in /accounts',
-      currentJobId: reviewer?.currentJobId || null,
-      currentBatchIndex: reviewer?.currentBatchIndex ?? null,
-      totalBatches: reviewer?.totalBatches ?? 0,
-      progress: isThisActive ? reviewer?.progress ?? 0 : reviewer?.status === 'COMPLETED' ? 100 : 0,
-      completedCount: 0,
-      failedCount: 0,
-      approvedLines: reviewer?.approvedLines ?? 0,
+      currentJobId: chatgptReviewer?.currentJobId || null,
+      currentBatchIndex: chatgptReviewer?.currentBatchIndex ?? null,
+      totalBatches: chatgptReviewer?.totalBatches ?? 0,
+      progress: isThisActive
+        ? chatgptReviewer?.progress ?? 0
+        : chatgptReviewer?.status === 'COMPLETED'
+        ? 100
+        : 0,
+      completedCount: chatgptReviewer?.completedCount ?? 0,
+      failedCount: chatgptReviewer?.failedCount ?? 0,
+      approvedLines: chatgptReviewer?.approvedLines ?? 0,
       rejectedLines: 0,
-      correctedLines: reviewer?.correctedLines ?? 0,
+      correctedLines: chatgptReviewer?.correctedLines ?? 0,
       timestampIssuesFound: 0,
-      lastActivity: reviewer?.lastActivity ?? null,
-      lastError: null,
-      unavailableReason: acc ? null : 'Add ChatGPT (QA) in /accounts'
+      lastActivity: chatgptReviewer?.lastActivity ?? null,
+      lastError: chatgptReviewer?.lastError ?? null,
+      unavailableReason: acc ? null : 'Add ChatGPT (QA) in /accounts',
+      sessionHealth: acc?.sessionHealth || chatgptReviewer?.sessionHealth,
+      modelDetectionStatus: acc?.modelDetectionStatus || chatgptReviewer?.modelDetectionStatus,
+      retryCount: chatgptReviewer?.retryCount ?? 0
     };
   };
 
@@ -1147,11 +1168,11 @@ export function WorkforceOfficeScene({
 
           <RoomCorridorConnector active={isChatGptActiveNow} color="#2dd4bf" />
 
-          {/* ROOM 103: Final QA Room (ChatGPT Free Reviewers) */}
+          {/* ROOM 103: Final QA Room (ChatGPT Chrome Reviewers) */}
           <StudioRoom
             roomNumber="ROOM 103"
             roomName="Final QA Room"
-            subtitle="ChatGPT Free · Pass 2 final Khmer polish"
+            subtitle="ChatGPT Chrome · Pass 2 final Khmer polish"
             accent="teal"
             activeCount={
               gptList.filter((c) => c.status === 'REVIEWING').length || (isChatGptActiveNow ? 1 : 0)
@@ -1179,7 +1200,7 @@ export function WorkforceOfficeScene({
                 stageTag="Final QA Desk"
                 accountEmail={null}
                 accountDebugPort={null}
-                accountPlanLabel="ChatGPT Free"
+                accountPlanLabel="Unknown"
                 accountPlanVerified={false}
               />
             )}

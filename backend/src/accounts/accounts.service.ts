@@ -51,6 +51,89 @@ export interface PoolSummary {
   accounts: PoolAccount[];
 }
 
+export function normalizePoolAccounts(
+  existing: PoolAccount[],
+  profilesRootDir: string
+): { accounts: PoolAccount[]; changed: boolean } {
+  const samplePrefixes = ['boo.', 'rar.', 'pa.', 'nit.', 'rab.', 'moo.', 'roon.', 'qpa.', 'pis.', 'roo.'];
+  const realAccounts = (existing || []).filter(
+    (a) =>
+      a &&
+      a.id &&
+      !samplePrefixes.some((p) => String(a.email || '').toLowerCase().startsWith(p)) &&
+      !String(a.maskedEmail || '').includes('@***')
+  );
+
+  let changed = realAccounts.length !== (existing || []).length;
+  const primary = realAccounts.find((a) => a.isPrimary || a.id === 'acc_primary');
+  const geminiPrimaryPort = primary?.debugPort || 9223;
+  const geminiPrimaryProfile =
+    primary?.profileDir || path.resolve(profilesRootDir, 'acc_primary');
+
+  const usedPorts = new Set<number>();
+  const usedChatGptProfiles = new Set<string>();
+
+  // Pass 1: Normalize Gemini accounts (preserve existing Gemini multi-account workflow safely)
+  let nextGeminiIdx = 0;
+  for (const acc of realAccounts) {
+    if ((acc.provider || 'gemini') === 'chatgpt') continue;
+
+    if (!acc.debugPort) {
+      acc.debugPort = geminiPrimaryPort;
+      changed = true;
+    }
+    if (!acc.profileDir) {
+      acc.profileDir =
+        acc.isPrimary || acc.id === 'acc_primary'
+          ? geminiPrimaryProfile
+          : path.resolve(profilesRootDir, acc.id);
+      changed = true;
+    }
+    const desiredIdx = acc.isPrimary || acc.id === 'acc_primary' ? 0 : Math.max(1, nextGeminiIdx);
+    if (acc.googleAccountIndex !== desiredIdx) {
+      acc.googleAccountIndex = desiredIdx;
+      changed = true;
+    }
+    nextGeminiIdx = Math.max(nextGeminiIdx, desiredIdx + 1);
+    usedPorts.add(acc.debugPort);
+  }
+
+  // Pass 2: Strictly isolate every ChatGPT Chrome account onto its own persistent profile & unique debug port
+  let nextIsolatedPort = Math.max(9225, ...Array.from(usedPorts)) + 1;
+  for (const acc of realAccounts) {
+    if (acc.provider !== 'chatgpt') continue;
+
+    const dedicatedProfile = path.resolve(profilesRootDir, acc.id);
+    if (
+      !acc.profileDir ||
+      acc.profileDir === geminiPrimaryProfile ||
+      usedChatGptProfiles.has(acc.profileDir)
+    ) {
+      acc.profileDir = dedicatedProfile;
+      changed = true;
+    }
+    usedChatGptProfiles.add(acc.profileDir);
+
+    if (!acc.debugPort || usedPorts.has(acc.debugPort)) {
+      while (usedPorts.has(nextIsolatedPort)) nextIsolatedPort++;
+      acc.debugPort = nextIsolatedPort++;
+      changed = true;
+    }
+    usedPorts.add(acc.debugPort);
+
+    if (acc.sharedChrome) {
+      acc.sharedChrome = false;
+      changed = true;
+    }
+    if (acc.googleAccountIndex !== undefined) {
+      delete acc.googleAccountIndex;
+      changed = true;
+    }
+  }
+
+  return { accounts: realAccounts, changed };
+}
+
 @Injectable()
 export class AccountsService {
   private readonly storagePath = path.join(process.cwd(), 'data', 'accounts.json');
@@ -115,44 +198,10 @@ export class AccountsService {
           existing = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
         } catch (_) {}
 
-        const samplePrefixes = ['boo.', 'rar.', 'pa.', 'nit.', 'rab.', 'moo.', 'roon.', 'qpa.', 'pis.', 'roo.'];
-        const realAccounts = existing.filter(
-          (a) =>
-            !samplePrefixes.some((p) => a.email.toLowerCase().startsWith(p)) &&
-            !a.maskedEmail.includes('@***')
-        );
-
-        let updated = false;
-        const primary = realAccounts.find((a) => a.isPrimary || a.id === 'acc_primary');
-        const sharedPort = primary?.debugPort || 9223;
-        const sharedProfileDir =
-          primary?.profileDir || path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary');
-
-        let nextGeminiIdx = 0;
-        realAccounts.forEach((acc) => {
-          if (acc.debugPort !== sharedPort) {
-            acc.debugPort = sharedPort;
-            updated = true;
-          }
-          if (acc.profileDir !== sharedProfileDir) {
-            acc.profileDir = sharedProfileDir;
-            updated = true;
-          }
-          if (!acc.isPrimary && acc.id !== 'acc_primary' && !acc.sharedChrome) {
-            acc.sharedChrome = true;
-            updated = true;
-          }
-          if ((acc.provider || 'gemini') !== 'chatgpt') {
-            const desiredIdx = acc.isPrimary || acc.id === 'acc_primary' ? 0 : Math.max(1, nextGeminiIdx);
-            if (acc.googleAccountIndex !== desiredIdx) {
-              acc.googleAccountIndex = desiredIdx;
-              updated = true;
-            }
-            nextGeminiIdx = Math.max(nextGeminiIdx, desiredIdx + 1);
-          }
-        });
-        if (updated || realAccounts.length !== existing.length) {
-          fs.writeFileSync(this.storagePath, JSON.stringify(realAccounts, null, 2), 'utf8');
+        const profilesRoot = path.resolve(process.cwd(), 'data', 'chrome-profiles');
+        const { accounts: normalized, changed } = normalizePoolAccounts(existing, profilesRoot);
+        if (changed) {
+          fs.writeFileSync(this.storagePath, JSON.stringify(normalized, null, 2), 'utf8');
         }
       }
     } catch (_) {}
@@ -240,12 +289,26 @@ export class AccountsService {
     const provider: AccountProvider = params?.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
     const newId = provider === 'chatgpt' ? `acc_chatgpt_${Date.now()}` : `acc_${Date.now()}`;
 
-    // Single shared Chrome window (:9223) — every Gemini account (/u/0, /u/1, /u/2) and ChatGPT opens as its own tab
     const primaryAcc = summary.accounts.find((a) => a.isPrimary || a.id === 'acc_primary');
-    const targetPort = primaryAcc?.debugPort || 9223;
-    const profileDir =
-      primaryAcc?.profileDir || path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary');
-    const sharedChrome = true;
+    const usedPorts = new Set(summary.accounts.map((a) => a.debugPort).filter(Boolean));
+    let targetPort: number;
+    let profileDir: string;
+    let sharedChrome: boolean;
+
+    if (provider === 'chatgpt') {
+      // Every ChatGPT Chrome account gets its own isolated persistent profile and unique debug port
+      let candidatePort = Math.max(9225, ...Array.from(usedPorts)) + 1;
+      while (usedPorts.has(candidatePort)) candidatePort++;
+      targetPort = candidatePort;
+      profileDir = path.resolve(process.cwd(), 'data', 'chrome-profiles', newId);
+      sharedChrome = false;
+    } else {
+      // Preserve Gemini multi-account workflow on primary Chrome (:9223) with /u/N tab index
+      targetPort = primaryAcc?.debugPort || 9223;
+      profileDir =
+        primaryAcc?.profileDir || path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary');
+      sharedChrome = true;
+    }
 
     let googleAccountIndex: number | undefined;
     if (provider === 'gemini') {
@@ -265,7 +328,7 @@ export class AccountsService {
 
     const defaultLabel =
       provider === 'chatgpt'
-        ? `ChatGPT Free (Tab on :${targetPort})`
+        ? `ChatGPT Account (Port ${targetPort})`
         : `Google Account /u/${googleAccountIndex} (Tab on :${targetPort})`;
     const email = params?.email?.trim() || defaultLabel;
 
@@ -277,17 +340,17 @@ export class AccountsService {
       status: 'login_required',
       requestsServed: 0,
       inFlight: 0,
-      model: params?.model || (provider === 'chatgpt' ? 'ChatGPT Free' : 'Unavailable'),
-      tier: provider === 'chatgpt' ? 'FREE' : 'UNKNOWN',
-      plan: provider === 'chatgpt' ? 'FREE' : 'UNKNOWN',
-      planLabel: provider === 'chatgpt' ? 'ChatGPT Free · Reviewer QA' : 'Unknown',
+      model: params?.model || 'Unavailable',
+      tier: 'UNKNOWN',
+      plan: 'UNKNOWN',
+      planLabel: provider === 'chatgpt' ? 'Unknown · Reviewer QA' : 'Unknown',
       planVerified: false,
-      availableModels: provider === 'chatgpt' ? ['chatgpt-free'] : [],
+      availableModels: [],
       latencyMs: 750,
       successRate: 100,
       lastActive:
         provider === 'chatgpt'
-          ? `Opening ChatGPT tab in Chrome :${targetPort}...`
+          ? `Opening isolated ChatGPT Chrome on :${targetPort}...`
           : `Opening Gemini /u/${googleAccountIndex} tab in Chrome :${targetPort}...`,
       sharedChrome,
       googleAccountIndex,
@@ -369,15 +432,10 @@ export class AccountsService {
             }
             if (info?.name) target.name = info.name;
             target.status = 'ready';
-            if (provider === 'chatgpt') {
-              target.plan = 'FREE';
-              target.planLabel = 'ChatGPT Free · Reviewer QA';
-              target.planVerified = true;
-              target.tier = 'FREE';
-              target.model = 'ChatGPT Free';
-              target.availableModels = ['chatgpt-free'];
-            }
             target.lastActive = 'Active now';
+            if (provider === 'chatgpt') {
+              await this.detectAccountLive(target);
+            }
             this.saveAccounts(summary.accounts);
             clearInterval(interval);
           }
@@ -446,7 +504,9 @@ export class AccountsService {
 
       target.plan = sub.plan;
       target.planLabel =
-        target.provider === 'chatgpt' ? 'ChatGPT Free · Reviewer QA' : formatSubscriptionPlanLabel(sub.plan);
+        target.provider === 'chatgpt'
+          ? (sub as any).planLabel || (sub.planVerified ? formatSubscriptionPlanLabel(sub.plan) : 'Unknown')
+          : formatSubscriptionPlanLabel(sub.plan);
       target.planVerified = sub.planVerified;
       target.tier = this.mapPlanToShortTier(sub.plan);
       target.lastDetectedAt = sub.lastCheckedAt;
@@ -455,13 +515,18 @@ export class AccountsService {
         target.status = 'ready';
       }
 
-      // Discover unlocked live models directly from this account's own Gemini picker
+      // Discover unlocked live models directly from this account's own browser picker
       if (typeof ctrl.getAvailableModels === 'function' && ctrl.page && !ctrl.page.isClosed()) {
         const modelsRes = await ctrl.getAvailableModels();
         if (modelsRes && Array.isArray(modelsRes.models) && modelsRes.models.length > 0) {
           target.availableModels = modelsRes.models.map((m: any) => String(m.name || m.value));
           const activeModelObj = modelsRes.models.find((m: any) => m.selected) || modelsRes.models[0];
           target.model = activeModelObj ? String(activeModelObj.name || activeModelObj.value) : target.availableModels[0];
+        } else if (target.provider === 'chatgpt') {
+          target.availableModels = [];
+          target.model =
+            (sub as any).selectedModel ||
+            ((sub as any).modelDetectionStatus === 'WEB_SESSION_DEFAULT' ? 'WEB_SESSION_DEFAULT' : 'UNKNOWN');
         }
       }
     } catch (_) {}
@@ -553,17 +618,7 @@ export class AccountsService {
     if (this.browserService) {
       await this.browserService.closeBrowserForAccount(id);
     }
-    // Clean up chrome profile directory on disk only if it is not the primary profile and not shared by another account
-    const isProfileShared = Boolean(
-      target?.profileDir && filtered.some((a) => a.profileDir === target.profileDir)
-    );
-    if (target?.profileDir && id !== 'acc_primary' && !isProfileShared) {
-      try {
-        if (fs.existsSync(target.profileDir)) {
-          fs.rmSync(target.profileDir, { recursive: true, force: true });
-        }
-      } catch (_) {}
-    }
+    // Never delete existing Chrome profile data on disk — preserve user sessions for safe recovery.
     this.saveAccounts(filtered);
     return { ok: true, remaining: filtered.length };
   }

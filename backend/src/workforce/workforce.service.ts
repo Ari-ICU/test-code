@@ -127,7 +127,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.loadModelConfigFromDisk();
     this.employees = {
       gemini_translator: this.createInitialEmployee('gemini_translator'),
-      gemini_pro_reviewer: this.createInitialEmployee('gemini_pro_reviewer')
+      gemini_pro_reviewer: this.createInitialEmployee('gemini_pro_reviewer'),
+      chatgpt_reviewer: this.createInitialEmployee('chatgpt_reviewer')
     };
     this.syncTranslatorPoolFromAccounts();
     this.loadPersistedJobStatesFromDisk();
@@ -265,6 +266,20 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       correctedLines: 0,
       timestampIssuesFound: 0,
       lastError: null
+    });
+    this.updateEmployee('chatgpt_reviewer', {
+      status: 'IDLE',
+      currentJobId: null,
+      currentBatchIndex: null,
+      totalBatches: 0,
+      currentTask: null,
+      progress: 0,
+      approvedLines: 0,
+      rejectedLines: 0,
+      correctedLines: 0,
+      timestampIssuesFound: 0,
+      lastError: null,
+      retryCount: 0
     });
   }
 
@@ -462,12 +477,25 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   private createInitialEmployee(id: EmployeeId): EmployeeState {
-    const isReviewer = id === 'gemini_pro_reviewer';
+    const isGeminiReviewer = id === 'gemini_pro_reviewer';
+    const isChatGptReviewer = id === 'chatgpt_reviewer';
     return {
       workerId: id,
-      name: isReviewer ? 'Gemini Pro Reviewer' : 'Gemini Translator',
-      role: isReviewer ? 'Senior QA Reviewer' : 'Translator',
-      configuredModel: isReviewer ? this.modelConfig.reviewerModel : this.modelConfig.translatorModel,
+      name: isChatGptReviewer
+        ? 'ChatGPT Final QA'
+        : isGeminiReviewer
+        ? 'Gemini Pro Reviewer'
+        : 'Gemini Translator',
+      role: isChatGptReviewer
+        ? 'ChatGPT Final QA'
+        : isGeminiReviewer
+        ? 'Senior QA Reviewer'
+        : 'Translator',
+      configuredModel: isChatGptReviewer
+        ? ''
+        : isGeminiReviewer
+        ? this.modelConfig.reviewerModel
+        : this.modelConfig.translatorModel,
       actualModel: null,
       actualModelName: null,
       modelTier: 'UNKNOWN',
@@ -492,7 +520,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       timestampIssuesFound: 0,
       lastActivity: null,
       lastError: null,
-      unavailableReason: null
+      unavailableReason: null,
+      sessionHealth: 'disconnected',
+      modelDetectionStatus: 'UNKNOWN',
+      retryCount: 0
     };
   }
 
@@ -737,12 +768,26 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             .map((a: any) => {
               const ctrl = this.browserService.getController(a.id);
               const livePlan = ctrl?.observedPlan || a.plan || 'UNKNOWN';
-              const liveModel = ctrl?.observedModel || (a.model && a.model !== 'Unavailable' ? a.model : null);
+              const rawModel =
+                ctrl?.observedModel ||
+                (a.model &&
+                a.model !== 'Unavailable' &&
+                a.model !== 'UNKNOWN' &&
+                a.model !== 'WEB_SESSION_DEFAULT' &&
+                !/^chatgpt(\s+free)?$/i.test(String(a.model).trim())
+                  ? a.model
+                  : null);
+              const modelVerified = Boolean(rawModel);
+              const modelDetectionStatus = modelVerified
+                ? 'VERIFIED'
+                : a.model === 'WEB_SESSION_DEFAULT'
+                ? 'WEB_SESSION_DEFAULT'
+                : 'UNKNOWN';
               const liveHealth = ctrl?.sessionHealth || (a.status === 'ready' ? 'healthy' : a.status || 'disconnected');
               return {
                 accountId: a.id,
                 emailMasked: maskEmailAddress(a.email) || a.maskedEmail || a.id,
-                debugPort: a.debugPort || 9223,
+                debugPort: a.debugPort || 9226,
                 status:
                   this.activeChatGptAccountId === a.id
                     ? 'REVIEWING'
@@ -751,7 +796,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 plan: livePlan,
                 planLabel: livePlan === 'UNKNOWN' ? 'Unknown' : a.planLabel || `ChatGPT ${livePlan}`,
                 planVerified: Boolean(a.planVerified && livePlan !== 'UNKNOWN'),
-                selectedModel: liveModel,
+                selectedModel: rawModel,
+                selectedModelLabel: rawModel || modelDetectionStatus,
+                modelVerified,
+                modelDetectionStatus,
                 sessionHealth: liveHealth
               };
             });
@@ -776,10 +824,27 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       reviewerSnapshot.progress = this.employees.gemini_translator.progress || 0;
     }
 
+    const primaryChatGpt = chatgptReviewers[0] || null;
+    const chatgptSnapshot: EmployeeState = {
+      ...this.employees.chatgpt_reviewer,
+      connectionStatus: primaryChatGpt?.ready
+        ? 'connected'
+        : primaryChatGpt
+        ? 'disconnected'
+        : 'unavailable',
+      observedModel: primaryChatGpt?.selectedModel || null,
+      actualModel: primaryChatGpt?.selectedModel || null,
+      actualModelName: primaryChatGpt?.selectedModel || primaryChatGpt?.modelDetectionStatus || 'UNKNOWN',
+      verificationSource: primaryChatGpt?.modelVerified ? 'LIVE' : 'UNVERIFIED',
+      sessionHealth: primaryChatGpt?.sessionHealth || 'disconnected',
+      modelDetectionStatus: primaryChatGpt?.modelDetectionStatus || 'UNKNOWN'
+    };
+
     return {
       employees: {
         gemini_translator: { ...this.employees.gemini_translator },
-        gemini_pro_reviewer: reviewerSnapshot
+        gemini_pro_reviewer: reviewerSnapshot,
+        chatgpt_reviewer: chatgptSnapshot
       },
       translatorWorkers: this.translatorWorkers.map((w) => ({ ...w })),
       chatgptReviewers,
@@ -1618,6 +1683,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (this.employees.gemini_pro_reviewer.currentJobId === jobId) {
       this.updateEmployee('gemini_pro_reviewer', { status: 'PAUSED', currentTask: 'Cancelled by user' });
     }
+    if (this.employees.chatgpt_reviewer.currentJobId === jobId) {
+      this.updateEmployee('chatgpt_reviewer', { status: 'PAUSED', currentTask: 'Cancelled by user' });
+    }
     return { ok: true, jobId, status: 'cancelled' };
   }
 
@@ -1946,8 +2014,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         message: `Translation completed (${totalTranslated} lines, ${totalFailedTrans} failed)`
       });
 
-      // ---- STAGE 2: Employee 2 (Gemini Pro Reviewer) ----
-      await this.runReviewerStage(job, state, verification.reviewer, exec);
+      // ---- STAGE 2: Employee 2 (Gemini Pro Reviewer) + Stage 3 (ChatGPT Final QA) ----
+      await this.runReviewerStage(job, state, verification.reviewer, exec, !options.executorOverride);
 
       // ---- STAGE 3: Deterministic Timing Validation ----
       const timingAudit = auditCuesTimestampQa(job.cues);
@@ -2009,7 +2077,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     job: any,
     state: JobWorkforceState,
     reviewerInfo: { available: boolean; model: string | null; isExplicitFallback: boolean; reason?: string },
-    exec: PromptExecutor
+    exec: PromptExecutor,
+    useLiveChatGpt = true
   ) {
     if (!reviewerInfo.available || !reviewerInfo.model) {
       const reason = reviewerInfo.reason || 'Gemini Pro model is unavailable in the connected session';
@@ -2065,6 +2134,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     });
 
     let pendingChatGptPass: Promise<void> | null = null;
+    let cgCompletedBatches = 0;
+    let cgCorrectedTotal = 0;
+    let cgApprovedTotal = 0;
+    let cgFailedBatches = 0;
+    let cgRetryTotal = 0;
+    let cgParticipated = false;
     state.workflowStage = 'REVIEWING';
 
     for (let rIdx = 0; rIdx < reviewableBatches.length; rIdx++) {
@@ -2280,7 +2355,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         // Stage 3: Pipelined ChatGPT Chrome Final QA Pass 2
         // Runs concurrently with Gemini Pro's NEXT batch (N+1) so Room 102 and Room 103 overlap (~40-50% faster QA).
         const readyChatGptReviewers =
-          typeof this.browserService.getReadyWorkers === 'function'
+          useLiveChatGpt && typeof this.browserService.getReadyWorkers === 'function'
             ? this.browserService.getReadyWorkers().filter((w) => w.provider === 'chatgpt')
             : [];
         if (readyChatGptReviewers.length > 0 && !this.cancelledJobs.has(job.id)) {
@@ -2302,38 +2377,94 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             `Batch:\n${JSON.stringify(postGeminiPayload)}`;
 
           const prevPass = pendingChatGptPass;
+          cgParticipated = true;
           pendingChatGptPass = (async () => {
             if (prevPass) await prevPass;
             if (this.cancelledJobs.has(job.id)) return;
+            const chatGptCtrl = this.browserService.getController(chatGptWorker.id);
+            const observedChatGptModel = chatGptCtrl?.observedModel || undefined;
+            const maxAttempts = 2;
+
             try {
               this.activeChatGptAccountId = chatGptWorker.id;
-              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+              this.updateEmployee(
+                'chatgpt_reviewer',
+                {
+                  status: 'REVIEWING',
+                  connectionStatus: 'connected',
+                  currentJobId: job.id,
+                  currentBatchIndex: batchSnapshotIndex,
+                  totalBatches: reviewableBatches.length,
+                  currentTask: `ChatGPT Final QA Pass 2 · Batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`,
+                  observedModel: observedChatGptModel || null,
+                  lastError: null
+                },
+                `ChatGPT Final QA Pass 2 started on batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`
+              );
+              this.emitEvent('employee_progress', 'chatgpt_reviewer', {
                 jobId: job.id,
                 batchIndex: batchSnapshotIndex,
                 status: 'REVIEWING',
+                progress: Math.round((cgCompletedBatches / Math.max(1, reviewableBatches.length)) * 100),
                 message: `ChatGPT Final QA Pass 2 started on batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`
               });
-              const rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
-                model: 'chatgpt-free',
-                accountId: chatGptWorker.id,
-                newChat: true,
-                statusLabel: `ChatGPT Final QA Batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`
-              });
+
+              let rawFinalReview = '';
+              let lastAttemptErr: any = null;
+              for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+                try {
+                  rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
+                    ...(observedChatGptModel ? { model: observedChatGptModel } : {}),
+                    accountId: chatGptWorker.id,
+                    newChat: true,
+                    statusLabel:
+                      attempt === 1
+                        ? `ChatGPT Final QA Batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`
+                        : `ChatGPT Final QA Batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal} (Retry)`
+                  });
+                  lastAttemptErr = null;
+                  break;
+                } catch (attemptErr: any) {
+                  lastAttemptErr = attemptErr;
+                  const errText = String(attemptErr?.message || '');
+                  const isBlockingChallengeOrLimit = /rate\s*limit|cloudflare|human verification|login_required|challenge/i.test(
+                    errText
+                  );
+                  if (attempt < maxAttempts && !isBlockingChallengeOrLimit && !this.cancelledJobs.has(job.id)) {
+                    cgRetryTotal++;
+                    this.updateEmployee('chatgpt_reviewer', {
+                      retryCount: cgRetryTotal,
+                      lastError: errText,
+                      currentTask: `Retrying batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal} (${errText})`
+                    });
+                    continue;
+                  }
+                  throw attemptErr;
+                }
+              }
+              if (lastAttemptErr) throw lastAttemptErr;
               this.activeChatGptAccountId = null;
 
               const expectedIds2 = postGeminiPayload.map((x: any) => x.id);
               const valFinal = validateStructuredReviewOutput(rawFinalReview, expectedIds2);
               if (!valFinal.ok) {
-                this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+                cgFailedBatches++;
+                const errDetail = `Strict JSON validation rejected batch ${batchSnapshotIndex + 1} (${valFinal.error}: ${valFinal.errorDetail})`;
+                this.updateEmployee('chatgpt_reviewer', {
+                  failedCount: cgFailedBatches,
+                  lastError: errDetail
+                });
+                this.emitEvent('employee_progress', 'chatgpt_reviewer', {
                   jobId: job.id,
                   batchIndex: batchSnapshotIndex,
                   status: 'REVIEWING',
-                  message: `ChatGPT Final QA batch ${batchSnapshotIndex + 1} rejected by strict JSON validator (${valFinal.error}: ${valFinal.errorDetail}) — kept Gemini Pro QA result`
+                  message: `${errDetail} — kept Gemini Pro QA result`
                 });
                 return;
               }
 
               let cgApplied = 0;
+              let cgBatchApproved = 0;
               for (let i = 0; i < sliceCopy.length; i++) {
                 const globalIdx = batchStartCue + i;
                 const cue = job.cues[globalIdx];
@@ -2371,31 +2502,50 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   });
                   if (apply2.applied) {
                     cgApplied++;
-                    correctedTotal++;
+                    cgCorrectedTotal++;
                     batch.correctedCount = (batch.correctedCount || 0) + 1;
                   }
+                } else {
+                  cgBatchApproved++;
                 }
               }
 
+              cgCompletedBatches++;
+              cgApprovedTotal += cgBatchApproved;
+              const cgPct = Math.round((cgCompletedBatches / Math.max(1, reviewableBatches.length)) * 100);
+
               if (cgApplied > 0) {
                 this.translationService.updateCues(job.id, job.cues);
-                this.employees.gemini_pro_reviewer.correctedLines = correctedTotal;
                 this.persistJobState(state);
               }
 
-              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+              this.updateEmployee('chatgpt_reviewer', {
+                progress: cgPct,
+                completedCount: cgCompletedBatches,
+                approvedLines: cgApprovedTotal,
+                correctedLines: cgCorrectedTotal,
+                lastError: null
+              });
+              this.emitEvent('employee_progress', 'chatgpt_reviewer', {
                 jobId: job.id,
                 batchIndex: batchSnapshotIndex,
                 status: 'REVIEWING',
+                progress: cgPct,
                 message: `ChatGPT Final QA Pass 2 finished batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal} (${cgApplied} polished)`
               });
             } catch (cgErr: any) {
               this.activeChatGptAccountId = null;
-              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+              cgFailedBatches++;
+              const errMsg = cgErr?.message || 'unavailable';
+              this.updateEmployee('chatgpt_reviewer', {
+                failedCount: cgFailedBatches,
+                lastError: errMsg
+              });
+              this.emitEvent('employee_progress', 'chatgpt_reviewer', {
                 jobId: job.id,
                 batchIndex: batchSnapshotIndex,
                 status: 'REVIEWING',
-                message: `ChatGPT Final QA skipped for batch ${batchSnapshotIndex + 1} (${cgErr?.message || 'unavailable'}) — kept Gemini Pro QA result`
+                message: `ChatGPT Final QA skipped for batch ${batchSnapshotIndex + 1} (${errMsg}) — kept Gemini Pro QA result`
               });
             }
           })();
@@ -2476,6 +2626,33 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         },
         `Gemini Pro Reviewer finished QA pass`
       );
+      if (cgParticipated) {
+        const cgAllFailed = cgCompletedBatches === 0 && cgFailedBatches > 0;
+        this.updateEmployee(
+          'chatgpt_reviewer',
+          {
+            status: cgAllFailed ? 'ERROR' : 'COMPLETED',
+            progress: 100,
+            completedCount: cgCompletedBatches,
+            failedCount: cgFailedBatches,
+            approvedLines: cgApprovedTotal,
+            correctedLines: cgCorrectedTotal,
+            retryCount: cgRetryTotal,
+            currentTask: cgAllFailed
+              ? 'ChatGPT Final QA failed on all batches'
+              : `Polished ${cgCorrectedTotal} lines across ${cgCompletedBatches}/${reviewableBatches.length} batch(es)`
+          },
+          `ChatGPT Final QA finished Pass 2`
+        );
+        if (!cgAllFailed) {
+          this.emitEvent('employee_task_completed', 'chatgpt_reviewer', {
+            jobId: job.id,
+            status: 'COMPLETED',
+            progress: 100,
+            message: `ChatGPT Final QA completed: ${cgApprovedTotal} approved, ${cgCorrectedTotal} polished, ${cgFailedBatches} skipped`
+          });
+        }
+      }
       if (!hasReviewError) {
         this.emitEvent('employee_task_completed', 'gemini_pro_reviewer', {
           jobId: job.id,

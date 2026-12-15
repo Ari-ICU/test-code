@@ -441,6 +441,7 @@ export default function WorkforcePage() {
           <WorkforceOfficeScene
             translator={translator}
             translatorWorkers={snapshot?.translatorWorkers}
+            chatgptReviewer={(snapshot?.employees as any)?.chatgpt_reviewer}
             chatgptReviewers={(snapshot as any)?.chatgptReviewers}
             reviewer={reviewer}
             reviewerEmail={detection?.account?.emailMasked || null}

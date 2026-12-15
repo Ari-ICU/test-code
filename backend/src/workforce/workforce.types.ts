@@ -8,9 +8,9 @@ import { GeminiDetectionResult } from './gemini-account-detection.service';
 
 export type { ModelDiscoverySource, ModelTier, VerificationSource, GeminiDetectionResult };
 
-export type EmployeeId = 'gemini_translator' | 'gemini_pro_reviewer';
+export type EmployeeId = 'gemini_translator' | 'gemini_pro_reviewer' | 'chatgpt_reviewer';
 
-export type EmployeeRole = 'Translator' | 'Senior QA Reviewer';
+export type EmployeeRole = 'Translator' | 'Senior QA Reviewer' | 'ChatGPT Final QA';
 
 export type EmployeeStatus =
   | 'IDLE'
@@ -73,6 +73,9 @@ export interface EmployeeState {
   lastActivity: string | null;
   lastError: string | null;
   unavailableReason: string | null;
+  sessionHealth?: string;
+  modelDetectionStatus?: string;
+  retryCount?: number;
 }
 
 export interface BatchRecord {
@@ -197,6 +200,7 @@ export interface WorkforceSnapshot {
   employees: {
     gemini_translator: EmployeeState;
     gemini_pro_reviewer: EmployeeState;
+    chatgpt_reviewer: EmployeeState;
   };
   translatorWorkers: TranslatorPoolMember[];
   chatgptReviewers?: Array<{
@@ -209,6 +213,9 @@ export interface WorkforceSnapshot {
     planLabel?: string;
     planVerified?: boolean;
     selectedModel?: string | null;
+    selectedModelLabel?: string | null;
+    modelVerified?: boolean;
+    modelDetectionStatus?: string;
     sessionHealth?: string;
   }>;
   modelConfig: WorkforceModelConfig;

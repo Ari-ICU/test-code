@@ -149,9 +149,51 @@ function isSoundEffectCue(rawText) {
   return false;
 }
 
+const DEFAULT_ALLOWED_ENGLISH_TERMS = [
+  'API',
+  'AI',
+  'MP4',
+  'MKV',
+  'SRT',
+  'VTT',
+  'FPS',
+  'CPU',
+  'GPU',
+  'OK',
+  'VIP',
+  'Boss',
+  'USB',
+  'Wi-Fi',
+  'WiFi',
+  'URL',
+  'ID',
+  'HP',
+  'MP',
+  'XP',
+  'NPC',
+  'PVP',
+  'GM',
+  'CEO',
+  'DNA',
+  'TV',
+  '4K',
+  'HD',
+  'UI',
+  'UX',
+  'QA',
+  'JSON',
+  'HTML',
+  'CSS',
+  'ChatGPT',
+  'Gemini',
+  'Chrome'
+];
+
 /**
  * Detect whether a translated cue is missing, untranslated, or contains foreign/broken Unicode.
- * Accepts optional options.allowedChineseTerms (array of intentional Chinese terms/names allowed verbatim).
+ * Accepts optional:
+ *  - options.allowedChineseTerms (array of intentional Chinese terms/names allowed verbatim)
+ *  - options.allowedEnglishTerms (array of intentional English technical/glossary terms allowed verbatim)
  */
 function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', options = {}) {
   const src = String(sourceText || '').trim();
@@ -160,6 +202,10 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
   const allowedChineseTerms = Array.isArray(options?.allowedChineseTerms)
     ? options.allowedChineseTerms.filter((t) => typeof t === 'string' && t.trim().length > 0)
     : [];
+  const customEnglishTerms = Array.isArray(options?.allowedEnglishTerms)
+    ? options.allowedEnglishTerms.filter((t) => typeof t === 'string' && t.trim().length > 0)
+    : [];
+  const allowedEnglishTerms = [...new Set([...DEFAULT_ALLOWED_ENGLISH_TERMS, ...customEnglishTerms])];
   const reasons = [];
 
   if (!trans) {
@@ -197,7 +243,13 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
     const hasKhmerLetters = KHMER_LETTER_RE.test(trans);
     const hasCjkSrc = CJK_KANA_HANGUL_RE.test(src);
     const latinTokens = trans.match(/[A-Za-z][A-Za-z'’\-]*/g) || [];
-    if (/[\u1780-\u17FF][A-Za-z]|[A-Za-z][\u1780-\u17FF]/.test(trans)) {
+    // Strip intentional allowed English technical/glossary terms before checking Khmer+Latin touch typos
+    let transForLatinCheck = trans;
+    for (const term of allowedEnglishTerms) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      transForLatinCheck = transForLatinCheck.replace(new RegExp(escaped, 'gi'), ' ');
+    }
+    if (/[\u1780-\u17FF][A-Za-z]|[A-Za-z][\u1780-\u17FF]/.test(transForLatinCheck)) {
       reasons.push('mixed_latin_typo');
     }
     // If source was non-trivial and translation has zero Khmer letters:

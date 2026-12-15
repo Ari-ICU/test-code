@@ -1,5 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('path');
+require('ts-node').register({
+  transpileOnly: true,
+  project: path.join(__dirname, '..', 'tsconfig.json')
+});
 
 const { ChatGPTBrowserController, classifyChatGptDomSignals } = require('../src/engine/chatgptBrowser');
 const { isLikelyOcrNoiseSegment, detectTranslationIssues } = require('../src/engine/khmerUtils');
@@ -10,8 +15,10 @@ const {
   recordAgentSuggestion,
   applyHumanApproval,
   revertCueToOriginal
-} = require('../dist/workforce/review-validator');
-const { validateTimestampProposal } = require('../dist/workforce/timestamp-validator');
+} = require('../src/workforce/review-validator');
+const { validateTimestampProposal } = require('../src/workforce/timestamp-validator');
+const { normalizePoolAccounts } = require('../src/accounts/accounts.service');
+const { WorkforceService } = require('../src/workforce/workforce.service');
 
 test('ChatGPT DOM detection: never fabricates plan or verified=true when signals are absent', () => {
   const unknownRes = classifyChatGptDomSignals({
@@ -206,4 +213,143 @@ test('Timestamp validator rejects missing evidence and overlapping adjustments w
     evidence: 'Silero VAD onset 1100ms, offset 2700ms'
   });
   assert.equal(valid.valid, true);
+});
+
+test('Provider profile & debug port isolation: ChatGPT never shares Chrome profile or port with Gemini or another ChatGPT account', () => {
+  const legacyAccounts = [
+    {
+      id: 'acc_primary',
+      provider: 'gemini',
+      email: 'primary@gmail.com',
+      debugPort: 9223,
+      profileDir: '/tmp/chrome-profile'
+    },
+    {
+      id: 'acc_free_1',
+      provider: 'gemini',
+      email: 'free1@gmail.com',
+      debugPort: 9223,
+      profileDir: '/tmp/chrome-profile'
+    },
+    {
+      id: 'acc_chatgpt_1',
+      provider: 'chatgpt',
+      email: 'gpt1@gmail.com',
+      debugPort: 9223,
+      profileDir: '/tmp/chrome-profile',
+      sharedChrome: true
+    },
+    {
+      id: 'acc_chatgpt_2',
+      provider: 'chatgpt',
+      email: 'gpt2@gmail.com',
+      debugPort: 9226,
+      profileDir: '/tmp/chrome-profile',
+      sharedChrome: true
+    }
+  ];
+
+  const { accounts: normalized, changed } = normalizePoolAccounts(legacyAccounts, '/tmp/profiles-root');
+  assert.equal(changed, true);
+  const gemini1 = normalized.find((a) => a.id === 'acc_primary');
+  const gpt1 = normalized.find((a) => a.id === 'acc_chatgpt_1');
+  const gpt2 = normalized.find((a) => a.id === 'acc_chatgpt_2');
+
+  assert.equal(gemini1.debugPort, 9223);
+  assert.notEqual(gpt1.debugPort, gemini1.debugPort);
+  assert.notEqual(gpt2.debugPort, gemini1.debugPort);
+  assert.notEqual(gpt1.debugPort, gpt2.debugPort);
+  assert.ok(gpt1.debugPort >= 9226);
+  assert.ok(gpt2.debugPort >= 9226);
+
+  assert.notEqual(gpt1.profileDir, gemini1.profileDir);
+  assert.notEqual(gpt2.profileDir, gemini1.profileDir);
+  assert.notEqual(gpt1.profileDir, gpt2.profileDir);
+  assert.equal(gpt1.sharedChrome, false);
+  assert.equal(gpt2.sharedChrome, false);
+});
+
+test('ChatGPT DOM detection: generic "ChatGPT" label is NOT proof of a specific model, and session expiry / disconnect are separated', () => {
+  const genericLabelRes = classifyChatGptDomSignals({
+    signedIn: true,
+    bodySnippet: 'Welcome to ChatGPT',
+    upgradeText: '',
+    planBadge: '',
+    modelButtonText: 'ChatGPT'
+  });
+  assert.equal(genericLabelRes.signedIn, true);
+  assert.equal(genericLabelRes.selectedModelLabel, 'ChatGPT');
+  assert.equal(genericLabelRes.selectedModel, null);
+  assert.equal(genericLabelRes.modelVerified, false);
+  assert.equal(genericLabelRes.modelDetectionStatus, 'WEB_SESSION_DEFAULT');
+
+  const expiredRes = classifyChatGptDomSignals({
+    signedIn: false,
+    isAuthUrl: true,
+    hasLoginButton: true
+  });
+  assert.equal(expiredRes.signedIn, false);
+  assert.equal(expiredRes.sessionHealth, 'login_required');
+  assert.equal(expiredRes.modelVerified, false);
+
+  const disconnectedRes = classifyChatGptDomSignals({
+    signedIn: false,
+    isAuthUrl: false,
+    hasLoginButton: false,
+    isChallenge: false
+  });
+  assert.equal(disconnectedRes.signedIn, false);
+  assert.equal(disconnectedRes.sessionHealth, 'disconnected');
+});
+
+test('Khmer QA allows intentional English technical & glossary terms while catching broken Khmer Unicode and foreign leaks', () => {
+  const allowedDefault = detectTranslationIssues('使用API和VIP权限', 'ប្រើប្រាស់ប្រព័ន្ធAPI និងកម្រិតVIP នេះ', 'km');
+  assert.equal(allowedDefault.ok, true);
+
+  const allowedCustom = detectTranslationIssues(
+    '开启HyperDrive',
+    'បើកដំណើរការHyperDrive ឥឡូវនេះ',
+    'km',
+    { allowedEnglishTerms: ['HyperDrive'] }
+  );
+  assert.equal(allowedCustom.ok, true);
+
+  const accidentalTypo = detectTranslationIssues('快走', 'គាត់បានxទៅហើយ', 'km');
+  assert.equal(accidentalTypo.ok, false);
+  assert.ok(accidentalTypo.reasons.includes('mixed_latin_typo'));
+
+  const orphanCoeng = detectTranslationIssues('剑气', 'ថាមពលដាវ\u17D2', 'km');
+  assert.equal(orphanCoeng.ok, false);
+  assert.ok(orphanCoeng.reasons.includes('orphan_coeng'));
+
+  const thaiLeak = detectTranslationIssues('你好', 'សួស្តី สวัสดี', 'km');
+  assert.equal(thaiLeak.ok, false);
+  assert.ok(thaiLeak.reasons.includes('foreign_script_leak'));
+});
+
+test('WorkforceService separates Stage 2 (gemini_pro_reviewer) and Stage 3 (chatgpt_reviewer) independent employee states', () => {
+  process.env.STUDIO_DISABLE_AUTO_MONITOR = 'true';
+  const mockBrowser = {
+    onBrowserReadyListeners: [],
+    isAccountBusy: () => false,
+    getController: () => null,
+    getReadyWorkers: () => []
+  };
+  const mockWs = { broadcast: () => {} };
+  const mockTranslation = {
+    onJobProgressListeners: [],
+    onJobsClearedListeners: [],
+    getJob: () => null
+  };
+  const mockDetection = {};
+
+  const svc = new WorkforceService(mockBrowser, mockWs, mockTranslation, mockDetection);
+  const snap = svc.getSnapshot();
+
+  assert.ok(snap.employees.gemini_translator);
+  assert.ok(snap.employees.gemini_pro_reviewer);
+  assert.ok(snap.employees.chatgpt_reviewer);
+  assert.equal(snap.employees.gemini_pro_reviewer.workerId, 'gemini_pro_reviewer');
+  assert.equal(snap.employees.chatgpt_reviewer.workerId, 'chatgpt_reviewer');
+  assert.notEqual(snap.employees.chatgpt_reviewer.name, snap.employees.gemini_pro_reviewer.name);
 });
