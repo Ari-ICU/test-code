@@ -25,6 +25,7 @@ interface EmployeeDeskProps {
   employee?: EmployeeCardData;
   variant: 'translator' | 'reviewer';
   accountSubtitle?: string | null;
+  accountPlanLabel?: string | null;
   compact?: boolean;
 }
 
@@ -32,6 +33,7 @@ function EmployeeDesk({
   employee,
   variant,
   accountSubtitle,
+  accountPlanLabel,
   compact = false
 }: EmployeeDeskProps) {
   const isTranslator = variant === 'translator';
@@ -390,19 +392,34 @@ function EmployeeDesk({
         </svg>
       </div>
 
-      {/* Footer: Verified Model Badges + Metrics */}
+      {/* Footer: Verified Model Badges + Independent Account Plan + Metrics */}
       <div className="relative z-10 space-y-2">
         <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
           <span className="text-zinc-500">Model:</span>
           <span className="font-mono text-zinc-100 bg-[#181b23] px-1.5 py-0.5 rounded border border-[#262b36]">
             {displayModel}
           </span>
-          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}>
-            {tier}
-          </span>
+          {tier !== 'UNKNOWN' && (
+            <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}>
+              {tier}
+            </span>
+          )}
           <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(verSource)}`}>
             {verSource}
           </span>
+          {accountPlanLabel && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
+                /pro|ultra/i.test(accountPlanLabel)
+                  ? 'bg-purple-500/20 text-purple-200 border-purple-500/40'
+                  : /plus|workspace/i.test(accountPlanLabel)
+                  ? 'bg-blue-500/15 text-blue-300 border-blue-500/35'
+                  : 'bg-zinc-700/40 text-zinc-300 border-zinc-600/40'
+              }`}
+            >
+              Plan: {accountPlanLabel}
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#161922] rounded-md p-2 border border-[#232734]">
@@ -459,6 +476,7 @@ interface WorkforceOfficeSceneProps {
   translatorWorkers?: TranslatorPoolMemberData[];
   reviewer?: EmployeeCardData;
   reviewerAccountSubtitle?: string | null;
+  reviewerPlanLabel?: string | null;
   activeBatchCount?: number;
   approvedBatchCount?: number;
 }
@@ -468,6 +486,7 @@ export function WorkforceOfficeScene({
   translatorWorkers,
   reviewer,
   reviewerAccountSubtitle,
+  reviewerPlanLabel,
   activeBatchCount = 0,
   approvedBatchCount = 0
 }: WorkforceOfficeSceneProps) {
@@ -574,6 +593,7 @@ export function WorkforceOfficeScene({
                   employee={cardEmployee}
                   variant="translator"
                   accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
+                  accountPlanLabel={w.planLabel}
                   compact
                 />
               );
@@ -771,6 +791,7 @@ export function WorkforceOfficeScene({
           employee={reviewer}
           variant="reviewer"
           accountSubtitle={reviewerAccountSubtitle}
+          accountPlanLabel={reviewerPlanLabel}
         />
       </div>
     </div>

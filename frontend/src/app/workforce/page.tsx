@@ -432,9 +432,10 @@ export default function WorkforcePage() {
             reviewer={reviewer}
             reviewerAccountSubtitle={
               detection?.account?.emailMasked
-                ? `${detection.account.emailMasked} (${detection.account.planLabel})`
+                ? `${detection.account.emailMasked} :9223`
                 : null
             }
+            reviewerPlanLabel={detection?.account?.planLabel || null}
             activeBatchCount={jobState?.batches?.length || 0}
             approvedBatchCount={approvedBatches}
           />
@@ -748,11 +749,17 @@ export default function WorkforcePage() {
                             </span>
                           ) : (
                             <>
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
-                              >
-                                {m.tier || 'UNKNOWN'}
-                              </span>
+                              {m.tier && m.tier !== 'UNKNOWN' ? (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
+                                >
+                                  {m.tier}
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[9px] font-semibold uppercase">
+                                  UNLOCKED
+                                </span>
+                              )}
                               <span
                                 className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
                               >
