@@ -1545,9 +1545,22 @@ class GeminiBrowserController extends EventEmitter {
         };
       }
 
-      // 1. Open the live Gemini model picker (retry briefly after newChat navigation)
-      let openRes = { found: false, currentText: null };
-      for (let attempt = 0; attempt < 8; attempt++) {
+      // 1. Wait for and open the live Gemini model picker (after newChat navigation the bar can take 2-5s to mount)
+      let openRes = { found: false, currentText: null, alreadyMatched: false };
+      for (let attempt = 0; attempt < 12; attempt++) {
+        // Re-check if already on requested model once button mounts (avoids unnecessary menu clicks)
+        const cur = await this.getSelectedModel();
+        if (cur.found && modelsExactlyMatch(targetSlug, cur.normalizedValue, cur.rawText || '')) {
+          return {
+            success: true,
+            verified: true,
+            requestedModel: rawTarget,
+            observedModel: targetSlug,
+            observedLabel: cur.rawText,
+            error: null
+          };
+        }
+
         openRes = await this.page.evaluate(() => {
           const inputArea =
             document.querySelector('input-area-v2') ||
@@ -1555,11 +1568,8 @@ class GeminiBrowserController extends EventEmitter {
             document.querySelector('rich-textarea')?.closest('.input-area-container') ||
             document.body;
 
-          const modelBtn =
-            document.querySelector('button[aria-label*="mode picker"]') ||
-            document.querySelector('button[aria-label*="model"]') ||
-            document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
-            Array.from(inputArea.querySelectorAll('button')).find((btn) => {
+          const findModelButton = (root) =>
+            Array.from(root.querySelectorAll('button')).find((btn) => {
               const r = btn.getBoundingClientRect();
               if (r.width <= 0 || r.height <= 0) return false;
               const text = (btn.innerText || '').trim().toLowerCase();
@@ -1571,7 +1581,14 @@ class GeminiBrowserController extends EventEmitter {
               );
             });
 
-          if (!modelBtn) return { found: false, currentText: null };
+          const modelBtn =
+            document.querySelector('button[aria-label*="mode picker"]') ||
+            document.querySelector('button[aria-label*="model"]') ||
+            document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
+            findModelButton(inputArea) ||
+            findModelButton(document);
+
+          if (!modelBtn) return { found: false, currentText: null, alreadyMatched: false };
 
           const currentText = (modelBtn.innerText || '')
             .split('\n')
@@ -1589,11 +1606,11 @@ class GeminiBrowserController extends EventEmitter {
           if (!hasVisibleOverlay) {
             modelBtn.click();
           }
-          return { found: true, currentText };
+          return { found: true, currentText, alreadyMatched: false };
         });
 
         if (openRes?.found) break;
-        await this.page.waitForTimeout(350);
+        await this.page.waitForTimeout(500);
       }
 
       if (!openRes?.found) {

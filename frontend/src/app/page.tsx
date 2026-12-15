@@ -230,7 +230,8 @@ export default function DashboardPage() {
   const [targetLanguage, setTargetLanguage] = useState('km');
   const [translationStyle, setTranslationStyle] = useState<'modern' | 'simple' | 'dramatic'>('dramatic');
   const [modelOptions, setModelOptions] = useState<DropdownOption[]>(DEFAULT_MODEL_OPTIONS);
-  const [selectedModel, setSelectedModel] = useState('4-hydrogen');
+  const [selectedModel, setSelectedModel] = useState('auto');
+  const userPickedModelRef = useRef(false);
   const [batchSize, setBatchSize] = useState(25);
   const [videoMode, setVideoMode] = useState<'auto' | 'audio' | 'video'>('auto');
   const [audioChunkDurationSec, setAudioChunkDurationSec] = useState(150);
@@ -352,6 +353,13 @@ export default function DashboardPage() {
       if (res.ok) {
         const data = await res.json();
         setWorkforceSnapshot(data);
+        const wfTranslatorModel =
+          data?.employees?.gemini_translator?.actualModel ||
+          data?.modelConfig?.translatorModel ||
+          null;
+        if (!userPickedModelRef.current && wfTranslatorModel) {
+          setSelectedModel(wfTranslatorModel);
+        }
       }
     } catch (_) {}
   };
@@ -628,15 +636,18 @@ export default function DashboardPage() {
       })
       .catch(() => {});
 
-    // Fetch dynamic Gemini models from live browser
+    // Fetch dynamic Gemini models from live browser without overriding the Workforce Translator model
+    // with the Reviewer account's active model (e.g. 4-neon).
     fetch('/api/browser/models')
       .then((res) => res.json())
       .then((data) => {
         if (Array.isArray(data?.models) && data.models.length > 0) {
           setModelOptions(data.models);
-          if (data.currentModel) {
-            const match = data.models.find((m: any) => m.value === data.currentModel);
-            if (match) setSelectedModel(match.value);
+          if (!userPickedModelRef.current) {
+            const autoOpt = data.models.find((m: any) => m.value === 'auto');
+            if (autoOpt) {
+              setSelectedModel((prev) => (prev && data.models.some((m: any) => m.value === prev) ? prev : autoOpt.value));
+            }
           }
         }
       })
@@ -745,14 +756,16 @@ export default function DashboardPage() {
     }
   };
 
-  // Switch Model
+  // Switch Translator Model (kept in sync with /workforce)
   const handleModelChange = async (newModel: string) => {
+    userPickedModelRef.current = true;
     setSelectedModel(newModel);
     try {
-      await fetch('/api/browser/model', {
+      await fetch('/api/workforce/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: newModel })
+        credentials: 'include',
+        body: JSON.stringify({ translatorModel: newModel })
       });
     } catch (_) {}
   };
