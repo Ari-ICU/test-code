@@ -2041,38 +2041,6 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* AI Workforce Toggle with Dual Live Status Dots */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowWorkforcePanel((prev) => !prev);
-              setShowReelPanel(false);
-            }}
-            title="Open AI Workforce Dashboard (Gemini Translator & Gemini Pro Reviewer)"
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded border text-[11px] font-medium transition-colors ${
-              showWorkforcePanel
-                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                : 'bg-[#1f2229] hover:bg-[#262a33] text-zinc-200 border-[#2a2e37]'
-            }`}
-          >
-            <Bot className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">AI Workforce</span>
-            <span className="flex items-center gap-1 ml-0.5">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  getStatusBadgeClasses(workforceSnapshot?.employees?.gemini_translator?.status || 'IDLE').dot
-                }`}
-                title={`Translator: ${workforceSnapshot?.employees?.gemini_translator?.status || 'IDLE'}`}
-              />
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  getStatusBadgeClasses(workforceSnapshot?.employees?.gemini_pro_reviewer?.status || 'IDLE').dot
-                }`}
-                title={`Reviewer: ${workforceSnapshot?.employees?.gemini_pro_reviewer?.status || 'IDLE'}`}
-              />
-            </span>
-          </button>
-
           {/* Gemini Connection Indicator */}
           <div
             className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#1f2229] border border-[#2a2e37] text-[11px] text-zinc-300"
