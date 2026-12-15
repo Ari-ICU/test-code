@@ -8,6 +8,32 @@ const EventEmitter = require('events');
 const GEMINI_URL = 'https://gemini.google.com/app';
 const DEFAULT_DEBUG_PORT = 9223;
 
+// Shared per-port focus mutex so multiple tabs in the same Chrome window never fight over
+// active tab focus, file-chooser dialogs, or CDP input while still streaming responses in parallel.
+const chromePortLocks = new Map();
+async function withChromePortLock(debugPort, fn) {
+  const key = String(debugPort || DEFAULT_DEBUG_PORT);
+  const prev = chromePortLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((res) => {
+    release = res;
+  });
+  const chained = prev.then(() => current);
+  chromePortLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (chromePortLocks.get(key) === chained) {
+      chromePortLocks.delete(key);
+    }
+  }
+}
+
+// Track CDP target IDs claimed by live controller instances so two tabs on the same port never collide.
+const claimedTabTargets = new Map();
+
 /**
  * Lightweight Chrome DevTools Protocol (CDP) Session over Node's built-in WebSocket.
  * Controls native Google Chrome directly without Playwright/Puppeteer overhead or Google login blocks!
@@ -664,6 +690,12 @@ class GeminiBrowserController extends EventEmitter {
     this.userDataDir =
       options.userDataDir || path.join(process.cwd(), 'data', 'chrome-profiles', 'acc_primary');
     this.debugPort = options.debugPort || DEFAULT_DEBUG_PORT;
+    this.googleAccountIndex =
+      typeof options.googleAccountIndex === 'number' && options.googleAccountIndex >= 0
+        ? options.googleAccountIndex
+        : 0;
+    this.geminiUrl = `https://gemini.google.com/u/${this.googleAccountIndex}/app`;
+    this.claimedTargetId = null;
     this.page = null;
     this.chromeProcess = null;
     this.isLaunching = false;
@@ -751,16 +783,39 @@ class GeminiBrowserController extends EventEmitter {
     const targets = await this.fetchJson(`http://127.0.0.1:${this.debugPort}/json/list`);
     const pages = (targets || []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
 
+    const isClaimedByOther = (targetId) => {
+      const owner = claimedTabTargets.get(targetId);
+      return Boolean(owner && owner !== this);
+    };
+
+    const idx = this.googleAccountIndex;
+    const matchesAccountIndex = (url) => {
+      const u = String(url || '');
+      if (!u.includes('gemini.google.com')) return false;
+      const m = u.match(/gemini\.google\.com\/u\/(\d+)(\/|$)/);
+      if (m) return Number(m[1]) === idx;
+      return idx === 0;
+    };
+
     let geminiTarget =
-      pages.find((t) => (t.url || '').includes('gemini.google.com')) ||
-      pages.find((t) => (t.url || '').includes('accounts.google.com')) ||
-      pages[0];
+      (this.claimedTargetId && pages.find((t) => t.id === this.claimedTargetId)) ||
+      pages.find((t) => !isClaimedByOther(t.id) && matchesAccountIndex(t.url)) ||
+      (idx === 0
+        ? pages.find(
+            (t) =>
+              !isClaimedByOther(t.id) &&
+              ((t.url || '').includes('accounts.google.com') ||
+                (!(t.url || '').includes('chatgpt.com') &&
+                  !(t.url || '').includes('openai.com') &&
+                  !(t.url || '').includes('gemini.google.com/u/')))
+          )
+        : null);
 
     if (!geminiTarget) {
-      // Create a new tab via /json/new
+      // Create a new dedicated tab for this Google account inside the shared Chrome window
       geminiTarget = await new Promise((resolve, reject) => {
         const req = http.request(
-          `http://127.0.0.1:${this.debugPort}/json/new?${encodeURIComponent(GEMINI_URL)}`,
+          `http://127.0.0.1:${this.debugPort}/json/new?${encodeURIComponent(this.geminiUrl)}`,
           { method: 'PUT' },
           (res) => {
             let data = '';
@@ -779,9 +834,40 @@ class GeminiBrowserController extends EventEmitter {
       });
     }
 
+    if (this.claimedTargetId && claimedTabTargets.get(this.claimedTargetId) === this) {
+      claimedTabTargets.delete(this.claimedTargetId);
+    }
+    if (geminiTarget?.id) {
+      this.claimedTargetId = geminiTarget.id;
+      claimedTabTargets.set(geminiTarget.id, this);
+    }
+
     const session = new CdpPageSession(geminiTarget.webSocketDebuggerUrl, geminiTarget);
     await session.connect();
     return session;
+  }
+
+  async closeTab() {
+    const targetId = this.page?.targetInfo?.id || this.claimedTargetId;
+    if (this.claimedTargetId && claimedTabTargets.get(this.claimedTargetId) === this) {
+      claimedTabTargets.delete(this.claimedTargetId);
+    }
+    this.claimedTargetId = null;
+    if (this.page?.ws) {
+      try {
+        this.page.ws.close();
+      } catch (_) {}
+    }
+    this.page = null;
+    if (!targetId) return;
+    await new Promise((resolve) => {
+      const req = http.get(`http://127.0.0.1:${this.debugPort}/json/close/${targetId}`, () => resolve());
+      req.on('error', () => resolve());
+      req.setTimeout(2000, () => {
+        req.destroy();
+        resolve();
+      });
+    });
   }
 
   async launchBrowser() {
@@ -804,63 +890,85 @@ class GeminiBrowserController extends EventEmitter {
     this.ensureProfileDir();
 
     try {
-      const chromeExec = this.findChromeExecutable();
-      if (!chromeExec) {
-        throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
-      }
-
-      let isCdpUp = await this.checkCdpPortReady(this.debugPort);
-
-      if (!isCdpUp) {
-        // If another non-CDP process is occupying this.debugPort, pick a free port
-        while (await this.isPortOccupied(this.debugPort)) {
-          this.debugPort += 1;
+      return await withChromePortLock(this.debugPort, async () => {
+        const chromeExec = this.findChromeExecutable();
+        if (!chromeExec) {
+          throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
         }
-        const args = [
-          `--remote-debugging-port=${this.debugPort}`,
-          `--user-data-dir=${this.userDataDir}`,
-          '--no-first-run',
-          '--no-default-browser-check',
-          '--disable-blink-features=AutomationControlled',
-          '--window-size=1280,900',
-          GEMINI_URL
-        ];
 
-        this.chromeProcess = spawn(chromeExec, args, {
-          detached: false,
-          stdio: 'ignore'
-        });
+        let isCdpUp = await this.checkCdpPortReady(this.debugPort);
 
-        this.chromeProcess.on('exit', () => {
-          this.chromeProcess = null;
-          this.page = null;
-          this.setStatus('disconnected', 'Chrome window was closed');
-        });
-
-        for (let i = 0; i < 30; i++) {
-          await new Promise((r) => setTimeout(r, 400));
-          isCdpUp = await this.checkCdpPortReady(this.debugPort);
-          if (isCdpUp) break;
+        if (!isCdpUp) {
+          // If Chrome is already binding this port, wait briefly for CDP to finish coming up before spawning
+          if (await this.isPortOccupied(this.debugPort)) {
+            for (let w = 0; w < 10; w++) {
+              await new Promise((r) => setTimeout(r, 400));
+              isCdpUp = await this.checkCdpPortReady(this.debugPort);
+              if (isCdpUp) break;
+            }
+          }
         }
-      }
 
-      if (!isCdpUp) {
-        throw new Error(`Could not connect to Chrome remote debugging port ${this.debugPort}`);
-      }
+        if (!isCdpUp) {
+          const args = [
+            `--remote-debugging-port=${this.debugPort}`,
+            `--user-data-dir=${this.userDataDir}`,
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-blink-features=AutomationControlled',
+            '--window-size=1280,900',
+            this.geminiUrl
+          ];
 
-      this.page = await this.findOrCreateGeminiTab();
-      const currentUrl = await this.page.getUrl();
-      if (
-        !currentUrl.includes('gemini.google.com') &&
-        !currentUrl.includes('accounts.google.com')
-      ) {
-        await this.page.goto(GEMINI_URL);
-      }
+          this.chromeProcess = spawn(chromeExec, args, {
+            detached: false,
+            stdio: 'ignore'
+          });
 
-      await this.page.bringToFront();
-      await this.page.waitForTimeout(1500);
-      await this.refreshAuthStatus();
-      return this.getStatus();
+          this.chromeProcess.on('exit', () => {
+            this.chromeProcess = null;
+            this.page = null;
+            this.setStatus('disconnected', 'Chrome window was closed');
+          });
+
+          for (let i = 0; i < 30; i++) {
+            await new Promise((r) => setTimeout(r, 400));
+            isCdpUp = await this.checkCdpPortReady(this.debugPort);
+            if (isCdpUp) break;
+          }
+        }
+
+        if (!isCdpUp) {
+          throw new Error(`Could not connect to Chrome remote debugging port ${this.debugPort}`);
+        }
+
+        this.page = await this.findOrCreateGeminiTab();
+        let currentUrl = await this.page.getUrl();
+        if (
+          !currentUrl.includes('gemini.google.com') &&
+          !currentUrl.includes('accounts.google.com')
+        ) {
+          await this.page.goto(this.geminiUrl);
+        }
+
+        await this.page.bringToFront();
+        await this.page.waitForTimeout(1500);
+
+        // If this is a secondary Google account tab (/u/1, /u/2, ...) and Google redirected it back to /u/0 or /app,
+        // open Google's AddSession sign-in page directly in this tab so the user can add that Google account.
+        if (this.googleAccountIndex > 0) {
+          currentUrl = await this.page.getUrl();
+          const expectedSegment = `/u/${this.googleAccountIndex}`;
+          if (currentUrl.includes('gemini.google.com') && !currentUrl.includes(expectedSegment)) {
+            const addSessionUrl = `https://accounts.google.com/AddSession?continue=${encodeURIComponent(this.geminiUrl)}`;
+            await this.page.goto(addSessionUrl);
+            await this.page.waitForTimeout(1200);
+          }
+        }
+
+        await this.refreshAuthStatus();
+        return this.getStatus();
+      });
     } catch (err) {
       this.lastError = err.message;
       this.setStatus('disconnected', `Failed to launch browser: ${err.message}`);
@@ -1111,7 +1219,7 @@ class GeminiBrowserController extends EventEmitter {
         cleanReady = await isCleanNewChat();
       }
       if (!cleanReady) {
-        await this.page.send('Page.navigate', { url: GEMINI_URL });
+        await this.page.send('Page.navigate', { url: this.geminiUrl });
         for (let w = 0; w < 25; w++) {
           await this.page.waitForTimeout(350);
           if (await isCleanNewChat()) {
@@ -2372,315 +2480,323 @@ class GeminiBrowserController extends EventEmitter {
       }
     }
 
-    if (
-      options.newChat ||
-      (this.messageCountInCurrentChat >= this.maxMessagesPerChat && !options.keepChat)
-    ) {
-      await this.startNewChat();
-    } else {
-      // If a stuck "Stop response" button is sitting in the input bar, reset cleanly before typing
-      const hasStuckStop = await this.page.evaluate(() => {
-        const stopBtn = document.querySelector(
-          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
-        );
-        return Boolean(stopBtn && stopBtn.offsetParent !== null);
-      });
-      if (hasStuckStop) {
+    const { initialResponseCount, preSendLastText } = await withChromePortLock(this.debugPort, async () => {
+      try {
+        await this.page.bringToFront();
+      } catch (_) {}
+
+      if (
+        options.newChat ||
+        (this.messageCountInCurrentChat >= this.maxMessagesPerChat && !options.keepChat)
+      ) {
         await this.startNewChat();
-      }
-    }
-
-    if (options.model && options.model !== 'auto') {
-      const switchRes = await this.switchModel(options.model);
-      if (!switchRes || !switchRes.success || !switchRes.verified) {
-        const errMsg =
-          switchRes?.error ||
-          `Model switch verification failed: requested "${options.model}", observed "${switchRes?.observedModel || 'unknown'}"`;
-        throw new Error(errMsg);
-      }
-    }
-
-    const initialResponseCount = await this._getModelResponseCount();
-    const preSendLastText = await this.page.evaluate(() => {
-      const pickContainers = () => {
-        const newMr = Array.from(document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]'));
-        if (newMr.length > 0) return newMr;
-        const legacyMr = Array.from(document.querySelectorAll('model-response'));
-        if (legacyMr.length > 0) return legacyMr;
-        const turnDivs = Array.from(document.querySelectorAll('[data-model-response-turn-id]'));
-        if (turnDivs.length > 0) return turnDivs;
-        return Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
-      };
-      const containers = pickContainers();
-      if (containers.length === 0) return '';
-      const last = containers[containers.length - 1];
-      return (last.innerText || '').trim();
-    });
-
-    if (options.filePath) {
-      await this._uploadFileToChat(options.filePath, options);
-    }
-
-    this.setStatus('busy', options.statusLabel || 'Auto-typing prompt into Gemini chat...');
-
-    // Focus and clear the Gemini input editor
-    const focused = await this.page.evaluate(() => {
-      const selectors = [
-        'rich-textarea div.ql-editor[contenteditable="true"]',
-        'div.ql-editor[contenteditable="true"]',
-        'rich-textarea div[contenteditable="true"]',
-        'div[role="textbox"][contenteditable="true"]',
-        'textarea'
-      ];
-
-      let editor = null;
-      for (const sel of selectors) {
-        const el = document.querySelector(sel);
-        if (el) {
-          editor = el;
-          break;
+      } else {
+        // If a stuck "Stop response" button is sitting in the input bar, reset cleanly before typing
+        const hasStuckStop = await this.page.evaluate(() => {
+          const stopBtn = document.querySelector(
+            'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
+          );
+          return Boolean(stopBtn && stopBtn.offsetParent !== null);
+        });
+        if (hasStuckStop) {
+          await this.startNewChat();
         }
       }
 
-      if (!editor) return false;
-      editor.focus();
+      if (options.model && options.model !== 'auto') {
+        const switchRes = await this.switchModel(options.model);
+        if (!switchRes || !switchRes.success || !switchRes.verified) {
+          const errMsg =
+            switchRes?.error ||
+            `Model switch verification failed: requested "${options.model}", observed "${switchRes?.observedModel || 'unknown'}"`;
+          throw new Error(errMsg);
+        }
+      }
 
-      if (editor.tagName.toLowerCase() === 'textarea') {
-        editor.value = '';
+      const initCount = await this._getModelResponseCount();
+      const preLast = await this.page.evaluate(() => {
+        const pickContainers = () => {
+          const newMr = Array.from(document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]'));
+          if (newMr.length > 0) return newMr;
+          const legacyMr = Array.from(document.querySelectorAll('model-response'));
+          if (legacyMr.length > 0) return legacyMr;
+          const turnDivs = Array.from(document.querySelectorAll('[data-model-response-turn-id]'));
+          if (turnDivs.length > 0) return turnDivs;
+          return Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+        };
+        const containers = pickContainers();
+        if (containers.length === 0) return '';
+        const last = containers[containers.length - 1];
+        return (last.innerText || '').trim();
+      });
+
+      if (options.filePath) {
+        await this._uploadFileToChat(options.filePath, options);
+      }
+
+      this.setStatus('busy', options.statusLabel || 'Auto-typing prompt into Gemini chat...');
+
+      // Focus and clear the Gemini input editor
+      const focused = await this.page.evaluate(() => {
+        const selectors = [
+          'rich-textarea div.ql-editor[contenteditable="true"]',
+          'div.ql-editor[contenteditable="true"]',
+          'rich-textarea div[contenteditable="true"]',
+          'div[role="textbox"][contenteditable="true"]',
+          'textarea'
+        ];
+
+        let editor = null;
+        for (const sel of selectors) {
+          const el = document.querySelector(sel);
+          if (el) {
+            editor = el;
+            break;
+          }
+        }
+
+        if (!editor) return false;
+        editor.focus();
+
+        if (editor.tagName.toLowerCase() === 'textarea') {
+          editor.value = '';
+          return true;
+        }
+
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.execCommand('delete', false, null);
         return true;
+      });
+
+      if (!focused) {
+        throw new Error('Could not find Gemini chat input box on the page.');
       }
 
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.execCommand('delete', false, null);
-      return true;
-    });
+      await this.page.waitForTimeout(100);
 
-    if (!focused) {
-      throw new Error('Could not find Gemini chat input box on the page.');
-    }
+      // Insert full multiline prompt via CDP Input.insertText (preserves newlines and avoids Trusted Types issues)
+      await this.page.insertText(promptText);
 
-    await this.page.waitForTimeout(100);
-
-    // Insert full multiline prompt via CDP Input.insertText (preserves newlines and avoids Trusted Types issues)
-    await this.page.insertText(promptText);
-
-    // Dispatch input events so Quill & Angular mark the form dirty and activate the Send button
-    await this.page.evaluate(() => {
-      const editor =
-        document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
-        document.querySelector('div.ql-editor[contenteditable="true"]') ||
-        document.querySelector('rich-textarea div[contenteditable="true"]') ||
-        document.querySelector('div[role="textbox"][contenteditable="true"]') ||
-        document.querySelector('textarea');
-      if (editor) {
-        editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        editor.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-        editor.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true, key: ' ' }));
-      }
-    });
-
-    await this.page.waitForTimeout(300);
-
-    // Locate the Send button (waiting briefly for Angular/React to enable it after inserting a large prompt)
-    this.setStatus('busy', options.statusLabel || 'Sending prompt & streaming Gemini response...');
-
-    const locateSendButton = async () =>
-      this.page.evaluate(() => {
+      // Dispatch input events so Quill & Angular mark the form dirty and activate the Send button
+      await this.page.evaluate(() => {
         const editor =
           document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
           document.querySelector('div.ql-editor[contenteditable="true"]') ||
           document.querySelector('rich-textarea div[contenteditable="true"]') ||
           document.querySelector('div[role="textbox"][contenteditable="true"]') ||
           document.querySelector('textarea');
-
         if (editor) {
-          editor.focus();
           editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          editor.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          editor.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true, key: ' ' }));
         }
+      });
 
-        const isNonSendButton = (btn) => {
-          const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
-          const html = (btn.innerHTML || '').toLowerCase();
-          const icon = (
-            btn.querySelector('mat-icon, span.google-symbols')?.getAttribute('fonticon') ||
-            btn.querySelector('mat-icon, span.google-symbols')?.innerText ||
-            ''
-          ).toLowerCase();
-          return (
-            aria.includes('stop') ||
-            aria.includes('mic') ||
-            aria.includes('dictate') ||
-            aria.includes('add') ||
-            aria.includes('upload') ||
-            aria.includes('menu') ||
-            aria.includes('more') ||
-            aria.includes('mode') ||
-            aria.includes('tool') ||
-            icon.includes('stop') ||
-            icon.includes('mic') ||
-            html.includes('stop_circle')
-          );
-        };
+      await this.page.waitForTimeout(300);
 
-        const isBtnEnabled = (btn) =>
-          !btn.disabled &&
-          !btn.hasAttribute('disabled') &&
-          btn.getAttribute('aria-disabled') !== 'true';
+      // Locate the Send button (waiting briefly for Angular/React to enable it after inserting a large prompt)
+      this.setStatus('busy', options.statusLabel || 'Sending prompt & streaming Gemini response...');
 
-        const inputArea =
-          document.querySelector('input-area-v2') ||
-          document.querySelector('.input-area') ||
-          document.querySelector('rich-textarea')?.closest('.input-area-container') ||
-          document.body;
+      const locateSendButton = async () =>
+        this.page.evaluate(() => {
+          const editor =
+            document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('rich-textarea div[contenteditable="true"]') ||
+            document.querySelector('div[role="textbox"][contenteditable="true"]') ||
+            document.querySelector('textarea');
 
-        const sendSelectors = [
-          'button.send-button',
-          'button[aria-label*="Send message"]',
-          'button[aria-label*="Send prompt"]',
-          'button[aria-label*="Send"]',
-          'button[aria-label*="Submit"]',
-          'button[data-test-id*="send"]',
-          '.send-button-container button',
-          'button:has(mat-icon[fonticon*="arrow_upward"])',
-          'button:has(mat-icon[fonticon*="send"])'
-        ];
+          if (editor) {
+            editor.focus();
+            editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          }
 
-        const roots = inputArea !== document.body ? [inputArea, document] : [document];
-        for (const root of roots) {
-          for (const sel of sendSelectors) {
-            try {
-              const btn = root.querySelector(sel);
-              if (btn && btn.offsetParent !== null && !isNonSendButton(btn)) {
-                const enabled = isBtnEnabled(btn);
-                btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-                const rect = btn.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0) {
-                  return {
-                    found: true,
-                    enabled,
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2
-                  };
+          const isNonSendButton = (btn) => {
+            const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+            const html = (btn.innerHTML || '').toLowerCase();
+            const icon = (
+              btn.querySelector('mat-icon, span.google-symbols')?.getAttribute('fonticon') ||
+              btn.querySelector('mat-icon, span.google-symbols')?.innerText ||
+              ''
+            ).toLowerCase();
+            return (
+              aria.includes('stop') ||
+              aria.includes('mic') ||
+              aria.includes('dictate') ||
+              aria.includes('add') ||
+              aria.includes('upload') ||
+              aria.includes('menu') ||
+              aria.includes('more') ||
+              aria.includes('mode') ||
+              aria.includes('tool') ||
+              icon.includes('stop') ||
+              icon.includes('mic') ||
+              html.includes('stop_circle')
+            );
+          };
+
+          const isBtnEnabled = (btn) =>
+            !btn.disabled &&
+            !btn.hasAttribute('disabled') &&
+            btn.getAttribute('aria-disabled') !== 'true';
+
+          const inputArea =
+            document.querySelector('input-area-v2') ||
+            document.querySelector('.input-area') ||
+            document.querySelector('rich-textarea')?.closest('.input-area-container') ||
+            document.body;
+
+          const sendSelectors = [
+            'button.send-button',
+            'button[aria-label*="Send message"]',
+            'button[aria-label*="Send prompt"]',
+            'button[aria-label*="Send"]',
+            'button[aria-label*="Submit"]',
+            'button[data-test-id*="send"]',
+            '.send-button-container button',
+            'button:has(mat-icon[fonticon*="arrow_upward"])',
+            'button:has(mat-icon[fonticon*="send"])'
+          ];
+
+          const roots = inputArea !== document.body ? [inputArea, document] : [document];
+          for (const root of roots) {
+            for (const sel of sendSelectors) {
+              try {
+                const btn = root.querySelector(sel);
+                if (btn && btn.offsetParent !== null && !isNonSendButton(btn)) {
+                  const enabled = isBtnEnabled(btn);
+                  btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                  const rect = btn.getBoundingClientRect();
+                  if (rect.width > 0 && rect.height > 0) {
+                    return {
+                      found: true,
+                      enabled,
+                      x: rect.left + rect.width / 2,
+                      y: rect.top + rect.height / 2
+                    };
+                  }
                 }
+              } catch (_) {}
+            }
+          }
+
+          const candidateButtons = Array.from(inputArea.querySelectorAll('button')).filter(
+            (btn) => btn && btn.offsetParent !== null && !isNonSendButton(btn) && isBtnEnabled(btn)
+          );
+          candidateButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+
+          if (candidateButtons.length > 0) {
+            const btn = candidateButtons[0];
+            btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            const rect = btn.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              return {
+                found: true,
+                enabled: true,
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2
+              };
+            }
+          }
+
+          return { found: false, enabled: false };
+        });
+
+      const isStillUnsent = async () =>
+        this.page.evaluate((prevCount) => {
+          const newMr = document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]').length;
+          const legacyMr = document.querySelectorAll('model-response').length;
+          const turnDivs = document.querySelectorAll('[data-model-response-turn-id]').length;
+          const curCount = newMr || legacyMr || turnDivs;
+          if (curCount > prevCount) return false;
+
+          const stopBtn = document.querySelector(
+            'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
+          );
+          if (stopBtn && stopBtn.offsetParent !== null) return false;
+
+          const ed =
+            document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[contenteditable="true"]') ||
+            document.querySelector('textarea');
+          const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
+          return txt.length > 20;
+        }, initCount);
+
+      // Wait up to 3s for the Send button to become enabled (e.g., while media/large prompt settles)
+      let sendButtonResult = await locateSendButton();
+      for (let waitAttempt = 0; waitAttempt < 10 && sendButtonResult.found && !sendButtonResult.enabled; waitAttempt++) {
+        await this.page.waitForTimeout(300);
+        sendButtonResult = await locateSendButton();
+      }
+
+      // Attempt 1: Real CDP mouse click on the Send button
+      if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
+        await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
+        await this.page.waitForTimeout(600);
+      }
+
+      // Attempt 2: Direct DOM .click() on the Send button if prompt remained unsent
+      if (await isStillUnsent()) {
+        await this.page.evaluate(() => {
+          const sels = [
+            'button.send-button:not([disabled])',
+            'button[aria-label*="Send message"]:not([disabled])',
+            'button[aria-label*="Send prompt"]:not([disabled])',
+            'button[aria-label*="Send"]:not([disabled])',
+            'button[aria-label*="Submit"]:not([disabled])',
+            '.send-button-container button:not([disabled])',
+            'button:has(mat-icon[fonticon*="arrow_upward"]):not([disabled])'
+          ];
+          for (const sel of sels) {
+            try {
+              const btn = document.querySelector(sel);
+              if (btn && btn.offsetParent !== null && btn.getAttribute('aria-disabled') !== 'true') {
+                btn.click();
+                return true;
               }
             } catch (_) {}
           }
-        }
+          return false;
+        });
+        await this.page.waitForTimeout(700);
+      }
 
-        const candidateButtons = Array.from(inputArea.querySelectorAll('button')).filter(
-          (btn) => btn && btn.offsetParent !== null && !isNonSendButton(btn) && isBtnEnabled(btn)
-        );
-        candidateButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
-
-        if (candidateButtons.length > 0) {
-          const btn = candidateButtons[0];
-          btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-          const rect = btn.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            return {
-              found: true,
-              enabled: true,
-              x: rect.left + rect.width / 2,
-              y: rect.top + rect.height / 2
-            };
-          }
-        }
-
-        return { found: false, enabled: false };
-      });
-
-    const isStillUnsent = async () =>
-      this.page.evaluate((prevCount) => {
-        const newMr = document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]').length;
-        const legacyMr = document.querySelectorAll('model-response').length;
-        const turnDivs = document.querySelectorAll('[data-model-response-turn-id]').length;
-        const curCount = newMr || legacyMr || turnDivs;
-        if (curCount > prevCount) return false;
-
-        const stopBtn = document.querySelector(
-          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
-        );
-        if (stopBtn && stopBtn.offsetParent !== null) return false;
-
-        const ed =
-          document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
-          document.querySelector('[contenteditable="true"]') ||
-          document.querySelector('textarea');
-        const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
-        return txt.length > 20;
-      }, initialResponseCount);
-
-    // Wait up to 3s for the Send button to become enabled (e.g., while media/large prompt settles)
-    let sendButtonResult = await locateSendButton();
-    for (let waitAttempt = 0; waitAttempt < 10 && sendButtonResult.found && !sendButtonResult.enabled; waitAttempt++) {
-      await this.page.waitForTimeout(300);
-      sendButtonResult = await locateSendButton();
-    }
-
-    // Attempt 1: Real CDP mouse click on the Send button
-    if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
-      await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
-      await this.page.waitForTimeout(600);
-    }
-
-    // Attempt 2: Direct DOM .click() on the Send button if prompt remained unsent
-    if (await isStillUnsent()) {
-      await this.page.evaluate(() => {
-        const sels = [
-          'button.send-button:not([disabled])',
-          'button[aria-label*="Send message"]:not([disabled])',
-          'button[aria-label*="Send prompt"]:not([disabled])',
-          'button[aria-label*="Send"]:not([disabled])',
-          'button[aria-label*="Submit"]:not([disabled])',
-          '.send-button-container button:not([disabled])',
-          'button:has(mat-icon[fonticon*="arrow_upward"]):not([disabled])'
-        ];
-        for (const sel of sels) {
-          try {
-            const btn = document.querySelector(sel);
-            if (btn && btn.offsetParent !== null && btn.getAttribute('aria-disabled') !== 'true') {
-              btn.click();
-              return true;
+      // Attempt 3: Refocus the editor explicitly and press Enter
+      if (await isStillUnsent()) {
+        await this.page.evaluate(() => {
+          const ed =
+            document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('[contenteditable="true"]') ||
+            document.querySelector('textarea');
+          if (ed) {
+            ed.focus();
+            if (ed.tagName.toLowerCase() !== 'textarea') {
+              const sel = window.getSelection();
+              const range = document.createRange();
+              range.selectNodeContents(ed);
+              range.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(range);
             }
-          } catch (_) {}
-        }
-        return false;
-      });
-      await this.page.waitForTimeout(700);
-    }
-
-    // Attempt 3: Refocus the editor explicitly and press Enter
-    if (await isStillUnsent()) {
-      await this.page.evaluate(() => {
-        const ed =
-          document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
-          document.querySelector('[contenteditable="true"]') ||
-          document.querySelector('textarea');
-        if (ed) {
-          ed.focus();
-          if (ed.tagName.toLowerCase() !== 'textarea') {
-            const sel = window.getSelection();
-            const range = document.createRange();
-            range.selectNodeContents(ed);
-            range.collapse(false);
-            sel.removeAllRanges();
-            sel.addRange(range);
           }
-        }
-      });
-      await this.page.waitForTimeout(150);
-      await this.page.pressEnter();
-      await this.page.waitForTimeout(800);
-    }
+        });
+        await this.page.waitForTimeout(150);
+        await this.page.pressEnter();
+        await this.page.waitForTimeout(800);
+      }
 
-    // Fail fast instead of hanging 240s if the message never left the input box
-    if (await isStillUnsent()) {
-      throw new Error('Failed to submit prompt in Gemini Web (message remained unsent in editor)');
-    }
+      // Fail fast instead of hanging 240s if the message never left the input box
+      if (await isStillUnsent()) {
+        throw new Error('Failed to submit prompt in Gemini Web (message remained unsent in editor)');
+      }
+
+      return { initialResponseCount: initCount, preSendLastText: preLast };
+    });
 
     const responseText = await this._waitForResponseComplete(
       initialResponseCount,
@@ -2883,7 +2999,9 @@ class GeminiBrowserController extends EventEmitter {
 }
 
 module.exports = {
+  CdpPageSession,
   GeminiBrowserController,
+  withChromePortLock,
   maskEmailAddress,
   classifyAccountPlanFromDom,
   normalizeModelSlug,

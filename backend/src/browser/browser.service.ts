@@ -11,6 +11,8 @@ import {
 // Updated controller loader v3: multi-account isolated Chrome pools
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { GeminiBrowserController } = require('../engine/geminiBrowser');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { ChatGPTBrowserController } = require('../engine/chatgptBrowser');
 
 export interface ModelSwitchResult {
   success: boolean;
@@ -107,11 +109,22 @@ export class BrowserService {
         if (primaryMeta?.debugPort) {
           this.controller.debugPort = primaryMeta.debugPort;
         }
+        const primaryPort = primaryMeta?.debugPort || 9223;
+        const primaryProfile =
+          primaryMeta?.profileDir || path.join(this.rootDir, 'data', 'chrome-profiles', 'acc_primary');
+        let fallbackGeminiIdx = 1;
         for (const acc of accounts) {
           if (!acc || !acc.id || acc.id === 'acc_primary') continue;
-          const port = acc.debugPort || 9224;
-          const profileDir = acc.profileDir || path.join(this.rootDir, 'data', 'chrome-profiles', acc.id);
-          this.getOrCreateController(acc.id, port, profileDir);
+          const provider = acc.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
+          const port = acc.debugPort || primaryPort;
+          const profileDir = acc.profileDir || primaryProfile;
+          const googleAccountIndex =
+            provider === 'gemini'
+              ? typeof acc.googleAccountIndex === 'number'
+                ? acc.googleAccountIndex
+                : fallbackGeminiIdx++
+              : 0;
+          this.getOrCreateController(acc.id, port, profileDir, provider, googleAccountIndex);
         }
       }
     } catch (_) {}
@@ -184,6 +197,7 @@ export class BrowserService {
 
   public getReadyWorkers(): {
     id: string;
+    provider?: 'gemini' | 'chatgpt';
     email?: string;
     tier?: string;
     plan?: string;
@@ -194,6 +208,7 @@ export class BrowserService {
     this.loadAllAccountsFromDisk();
     const workers: {
       id: string;
+      provider?: 'gemini' | 'chatgpt';
       email?: string;
       tier?: string;
       plan?: string;
@@ -227,6 +242,9 @@ export class BrowserService {
 
       workers.push({
         id,
+        provider: (accMeta?.provider === 'chatgpt' || ctrl?.provider === 'chatgpt' ? 'chatgpt' : 'gemini') as
+          | 'gemini'
+          | 'chatgpt',
         email: accMeta?.email || id,
         tier: accMeta?.tier || 'UNKNOWN',
         plan: accMeta?.plan || 'UNKNOWN',
@@ -262,6 +280,9 @@ export class BrowserService {
           .replace(/^-+|-+$/g, '');
 
         const hasVerifiedAccess = (w: (typeof allWorkers)[number], modelSlug: string) => {
+          if (w.provider === 'chatgpt') {
+            return !modelSlug || modelSlug === 'default' || modelSlug === 'auto' || modelSlug === 'chatgpt-free';
+          }
           if (!modelSlug || modelSlug === 'default') return true;
           const avail = Array.isArray(w.availableModels) ? w.availableModels : [];
           if (avail.length > 0) {
@@ -278,6 +299,9 @@ export class BrowserService {
           if (!found) {
             throw new Error(`Requested account "${options.accountId}" is unavailable or in cooldown`);
           }
+          if (found.provider === 'chatgpt' && options.filePath) {
+            throw new Error(`Account "${found.id}" is ChatGPT Free (Reviewer QA only — media uploads are not supported)`);
+          }
           if (requestedModel && requestedModel !== 'auto' && requestedModel !== 'default' && !hasVerifiedAccess(found, requestedModel)) {
             throw new Error(
               `Account "${found.id}" does not have verified access to model "${requestedModel}"`
@@ -285,10 +309,12 @@ export class BrowserService {
           }
           chosenWorker = found;
         } else {
+          // General pool routing is strictly Gemini-only; ChatGPT Free accounts are reserved for Reviewer QA
+          const geminiWorkers = allWorkers.filter((w) => w.provider !== 'chatgpt');
           const eligibleWorkers =
             requestedModel && requestedModel !== 'default'
-              ? allWorkers.filter((w) => hasVerifiedAccess(w, requestedModel))
-              : allWorkers;
+              ? geminiWorkers.filter((w) => hasVerifiedAccess(w, requestedModel))
+              : geminiWorkers;
 
           if (eligibleWorkers.length === 0) {
             throw new Error(
@@ -384,14 +410,22 @@ export class BrowserService {
     return this.controllers.get(accountId) || this.controller;
   }
 
-  getOrCreateController(accountId: string, debugPort: number, profileDir?: string) {
+  getOrCreateController(
+    accountId: string,
+    debugPort: number,
+    profileDir?: string,
+    provider: 'gemini' | 'chatgpt' = 'gemini',
+    googleAccountIndex = 0
+  ) {
     if (this.controllers.has(accountId)) {
       return this.controllers.get(accountId);
     }
     const targetDir = profileDir || path.join(this.rootDir, 'data', 'chrome-profiles', accountId);
-    const ctrl = new GeminiBrowserController({
+    const ControllerClass = provider === 'chatgpt' ? ChatGPTBrowserController : GeminiBrowserController;
+    const ctrl = new ControllerClass({
       debugPort,
-      userDataDir: targetDir
+      userDataDir: targetDir,
+      googleAccountIndex
     });
     this.controllers.set(accountId, ctrl);
     this.attachControllerEvents(accountId, ctrl);
@@ -433,12 +467,25 @@ export class BrowserService {
     }
   }
 
-  async launchBrowserForAccount(account: { id: string; debugPort: number; profileDir?: string }) {
-    const ctrl = this.getOrCreateController(account.id, account.debugPort, account.profileDir);
+  async launchBrowserForAccount(account: {
+    id: string;
+    debugPort: number;
+    profileDir?: string;
+    provider?: 'gemini' | 'chatgpt';
+    googleAccountIndex?: number;
+  }) {
+    const provider = account.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
+    const ctrl = this.getOrCreateController(
+      account.id,
+      account.debugPort,
+      account.profileDir,
+      provider,
+      account.googleAccountIndex || 0
+    );
     this.wsHub.addLog(
       'browser',
       'info',
-      `Opening separate Chrome window for account [${account.id}] on port ${account.debugPort}...`
+      `Opening ${provider === 'chatgpt' ? 'ChatGPT' : `Gemini /u/${account.googleAccountIndex || 0}`} tab for account [${account.id}] in Chrome :${account.debugPort}...`
     );
     try {
       const res = await ctrl.launchBrowser();
@@ -458,10 +505,16 @@ export class BrowserService {
     }
   }
 
-  async checkAccountAuth(accountId: string, debugPort?: number, profileDir?: string) {
+  async checkAccountAuth(
+    accountId: string,
+    debugPort?: number,
+    profileDir?: string,
+    provider: 'gemini' | 'chatgpt' = 'gemini',
+    googleAccountIndex = 0
+  ) {
     let ctrl = this.controllers.get(accountId);
     if (!ctrl && debugPort) {
-      ctrl = this.getOrCreateController(accountId, debugPort, profileDir);
+      ctrl = this.getOrCreateController(accountId, debugPort, profileDir, provider, googleAccountIndex);
     }
     if (!ctrl) {
       return { status: { status: 'disconnected' }, info: null };
@@ -480,8 +533,13 @@ export class BrowserService {
   async closeBrowserForAccount(accountId: string) {
     const ctrl = this.controllers.get(accountId);
     if (ctrl) {
+      const sharesPort = Array.from(this.controllers.entries()).some(
+        ([otherId, otherCtrl]) => otherId !== accountId && otherCtrl?.debugPort === ctrl.debugPort
+      );
       try {
-        if (ctrl.chromeProcess) {
+        if (sharesPort && typeof ctrl.closeTab === 'function') {
+          await ctrl.closeTab();
+        } else if (!sharesPort && ctrl.chromeProcess) {
           ctrl.chromeProcess.kill();
         }
       } catch (_) {}

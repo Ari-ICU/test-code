@@ -4,9 +4,10 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Cpu,
-  FileText,
+  Moon,
   ShieldAlert,
   ShieldCheck,
   Sparkles
@@ -15,10 +16,7 @@ import {
   EmployeeCardData,
   ModelTier,
   TranslatorPoolMemberData,
-  VerificationSource,
-  getStatusBadgeClasses,
-  getTierBadgeClasses,
-  getVerificationBadgeClasses
+  VerificationSource
 } from './StudioWorkforcePanel';
 
 export type AccessStatusValue =
@@ -71,327 +69,442 @@ export function formatDynamicPlanDisplay(planLabel?: string | null, planCode?: s
   if (code === 'GOOGLE_AI_PLUS') return 'Google AI Plus';
   if (code === 'GOOGLE_AI_PRO') return 'Google AI Pro';
   if (code === 'GOOGLE_AI_ULTRA') return 'Google AI Ultra';
-  if (code === 'WORKSPACE_OR_ORGANIZATION') return 'Google Workspace / Org';
-  if (code === 'UNKNOWN') return 'Unknown';
+  if (code === 'WORKSPACE_OR_ORGANIZATION') return 'Google Workspace';
+  if (code === 'UNKNOWN') return 'Free / Unknown';
 
   const raw = (planLabel || '').trim();
-  if (!raw || /^unknown$/i.test(raw)) return 'Unknown';
+  if (!raw || /^unknown$/i.test(raw)) return 'Free / Unknown';
+  if (/chatgpt/i.test(raw)) return 'ChatGPT Free';
   if (/^free$/i.test(raw) || /google ai free/i.test(raw)) return 'Google AI Free';
   if (/plus/i.test(raw)) return 'Google AI Plus';
   if (/ultra/i.test(raw)) return 'Google AI Ultra';
   if (/\bpro\b/i.test(raw)) return 'Google AI Pro';
-  if (/workspace|organization/i.test(raw)) return 'Google Workspace / Org';
+  if (/workspace|organization/i.test(raw)) return 'Google Workspace';
   return raw;
-}
-
-function getPlanBadgeClasses(planDisplay: string): string {
-  if (/ultra/i.test(planDisplay)) {
-    return 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/40';
-  }
-  if (/\bpro\b/i.test(planDisplay)) {
-    return 'bg-purple-500/20 text-purple-200 border-purple-500/40';
-  }
-  if (/plus|workspace/i.test(planDisplay)) {
-    return 'bg-blue-500/15 text-blue-300 border-blue-500/35';
-  }
-  if (/free/i.test(planDisplay)) {
-    return 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30';
-  }
-  return 'bg-zinc-800/70 text-zinc-400 border-zinc-600/40';
 }
 
 interface EmployeeDeskProps {
   employee?: EmployeeCardData;
-  variant: 'translator' | 'reviewer';
+  variant: 'translator' | 'reviewer' | 'chatgpt';
+  stageTag: string;
   accountEmail?: string | null;
   accountDebugPort?: number | null;
   accountPlanLabel?: string | null;
   accountPlanVerified?: boolean;
-  modelAccessStatus?: AccessStatusValue | null;
   compact?: boolean;
 }
 
 function EmployeeDesk({
   employee,
   variant,
+  stageTag,
   accountEmail,
   accountDebugPort,
   accountPlanLabel,
   accountPlanVerified = false,
-  modelAccessStatus,
   compact = false
 }: EmployeeDeskProps) {
   const isTranslator = variant === 'translator';
+  const isChatGpt = variant === 'chatgpt';
+  const isReviewer = variant === 'reviewer' || variant === 'chatgpt';
+
   const status = employee?.status || 'IDLE';
   const tier: ModelTier = employee?.modelTier || 'UNKNOWN';
   const verSource: VerificationSource = employee?.verificationSource || 'UNVERIFIED';
   const isExplicitFallback = Boolean(employee?.isExplicitFallback);
   const isVerifiedPro =
-    !isTranslator &&
+    variant === 'reviewer' &&
     !isExplicitFallback &&
     tier === 'PRO' &&
     employee?.connectionStatus === 'connected' &&
     (verSource === 'LIVE' || verSource === 'CACHE');
-  const isConnectedVerified =
-    employee?.connectionStatus === 'connected' && (verSource === 'LIVE' || verSource === 'CACHE');
 
   const isWorking = status === 'WORKING' || status === 'REVIEWING' || status === 'CONNECTING';
   const isUnavailableOrError = status === 'UNAVAILABLE' || status === 'ERROR';
   const isCompleted = status === 'COMPLETED';
+  const isSleeping = !isWorking && !isUnavailableOrError;
 
-  const statusStyle = getStatusBadgeClasses(status, {
-    isVerifiedPro,
-    isFallbackOrUnverified: isExplicitFallback || (verSource === 'UNVERIFIED' && Boolean(employee?.actualModel)),
-    isConnectedAndVerified: isConnectedVerified
-  });
-
-  // Theme accent colors for monitor glow, lamp, and character
   const accentHex = isUnavailableOrError
     ? '#ef4444'
-    : isExplicitFallback
-    ? '#f59e0b'
+    : isChatGpt
+    ? '#14b8a6'
+    : isTranslator
+    ? isWorking
+      ? '#3b82f6'
+      : '#10b981'
     : isVerifiedPro
     ? '#a855f7'
-    : isWorking
-    ? '#3b82f6'
-    : isCompleted || isConnectedVerified
-    ? '#10b981'
-    : '#71717a';
+    : '#f59e0b';
 
   const cardRing = isUnavailableOrError
     ? 'border-red-500/40'
-    : isExplicitFallback
-    ? 'border-amber-500/45'
-    : isVerifiedPro
-    ? 'border-purple-500/45'
     : isWorking
-    ? 'border-blue-500/45'
-    : isCompleted || isConnectedVerified
-    ? 'border-emerald-500/35'
-    : 'border-[#2a2e37]';
+    ? isChatGpt
+      ? 'border-teal-400/60 shadow-[0_0_24px_rgba(20,184,166,0.12)]'
+      : isTranslator
+      ? 'border-blue-400/60 shadow-[0_0_24px_rgba(59,130,246,0.12)]'
+      : 'border-purple-400/60 shadow-[0_0_24px_rgba(168,85,247,0.12)]'
+    : 'border-[#232836]';
 
-  const displayName = employee?.name || (isTranslator ? 'Gemini Translator' : 'Gemini Pro Reviewer');
-  const displayRole = employee?.role || (isTranslator ? 'Translator' : 'Senior QA Reviewer');
-  const displayModel = employee?.actualModelName || employee?.actualModel || (isTranslator ? 'Not verified' : 'Unavailable');
-  const effectiveAccessStatus: AccessStatusValue =
-    modelAccessStatus ||
-    (!employee?.actualModel || isUnavailableOrError
-      ? 'UNAVAILABLE'
-      : verSource === 'LIVE'
-      ? 'SELECTION_VERIFIED'
-      : employee?.connectionStatus === 'connected'
-      ? 'AVAILABLE'
-      : 'UNAVAILABLE');
-  const formattedPlan = formatDynamicPlanDisplay(accountPlanLabel);
+  const hoodieFill = isChatGpt
+    ? '#134e4a'
+    : isTranslator
+    ? '#1e3a5f'
+    : isVerifiedPro
+    ? '#3b1f5e'
+    : '#3d2c14';
+
+  const displayName =
+    employee?.name ||
+    (isChatGpt ? 'ChatGPT Final QA' : isTranslator ? 'Gemini Translator' : 'Gemini Pro Reviewer');
+  const displayRole =
+    employee?.role ||
+    (isChatGpt ? 'Final Khmer QA · Pass 2' : isTranslator ? 'Draft Translation' : 'Senior QA · Pass 1');
+  const displayModel =
+    employee?.actualModelName ||
+    employee?.actualModel ||
+    (isChatGpt ? 'ChatGPT Free' : isTranslator ? 'Auto' : 'Unavailable');
+
+  const formattedPlan = isChatGpt ? 'ChatGPT Free' : formatDynamicPlanDisplay(accountPlanLabel);
   const hasValidPort = typeof accountDebugPort === 'number' && Number.isFinite(accountDebugPort) && accountDebugPort > 0;
+
+  const statusPill = isUnavailableOrError
+    ? {
+        label: status === 'UNAVAILABLE' ? 'OFFLINE' : 'ERROR',
+        cls: 'bg-red-500/15 text-red-300 border-red-500/35'
+      }
+    : isWorking
+    ? {
+        label: isReviewer ? 'REVIEWING' : 'WORKING',
+        cls: isChatGpt
+          ? 'bg-teal-500/15 text-teal-200 border-teal-400/45'
+          : isTranslator
+          ? 'bg-blue-500/15 text-blue-200 border-blue-400/45'
+          : 'bg-purple-500/15 text-purple-200 border-purple-400/45'
+      }
+    : isCompleted
+    ? {
+        label: 'DONE · Zzz',
+        cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+      }
+    : {
+        label: 'SLEEPING',
+        cls: 'bg-zinc-800/80 text-zinc-400 border-zinc-700/60'
+      };
 
   return (
     <div
-      className={`relative rounded-xl bg-[#12141a] border ${cardRing} p-4 flex flex-col justify-between overflow-hidden transition-colors`}
+      className={`relative rounded-xl bg-[#11141b] border ${cardRing} p-3.5 flex flex-col justify-between overflow-hidden transition-all`}
     >
-      {/* Subtle ambient top glow */}
+      {/* Subtle top glow only when awake & working */}
       <motion.div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-36 rounded-full blur-3xl opacity-20"
+        className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-56 h-32 rounded-full blur-3xl"
         style={{ backgroundColor: accentHex }}
-        animate={isWorking ? { opacity: [0.16, 0.34, 0.16], scale: [0.95, 1.08, 0.95] } : { opacity: 0.14 }}
+        animate={isWorking ? { opacity: [0.14, 0.3, 0.14] } : { opacity: 0.04 }}
         transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
       />
 
-      {/* Header: Name, Role, Status */}
-      <div className="relative z-10 flex items-start justify-between gap-2 mb-3">
+      {/* Header: Stage Tag, Name, Account, Working/Sleeping Pill */}
+      <div className="relative z-10 flex items-start justify-between gap-2 mb-2.5">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 mb-0.5">
+            <span className="text-[9px] font-bold tracking-wider uppercase px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 border border-white/[0.08]">
+              {stageTag}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
             {isTranslator ? (
-              <Cpu className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+              <Cpu className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+            ) : isChatGpt ? (
+              <Sparkles className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
             ) : (
               <ShieldCheck
-                className={`w-4 h-4 flex-shrink-0 ${
-                  isVerifiedPro ? 'text-purple-400' : isExplicitFallback ? 'text-amber-400' : 'text-red-400'
+                className={`w-3.5 h-3.5 flex-shrink-0 ${
+                  isVerifiedPro ? 'text-purple-400' : 'text-amber-400'
                 }`}
               />
             )}
             <h3 className="text-sm font-semibold text-zinc-100 truncate">{displayName}</h3>
-            {isExplicitFallback && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-200 text-[9px] font-bold uppercase tracking-wide">
-                STANDARD FALLBACK
-              </span>
-            )}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5 truncate">{displayRole}</p>
-          {(accountEmail || hasValidPort) ? (
-            <div className="flex items-center gap-1.5 mt-0.5 min-w-0 text-[10px] font-mono text-zinc-500">
+          <p className="text-[11px] text-zinc-500 truncate">{displayRole}</p>
+          {(accountEmail || hasValidPort) && (
+            <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono text-zinc-500">
               {accountEmail && (
-                <span className="truncate max-w-[180px] sm:max-w-[230px]" title={accountEmail}>
+                <span className="truncate max-w-[165px]" title={accountEmail}>
                   {accountEmail}
                 </span>
               )}
-              {hasValidPort && (
-                <span className="px-1 py-0.2 rounded bg-[#181b23] border border-[#262b36] text-zinc-400 flex-shrink-0">
-                  :{accountDebugPort}
-                </span>
-              )}
+              {hasValidPort && <span className="text-zinc-600">:{accountDebugPort}</span>}
             </div>
-          ) : (
-            <p className="text-[10px] text-zinc-500 mt-0.5">No account connected</p>
           )}
         </div>
 
         <span
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-semibold flex-shrink-0 ${statusStyle.pill}`}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold flex-shrink-0 ${statusPill.cls}`}
         >
-          <span className={`w-1.5 h-1.5 rounded-full ${statusStyle.dot}`} />
-          {status}
+          {isWorking ? (
+            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+          ) : isSleeping ? (
+            <Moon className="w-2.5 h-2.5" />
+          ) : (
+            <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+          )}
+          {statusPill.label}
         </span>
       </div>
 
-      {/* Animated SVG Workstation Scene: Employee sitting at Desk/Table */}
-      <div className="relative z-10 rounded-lg bg-[#0c0e12] border border-[#222630] px-3 pt-4 pb-2 mb-3 overflow-hidden">
-        {/* Live Task Thought Bubble */}
-        <motion.div
-          initial={false}
-          animate={isWorking ? { y: [0, -3, 0] } : { y: 0 }}
-          transition={{ duration: 1.8, repeat: isWorking ? Infinity : 0, ease: 'easeInOut' }}
-          className="mb-2 flex items-center justify-between gap-2 rounded-md bg-[#161922] border border-[#262b36] px-2.5 py-1.5 text-[10px]"
-        >
+      {/* Animated SVG Workstation: Working vs Sleeping Character */}
+      <div className="relative z-10 rounded-lg bg-[#0b0d12] border border-[#1e222d] px-2.5 pt-2.5 pb-1.5 mb-2.5 overflow-hidden">
+        {/* Compact Status Line */}
+        <div className="mb-1.5 flex items-center justify-between gap-2 rounded bg-[#141821] border border-[#222736] px-2 py-1 text-[10px]">
           <span className="truncate text-zinc-300 flex items-center gap-1.5">
             {isWorking && <Sparkles className="w-3 h-3 text-blue-400 flex-shrink-0 animate-pulse" />}
             {isCompleted && <CheckCircle2 className="w-3 h-3 text-emerald-400 flex-shrink-0" />}
             {isUnavailableOrError && <ShieldAlert className="w-3 h-3 text-red-400 flex-shrink-0" />}
-            {employee?.currentTask ||
-              (isUnavailableOrError
-                ? 'Waiting for verified model'
-                : isTranslator
-                ? 'Ready at desk — awaiting cues'
-                : 'Ready at QA desk — awaiting draft batch')}
+            {isSleeping && !isCompleted && <Moon className="w-3 h-3 text-zinc-500 flex-shrink-0" />}
+            {isWorking
+              ? employee?.currentTask || (isReviewer ? 'Reviewing Khmer lines...' : 'Translating dialogue...')
+              : isUnavailableOrError
+              ? employee?.currentTask || 'Waiting for sign-in'
+              : isCompleted
+              ? 'Finished — resting until next job'
+              : 'Sleeping — waiting for next task'}
           </span>
-          <span className="font-mono text-zinc-200 flex-shrink-0">{employee?.progress ?? 0}%</span>
-        </motion.div>
+          <span className="font-mono text-zinc-400 flex-shrink-0">{employee?.progress ?? 0}%</span>
+        </div>
 
         <svg
-          viewBox="0 0 360 195"
-          className={`w-full ${compact ? 'h-[145px]' : 'h-[185px]'} select-none`}
+          viewBox="0 0 360 185"
+          className={`w-full ${compact ? 'h-[135px]' : 'h-[160px]'} select-none`}
           role="img"
-          aria-label={`${displayName} animated desk workstation`}
+          aria-label={`${displayName} ${isWorking ? 'working' : 'sleeping'} at desk`}
         >
-          {/* Background studio grid / wall panel */}
-          <rect x="8" y="8" width="344" height="122" rx="8" fill="#11141c" stroke="#1e222e" strokeWidth="1" />
-          {/* Ambient lamp beam */}
-          <motion.polygon
-            points="44,44 10,128 96,128"
-            fill={accentHex}
-            animate={isWorking ? { opacity: [0.06, 0.14, 0.06] } : { opacity: 0.05 }}
-            transition={{ duration: 2.4, repeat: Infinity }}
-          />
+          {/* Studio Room Wall & Floor */}
+          <rect x="8" y="8" width="344" height="118" rx="8" fill="#10131a" stroke="#1c202c" strokeWidth="1" />
+          {/* Room Wall Trim / Baseboard */}
+          <line x1="8" y1="114" x2="352" y2="114" stroke="#1b202e" strokeWidth="1" />
 
-          {/* Desk Lamp (left) */}
+          {/* Studio Room Window (right wall: starry night when sleeping, bright studio light when working) */}
           <g>
-            <rect x="28" y="122" width="24" height="5" rx="2" fill="#2a2f3d" />
-            <path d="M40 122 L32 82 L48 48" fill="none" stroke="#3f4659" strokeWidth="3.5" strokeLinecap="round" />
-            <polygon points="40,42 56,50 48,58 36,52" fill="#4f5870" />
-            <circle cx="48" cy="54" r="3.5" fill={accentHex} />
+            <rect
+              x="252"
+              y="18"
+              width="78"
+              height="48"
+              rx="4"
+              fill={isWorking ? '#172033' : '#090c14'}
+              stroke="#262d3f"
+              strokeWidth="1.5"
+            />
+            <line x1="291" y1="18" x2="291" y2="66" stroke="#262d3f" strokeWidth="1.2" />
+            <line x1="252" y1="42" x2="330" y2="42" stroke="#262d3f" strokeWidth="1.2" />
+            {isSleeping ? (
+              <g>
+                <circle cx="266" cy="30" r="1.2" fill="#94a3b8" opacity="0.8" />
+                <circle cx="279" cy="25" r="1" fill="#cbd5e1" opacity="0.6" />
+                <circle cx="310" cy="29" r="4" fill="#e2e8f0" opacity="0.75" />
+                <circle cx="312" cy="28" r="3.4" fill="#090c14" />
+                <circle cx="302" cy="52" r="1" fill="#94a3b8" opacity="0.55" />
+              </g>
+            ) : (
+              <g>
+                <rect x="255" y="21" width="34" height="19" fill={accentHex} opacity="0.1" />
+                <rect x="293" y="21" width="34" height="19" fill={accentHex} opacity="0.14" />
+                <circle cx="312" cy="30" r="4.5" fill={accentHex} opacity="0.45" />
+              </g>
+            )}
           </g>
 
-          {/* Chair back (behind character) */}
-          <rect x="142" y="68" width="76" height="62" rx="14" fill="#1c202b" stroke="#2c3242" strokeWidth="2" />
+          {/* Small Wall Shelf / Poster (left wall) */}
+          <g opacity="0.85">
+            <rect x="64" y="22" width="46" height="28" rx="3" fill="#141824" stroke="#252b3b" strokeWidth="1" />
+            <rect x="70" y="28" width="22" height="3" rx="1" fill={accentHex} opacity="0.55" />
+            <rect x="70" y="34" width="32" height="2.5" rx="1" fill="#334155" />
+            <rect x="70" y="40" width="26" height="2.5" rx="1" fill="#273043" />
+          </g>
 
-          {/* Employee Character (breathing / typing / inspecting animation) */}
+          {/* Potted Plant on Desk Far Right */}
+          <g>
+            <polygon points="316,111 330,111 328,123 318,123" fill="#3f3f46" stroke="#52525b" strokeWidth="1" />
+            <path d="M323 111 C318 103, 315 99, 319 96 C322 99, 323 105, 323 111 Z" fill="#10b981" opacity={isWorking ? '0.85' : '0.45'} />
+            <path d="M323 111 C328 102, 333 100, 331 95 C327 98, 324 104, 323 111 Z" fill="#059669" opacity={isWorking ? '0.85' : '0.45'} />
+          </g>
+
+          {/* Ambient lamp beam (bright when working, dim when sleeping) */}
+          <motion.polygon
+            points="44,44 10,124 96,124"
+            fill={accentHex}
+            animate={isWorking ? { opacity: [0.08, 0.16, 0.08] } : { opacity: 0.025 }}
+            transition={{ duration: 2.2, repeat: Infinity }}
+          />
+
+          {/* Desk Lamp */}
+          <g>
+            <rect x="28" y="118" width="24" height="5" rx="2" fill="#2a2f3d" />
+            <path d="M40 118 L32 80 L48 48" fill="none" stroke="#3f4659" strokeWidth="3.5" strokeLinecap="round" />
+            <polygon points="40,42 56,50 48,58 36,52" fill="#4f5870" />
+            <circle cx="48" cy="54" r="3.5" fill={isWorking ? accentHex : '#3f4659'} />
+          </g>
+
+          {/* Chair */}
+          <rect x="142" y="52" width="76" height="72" rx="14" fill="#1b1f2a" stroke="#2a3040" strokeWidth="2" />
+
+          {/* Floating Zzz Bubbles ONLY when Sleeping (relative CSS translate so they stay right above the head!) */}
+          {isSleeping && (
+            <g fontFamily="sans-serif" fontWeight="800" fill="#a5b4fc">
+              <motion.g
+                initial={{ x: 0, y: 0, opacity: 0, scale: 0.7 }}
+                animate={{ x: [0, 12], y: [0, -24], opacity: [0, 0.95, 0], scale: [0.75, 1.15, 0.9] }}
+                transition={{ duration: 2.4, repeat: Infinity, ease: 'easeOut' }}
+              >
+                <text x="202" y="48" fontSize="12">z</text>
+              </motion.g>
+              <motion.g
+                initial={{ x: 0, y: 0, opacity: 0, scale: 0.7 }}
+                animate={{ x: [0, 16], y: [0, -28], opacity: [0, 1, 0], scale: [0.8, 1.25, 0.95] }}
+                transition={{ duration: 2.4, delay: 0.8, repeat: Infinity, ease: 'easeOut' }}
+              >
+                <text x="210" y="42" fontSize="15">Z</text>
+              </motion.g>
+              <motion.g
+                initial={{ x: 0, y: 0, opacity: 0, scale: 0.7 }}
+                animate={{ x: [0, 18], y: [0, -26], opacity: [0, 0.85, 0], scale: [0.7, 1.1, 0.85] }}
+                transition={{ duration: 2.4, delay: 1.6, repeat: Infinity, ease: 'easeOut' }}
+              >
+                <text x="218" y="36" fontSize="11">z</text>
+              </motion.g>
+            </g>
+          )}
+
+          {/* Employee Character (positioned so entire face & sleeping eyes stay clearly above monitor!) */}
           <motion.g
             animate={
               isUnavailableOrError
-                ? { y: 3, opacity: 0.55 }
+                ? { y: 4, opacity: 0.5 }
                 : isWorking
                 ? { y: [0, -2.5, 0] }
-                : { y: [0, -1.2, 0] }
+                : { y: [0, 3, 0] }
             }
             transition={{
-              duration: isWorking ? 0.65 : 3.2,
+              duration: isWorking ? 0.6 : 2.8,
               repeat: Infinity,
               ease: 'easeInOut'
             }}
           >
             {/* Torso / hoodie */}
             <path
-              d="M148 128 C148 98, 212 98, 212 128 Z"
-              fill={isTranslator ? '#1e3a5f' : isVerifiedPro ? '#3b1f5e' : '#3d2c14'}
+              d="M148 124 C148 84, 212 84, 212 124 Z"
+              fill={hoodieFill}
               stroke={accentHex}
               strokeWidth="1.4"
-              strokeOpacity="0.65"
+              strokeOpacity={isWorking ? '0.8' : '0.4'}
             />
             {/* Neck */}
-            <rect x="174" y="88" width="12" height="12" rx="4" fill="#e6b89c" />
-            {/* Head */}
+            <rect x="174" y="70" width="12" height="14" rx="4" fill="#e6b89c" />
+
+            {/* Head: upright & active when working, nodding gently when sleeping */}
             <motion.g
-              animate={isWorking ? { rotate: [-1.5, 1.5, -1.5] } : { rotate: 0 }}
-              transition={{ duration: 1.4, repeat: isWorking ? Infinity : 0, ease: 'easeInOut' }}
-              style={{ transformOrigin: '180px 72px' }}
+              animate={
+                isWorking
+                  ? { rotate: [-2, 2, -2] }
+                  : isSleeping
+                  ? { rotate: [-8, 10, -8] }
+                  : { rotate: 0 }
+              }
+              transition={{
+                duration: isWorking ? 1.1 : 2.8,
+                repeat: Infinity,
+                ease: 'easeInOut'
+              }}
+              style={{ transformOrigin: '180px 66px' }}
             >
-              <circle cx="180" cy="70" r="19" fill="#f0c4a8" />
+              <circle cx="180" cy="53" r="19" fill="#f0c4a8" />
               {/* Hair */}
               <path
-                d="M161 68 C161 48, 199 48, 199 68 C196 58, 166 58, 161 68 Z"
-                fill={isTranslator ? '#181b24' : '#231f2e'}
+                d="M161 51 C161 31, 199 31, 199 51 C196 41, 166 41, 161 51 Z"
+                fill={isChatGpt ? '#111827' : isTranslator ? '#181b24' : '#231f2e'}
               />
               {/* Headphones */}
-              <path d="M160 70 C160 46, 200 46, 200 70" fill="none" stroke="#363d4f" strokeWidth="3.5" />
-              <rect x="156" y="65" width="6" height="12" rx="3" fill={accentHex} />
-              <rect x="198" y="65" width="6" height="12" rx="3" fill={accentHex} />
-              {/* Eyes */}
-              <circle cx="173" cy="71" r="2" fill="#181b24" />
-              <circle cx="187" cy="71" r="2" fill="#181b24" />
-              {/* Glasses for Reviewer */}
-              {!isTranslator && (
-                <g stroke="#cbd5e1" strokeWidth="1.2" fill="none">
-                  <rect x="167" y="67" width="11" height="8" rx="2" />
-                  <rect x="182" y="67" width="11" height="8" rx="2" />
-                  <line x1="178" y1="71" x2="182" y2="71" />
+              <path d="M160 53 C160 29, 200 29, 200 53" fill="none" stroke="#363d4f" strokeWidth="3.5" />
+              <rect x="156" y="48" width="6" height="12" rx="3" fill={accentHex} />
+              <rect x="198" y="48" width="6" height="12" rx="3" fill={accentHex} />
+
+              {/* Eyes: awake dots vs closed sleeping eyelids */}
+              {isSleeping ? (
+                <g stroke="#1f2430" strokeWidth="1.9" fill="none" strokeLinecap="round">
+                  <path d="M169 54 Q173 58 177 54" />
+                  <path d="M183 54 Q187 58 191 54" />
+                </g>
+              ) : (
+                <g fill="#181b24">
+                  <circle cx="173" cy="54" r="2.2" />
+                  <circle cx="187" cy="54" r="2.2" />
                 </g>
               )}
-              {/* Smile / focused mouth */}
-              <path
-                d={isUnavailableOrError ? 'M175 80 Q180 77 185 80' : 'M175 79 Q180 83 185 79'}
-                fill="none"
-                stroke="#7c4a34"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
+
+              {/* Glasses for Reviewer & ChatGPT QA */}
+              {isReviewer && (
+                <g stroke="#cbd5e1" strokeWidth="1.15" fill="none" opacity={isSleeping ? 0.65 : 0.95}>
+                  <rect x="167" y="50" width="11" height="8" rx="2" />
+                  <rect x="182" y="50" width="11" height="8" rx="2" />
+                  <line x1="178" y1="54" x2="182" y2="54" />
+                </g>
+              )}
+
+              {/* Mouth: focused smile vs animated breathing sleep 'o' */}
+              {isSleeping ? (
+                <motion.circle
+                  cx="180"
+                  cy="63"
+                  r="2.1"
+                  fill="#7c4a34"
+                  opacity="0.75"
+                  animate={{ r: [1.7, 2.7, 1.7] }}
+                  transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+                />
+              ) : (
+                <path
+                  d={isUnavailableOrError ? 'M175 64 Q180 61 185 64' : 'M175 62 Q180 66 185 62'}
+                  fill="none"
+                  stroke="#7c4a34"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              )}
             </motion.g>
 
-            {/* Left & Right Typing Hands */}
+            {/* Hands: typing fast when working, resting flat on desk when sleeping */}
             <motion.circle
               cx="162"
-              cy="126"
-              r="5.5"
+              cy="122"
+              r="5.2"
               fill="#f0c4a8"
-              animate={isWorking ? { y: [0, -4, 0, -2, 0] } : { y: 0 }}
-              transition={{ duration: 0.45, repeat: isWorking ? Infinity : 0 }}
+              animate={isWorking ? { y: [0, -4.5, 0, -2.5, 0] } : { y: 1 }}
+              transition={{ duration: 0.42, repeat: isWorking ? Infinity : 0 }}
             />
             <motion.circle
               cx="198"
-              cy="126"
-              r="5.5"
+              cy="122"
+              r="5.2"
               fill="#f0c4a8"
-              animate={isWorking ? { y: [-2, 0, -4, 0, -2] } : { y: 0 }}
-              transition={{ duration: 0.45, repeat: isWorking ? Infinity : 0 }}
+              animate={isWorking ? { y: [-2.5, 0, -4.5, 0, -2.5] } : { y: 1 }}
+              transition={{ duration: 0.42, repeat: isWorking ? Infinity : 0 }}
             />
           </motion.g>
 
-          {/* Main Studio Monitor on the Desk (centered in front of employee) */}
+          {/* Studio Monitor */}
           <g>
-            {/* Monitor Stand */}
-            <rect x="172" y="118" width="16" height="10" fill="#2a2f3d" />
-            <rect x="160" y="125" width="40" height="4" rx="2" fill="#3b4254" />
-            {/* Monitor Frame */}
-            <rect x="128" y="76" width="104" height="46" rx="5" fill="#181c26" stroke="#343b4d" strokeWidth="2" />
-            {/* Screen Inner */}
-            <rect x="133" y="81" width="94" height="36" rx="3" fill="#0b0e14" />
+            <rect x="172" y="114" width="16" height="10" fill="#2a2f3d" />
+            <rect x="160" y="121" width="40" height="4" rx="2" fill="#3b4254" />
+            <rect x="128" y="72" width="104" height="46" rx="5" fill="#181c26" stroke="#343b4d" strokeWidth="2" />
+            <rect x="133" y="77" width="94" height="36" rx="3" fill="#0b0e14" />
 
-            {/* Animated Screen Content */}
             {isUnavailableOrError ? (
               <g>
                 <motion.rect
                   x="133"
-                  y="81"
+                  y="77"
                   width="94"
                   height="36"
                   rx="3"
@@ -399,97 +512,104 @@ function EmployeeDesk({
                   animate={{ opacity: [0.06, 0.2, 0.06] }}
                   transition={{ duration: 1.4, repeat: Infinity }}
                 />
-                <text x="180" y="102" textAnchor="middle" fill="#fca5a5" fontSize="9" fontFamily="monospace">
-                  {status === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'SWITCH ERROR'}
+                <text x="180" y="98" textAnchor="middle" fill="#fca5a5" fontSize="9" fontFamily="monospace">
+                  OFFLINE
                 </text>
               </g>
             ) : isWorking ? (
               <g>
-                {/* Animated code / subtitle lines */}
                 {[0, 1, 2, 3].map((row) => (
                   <motion.rect
                     key={row}
                     x="140"
-                    y={87 + row * 7}
+                    y={83 + row * 7}
                     width={24 + row * 8}
                     height="3.5"
                     rx="1.5"
                     fill={row % 2 === 0 ? accentHex : '#94a3b8'}
-                    animate={{ width: [24 + row * 8, 72 - row * 6, 36 + row * 5] }}
+                    animate={{ width: [24 + row * 8, 74 - row * 6, 36 + row * 5] }}
                     transition={{
-                      duration: 0.9 + row * 0.2,
+                      duration: 0.85 + row * 0.18,
                       repeat: Infinity,
                       repeatType: 'reverse',
                       ease: 'easeInOut'
                     }}
                   />
                 ))}
-                {/* Reviewer scanning laser line */}
-                {!isTranslator && (
+                {isReviewer && (
                   <motion.line
                     x1="135"
                     x2="225"
-                    y1={84}
-                    y2={84}
+                    y1={80}
+                    y2={80}
                     stroke={accentHex}
                     strokeWidth="1.5"
-                    animate={{ y1: [84, 114, 84], y2: [84, 114, 84] }}
-                    transition={{ duration: 1.6, repeat: Infinity, ease: 'linear' }}
+                    animate={{ y1: [80, 110, 80], y2: [80, 110, 80] }}
+                    transition={{ duration: 1.5, repeat: Infinity, ease: 'linear' }}
                   />
                 )}
               </g>
             ) : (
               <g>
-                <rect x="142" y="90" width="52" height="3.5" rx="1.5" fill={accentHex} opacity="0.65" />
-                <rect x="142" y="98" width="70" height="3.5" rx="1.5" fill="#475569" opacity="0.6" />
-                <rect x="142" y="106" width="38" height="3.5" rx="1.5" fill="#334155" opacity="0.6" />
+                <motion.circle
+                  cx="161"
+                  cy="95"
+                  r="3"
+                  fill="#64748b"
+                  animate={{ opacity: [0.25, 0.75, 0.25] }}
+                  transition={{ duration: 2.8, repeat: Infinity }}
+                />
+                <text x="185" y="98" textAnchor="middle" fill="#64748b" fontSize="8.5" fontFamily="monospace">
+                  Zzz · IDLE
+                </text>
               </g>
             )}
           </g>
 
-          {/* Coffee Mug on Desk (right) with animated steam */}
+          {/* Coffee Mug */}
           <g>
-            <rect x="278" y="112" width="16" height="15" rx="3" fill="#2b3140" stroke="#475569" strokeWidth="1.2" />
-            <path d="M294 115 C300 115, 300 123, 294 123" fill="none" stroke="#475569" strokeWidth="1.6" />
-            <motion.path
-              d="M283 108 Q285 103 283 98"
-              fill="none"
-              stroke="#94a3b8"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-              animate={{ opacity: [0.15, 0.55, 0.15], y: [0, -3, 0] }}
-              transition={{ duration: 2.2, repeat: Infinity }}
-            />
-            <motion.path
-              d="M289 108 Q291 103 289 98"
-              fill="none"
-              stroke="#94a3b8"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-              animate={{ opacity: [0.45, 0.1, 0.45], y: [-1, -4, -1] }}
-              transition={{ duration: 2.2, repeat: Infinity }}
-            />
+            <rect x="278" y="108" width="16" height="15" rx="3" fill="#2b3140" stroke="#475569" strokeWidth="1.2" />
+            <path d="M294 111 C300 111, 300 119, 294 119" fill="none" stroke="#475569" strokeWidth="1.6" />
+            {isWorking && (
+              <>
+                <motion.path
+                  d="M283 104 Q285 99 283 94"
+                  fill="none"
+                  stroke="#94a3b8"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  animate={{ opacity: [0.15, 0.6, 0.15], y: [0, -3, 0] }}
+                  transition={{ duration: 2.0, repeat: Infinity }}
+                />
+                <motion.path
+                  d="M289 104 Q291 99 289 94"
+                  fill="none"
+                  stroke="#94a3b8"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  animate={{ opacity: [0.45, 0.1, 0.45], y: [-1, -4, -1] }}
+                  transition={{ duration: 2.0, repeat: Infinity }}
+                />
+              </>
+            )}
           </g>
 
-          {/* Stack of Subtitle Scripts on Desk (left of monitor) */}
+          {/* Script Stack */}
           <g>
-            <rect x="76" y="121" width="34" height="5" rx="1" fill="#334155" />
-            <rect x="78" y="116" width="32" height="5" rx="1" fill="#475569" />
-            <rect x="80" y="111" width="30" height="5" rx="1" fill={accentHex} opacity="0.7" />
+            <rect x="76" y="117" width="34" height="5" rx="1" fill="#334155" />
+            <rect x="78" y="112" width="32" height="5" rx="1" fill="#475569" />
+            <rect x="80" y="107" width="30" height="5" rx="1" fill={accentHex} opacity={isWorking ? '0.8' : '0.35'} />
           </g>
 
-          {/* THE WORKSTATION TABLE / DESK */}
-          <rect x="12" y="127" width="336" height="12" rx="4" fill="#252a36" stroke="#383f52" strokeWidth="1.5" />
-          {/* Desk Front Apron & Legs */}
-          <rect x="26" y="139" width="12" height="48" rx="2" fill="#1b1f29" />
-          <rect x="322" y="139" width="12" height="48" rx="2" fill="#1b1f29" />
-          <rect x="38" y="139" width="284" height="24" fill="#151821" />
-
-          {/* Desk Nameplate */}
-          <rect x="116" y="143" width="128" height="16" rx="4" fill="#0f1118" stroke={accentHex} strokeOpacity="0.45" />
+          {/* Desk Surface & Nameplate */}
+          <rect x="12" y="123" width="336" height="12" rx="4" fill="#252a36" stroke="#383f52" strokeWidth="1.5" />
+          <rect x="26" y="135" width="12" height="42" rx="2" fill="#1b1f29" />
+          <rect x="322" y="135" width="12" height="42" rx="2" fill="#1b1f29" />
+          <rect x="38" y="135" width="284" height="22" fill="#151821" />
+          <rect x="116" y="139" width="128" height="15" rx="4" fill="#0f1118" stroke={accentHex} strokeOpacity="0.45" />
           <text
             x="180"
-            y="154"
+            y="149.5"
             textAnchor="middle"
             fill="#e4e4e7"
             fontSize="8.5"
@@ -501,55 +621,53 @@ function EmployeeDesk({
         </svg>
       </div>
 
-      {/* Footer: Verified Model Badges (Tier, Access, Verification Source) + Independent Account Plan + Metrics */}
+      {/* Clean Footer: Model + Plan + Simple Metrics */}
       <div className="relative z-10 space-y-2">
-        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-          <span className="text-zinc-500">Model:</span>
-          <span className="font-mono text-zinc-100 bg-[#181b23] px-1.5 py-0.5 rounded border border-[#262b36] max-w-[160px] truncate" title={displayModel}>
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <span className="font-mono text-zinc-200 bg-[#181c26] px-2 py-0.5 rounded border border-[#262b38] truncate">
             {displayModel}
           </span>
-          <span
-            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}
-            title="Verified model capability tier (independent of access status and account plan)"
-          >
-            Tier: {tier}
-          </span>
-          <span
-            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getAccessBadgeClasses(effectiveAccessStatus)}`}
-            title="Live model access and selection verification status"
-          >
-            Access: {formatAccessStatusLabel(effectiveAccessStatus)}
-          </span>
-          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(verSource)}`}>
-            {verSource}
-          </span>
-          <span
-            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${getPlanBadgeClasses(formattedPlan)}`}
-            title="Account subscription plan (independent of model tier)"
-          >
-            Plan: {formattedPlan}
-            {formattedPlan !== 'Unknown' ? (accountPlanVerified ? ' · Verified' : ' · Unverified') : ''}
+          <span className="text-zinc-400 truncate">
+            {formattedPlan}
+            {accountPlanVerified ? ' · Verified' : ''}
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#161922] rounded-md p-2 border border-[#232734]">
+        <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#161922] rounded-md p-2 border border-[#222634]">
           {isTranslator ? (
             <>
               <div>
-                <span className="text-zinc-500 block">Connection</span>
+                <span className="text-zinc-500 block">Status</span>
                 <span className={employee?.connectionStatus === 'connected' ? 'text-emerald-400' : 'text-zinc-400'}>
-                  {employee?.connectionStatus || 'disconnected'}
+                  {employee?.connectionStatus === 'connected' ? 'Online' : 'Offline'}
                 </span>
               </div>
               <div>
                 <span className="text-zinc-500 block">Translated</span>
-                <span className="font-mono text-zinc-100">{employee?.completedCount ?? 0} lines</span>
+                <span className="font-mono text-zinc-100">{employee?.completedCount ?? 0}</span>
               </div>
               <div>
                 <span className="text-zinc-500 block">Failed</span>
                 <span className={`font-mono ${(employee?.failedCount || 0) > 0 ? 'text-red-400' : 'text-zinc-400'}`}>
                   {employee?.failedCount ?? 0}
                 </span>
+              </div>
+            </>
+          ) : isChatGpt ? (
+            <>
+              <div>
+                <span className="text-zinc-500 block">Status</span>
+                <span className={employee?.connectionStatus === 'connected' ? 'text-teal-300' : 'text-amber-300'}>
+                  {employee?.connectionStatus === 'connected' ? 'Ready' : 'Sign in'}
+                </span>
+              </div>
+              <div>
+                <span className="text-zinc-500 block">Scope</span>
+                <span className="text-zinc-200">Final QA</span>
+              </div>
+              <div>
+                <span className="text-zinc-500 block">Failover</span>
+                <span className="text-zinc-300">Gemini</span>
               </div>
             </>
           ) : (
@@ -584,6 +702,13 @@ function EmployeeDesk({
 interface WorkforceOfficeSceneProps {
   translator?: EmployeeCardData;
   translatorWorkers?: TranslatorPoolMemberData[];
+  chatgptReviewers?: Array<{
+    accountId: string;
+    emailMasked: string;
+    debugPort: number;
+    status: string;
+    ready: boolean;
+  }>;
   reviewer?: EmployeeCardData;
   reviewerEmail?: string | null;
   reviewerDebugPort?: number | null;
@@ -594,44 +719,120 @@ interface WorkforceOfficeSceneProps {
   approvedBatchCount?: number;
 }
 
+interface StudioRoomProps {
+  roomNumber: string;
+  roomName: string;
+  subtitle: string;
+  accent: 'emerald' | 'purple' | 'teal';
+  activeCount: number;
+  totalCount: number;
+  children: React.ReactNode;
+}
+
+function StudioRoom({
+  roomNumber,
+  roomName,
+  subtitle,
+  accent,
+  activeCount,
+  totalCount,
+  children
+}: StudioRoomProps) {
+  const isRoomActive = activeCount > 0;
+  const styles =
+    accent === 'emerald'
+      ? {
+          border: isRoomActive ? 'border-emerald-400/50' : 'border-[#232938]',
+          headerBg: 'bg-emerald-500/[0.06]',
+          roomPill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+          dot: isRoomActive ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'
+        }
+      : accent === 'purple'
+      ? {
+          border: isRoomActive ? 'border-purple-400/50' : 'border-[#232938]',
+          headerBg: 'bg-purple-500/[0.06]',
+          roomPill: 'bg-purple-500/15 text-purple-300 border-purple-500/35',
+          dot: isRoomActive ? 'bg-purple-400 animate-pulse' : 'bg-zinc-600'
+        }
+      : {
+          border: isRoomActive ? 'border-teal-400/50' : 'border-[#232938]',
+          headerBg: 'bg-teal-500/[0.06]',
+          roomPill: 'bg-teal-500/15 text-teal-300 border-teal-500/35',
+          dot: isRoomActive ? 'bg-teal-400 animate-pulse' : 'bg-zinc-600'
+        };
+
+  return (
+    <div
+      className={`relative rounded-2xl bg-[#0d1016] border-2 ${styles.border} flex flex-col overflow-hidden transition-colors`}
+    >
+      {/* Room Architectural Door Header */}
+      <div className={`px-3.5 py-2.5 border-b border-[#1f2432] ${styles.headerBg} flex items-center justify-between gap-2`}>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className={`text-[9px] font-bold tracking-wider uppercase px-1.5 py-0.5 rounded border ${styles.roomPill}`}>
+              {roomNumber}
+            </span>
+            <h4 className="text-xs font-semibold text-zinc-100 truncate">{roomName}</h4>
+          </div>
+          <p className="text-[10px] text-zinc-500 mt-0.5 truncate">{subtitle}</p>
+        </div>
+
+        <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#131722] border border-[#242a3a] text-[10px] font-medium flex-shrink-0">
+          <span className={`w-1.5 h-1.5 rounded-full ${styles.dot}`} />
+          <span className={isRoomActive ? 'text-zinc-100' : 'text-zinc-400'}>
+            {isRoomActive ? `${activeCount}/${totalCount} active` : `${totalCount} sleeping`}
+          </span>
+        </div>
+      </div>
+
+      {/* Subtle Floorplan Grid Interior */}
+      <div
+        className="p-3 space-y-3 flex-1"
+        style={{
+          backgroundImage:
+            'radial-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px)',
+          backgroundSize: '18px 18px'
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function RoomCorridorConnector({ active, color }: { active: boolean; color: string }) {
+  return (
+    <div className="hidden xl:flex flex-col items-center justify-center w-8 self-stretch relative select-none">
+      <div className="w-full h-[2px] bg-[#232938] relative overflow-hidden rounded-full">
+        {active && (
+          <motion.div
+            className="absolute top-0 bottom-0 w-4 rounded-full"
+            style={{ backgroundColor: color }}
+            animate={{ x: [-16, 32] }}
+            transition={{ duration: 0.9, repeat: Infinity, ease: 'linear' }}
+          />
+        )}
+      </div>
+      <ArrowRight className={`w-3.5 h-3.5 mt-1 ${active ? 'text-zinc-200' : 'text-zinc-600'}`} />
+    </div>
+  );
+}
+
 export function WorkforceOfficeScene({
   translator,
   translatorWorkers,
+  chatgptReviewers,
   reviewer,
   reviewerEmail,
   reviewerDebugPort,
   reviewerPlanLabel,
   reviewerPlanVerified = false,
-  reviewerModelAccessStatus,
   activeBatchCount = 0,
   approvedBatchCount = 0
 }: WorkforceOfficeSceneProps) {
   const pool = Array.isArray(translatorWorkers) && translatorWorkers.length > 0 ? translatorWorkers : null;
   const hasMultipleTranslators = Boolean(pool && pool.length > 1);
-
-  const uniqueTranslatorPlans = pool
-    ? Array.from(new Set(pool.map((w) => formatDynamicPlanDisplay(w.planLabel, w.plan))))
-    : [];
-
-  const translatorStepLabel = hasMultipleTranslators
-    ? `${pool!.length} Translators (${uniqueTranslatorPlans.join(' + ')})`
-    : pool && pool.length === 1
-    ? `Translator · ${formatDynamicPlanDisplay(pool[0].planLabel, pool[0].plan)}`
-    : translator?.connectionStatus === 'connected'
-    ? 'Translator · Unknown'
-    : 'Translator · No Account';
-
-  const reviewerIsVerifiedPro =
-    reviewer?.modelTier === 'PRO' &&
-    !reviewer?.isExplicitFallback &&
-    reviewer?.connectionStatus === 'connected' &&
-    (reviewer?.verificationSource === 'LIVE' || reviewer?.verificationSource === 'CACHE');
-
-  const reviewerStepTitle = reviewerIsVerifiedPro
-    ? 'Pro Reviewer'
-    : reviewer?.isExplicitFallback
-    ? 'Reviewer (Standard Fallback)'
-    : 'Reviewer';
+  const gptList = Array.isArray(chatgptReviewers) && chatgptReviewers.length > 0 ? chatgptReviewers : [];
 
   const anyTranslatorWorking =
     translator?.status === 'WORKING' ||
@@ -642,354 +843,331 @@ export function WorkforceOfficeScene({
     (translator?.status === 'COMPLETED' ||
       Boolean(pool?.some((w) => w.status === 'COMPLETED')));
 
-  const handoffActive = anyTranslatorWorking || reviewer?.status === 'REVIEWING';
+  const hasMultipleChatGpt = gptList.length > 1;
+  const anyChatGptReady = gptList.some((c) => c.ready);
+  const isChatGptActiveNow =
+    gptList.some((c) => c.status === 'REVIEWING') ||
+    (reviewer?.status === 'REVIEWING' &&
+      Boolean(reviewer?.currentTask && /chatgpt/i.test(reviewer.currentTask)));
 
-  const translator1Working = Boolean(pool?.[0]?.status === 'WORKING') || (!hasMultipleTranslators && translator?.status === 'WORKING');
-  const translator2Working = Boolean(pool?.[1]?.status === 'WORKING');
-  const reviewerWorking = reviewer?.status === 'REVIEWING';
+  const isGeminiReviewerActiveNow = reviewer?.status === 'REVIEWING' && !isChatGptActiveNow;
   const hasApproved = approvedBatchCount > 0;
+
+  // When ChatGPT Final QA Pass 2 is running, show Gemini Pro Reviewer resting and the active ChatGPT desk awake!
+  const effectiveGeminiReviewer: EmployeeCardData | undefined = reviewer
+    ? isChatGptActiveNow
+      ? { ...reviewer, status: 'IDLE', currentTask: 'Passed batch to ChatGPT Final QA' }
+      : reviewer
+    : undefined;
+
+  const buildChatGptEmployee = (
+    acc: { accountId: string; emailMasked: string; debugPort: number; status: string; ready: boolean } | null,
+    idx: number
+  ): EmployeeCardData => {
+    const isThisActive =
+      Boolean(acc && acc.status === 'REVIEWING') ||
+      (isChatGptActiveNow && !gptList.some((c) => c.status === 'REVIEWING') && idx === 0);
+    return {
+      workerId: 'gemini_pro_reviewer',
+      name: hasMultipleChatGpt ? `ChatGPT Final QA #${idx + 1}` : 'ChatGPT Final QA',
+      role: 'Final Khmer QA · Pass 2',
+      configuredModel: 'chatgpt-free',
+      actualModel: 'chatgpt-free',
+      actualModelName: 'ChatGPT Free',
+      modelTier: 'STANDARD',
+      verificationSource: acc?.ready ? 'LIVE' : 'UNVERIFIED',
+      verifiedAt: null,
+      isExplicitFallback: false,
+      connectionStatus: acc?.ready ? 'connected' : 'disconnected',
+      status: !acc || !acc.ready
+        ? 'UNAVAILABLE'
+        : isThisActive
+        ? 'REVIEWING'
+        : reviewer?.status === 'COMPLETED'
+        ? 'COMPLETED'
+        : 'IDLE',
+      currentTask: isThisActive
+        ? reviewer?.currentTask || 'Polishing final Khmer lines...'
+        : acc?.ready
+        ? null
+        : acc
+        ? 'Sign in to ChatGPT tab in /accounts'
+        : 'Add ChatGPT (QA) in /accounts',
+      currentJobId: reviewer?.currentJobId || null,
+      currentBatchIndex: reviewer?.currentBatchIndex ?? null,
+      totalBatches: reviewer?.totalBatches ?? 0,
+      progress: isThisActive ? reviewer?.progress ?? 0 : reviewer?.status === 'COMPLETED' ? 100 : 0,
+      completedCount: 0,
+      failedCount: 0,
+      approvedLines: reviewer?.approvedLines ?? 0,
+      rejectedLines: 0,
+      correctedLines: reviewer?.correctedLines ?? 0,
+      timestampIssuesFound: 0,
+      lastActivity: reviewer?.lastActivity ?? null,
+      lastError: null,
+      unavailableReason: acc ? null : 'Add ChatGPT (QA) in /accounts'
+    };
+  };
 
   return (
     <div className="space-y-3">
-      {/* Easy-to-Read Pipeline Communication Strip */}
-      <div className="rounded-lg bg-[#12141a] border border-[#232732] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      {/* Clean, Easy-to-Read 3-Stage Pipeline Bar */}
+      <div className="rounded-xl bg-[#11141b] border border-[#222736] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
               anyTranslatorWorking
-                ? 'bg-blue-500/15 text-blue-300 border-blue-500/40'
-                : 'bg-[#181b23] text-emerald-300 border-emerald-500/30'
+                ? 'bg-blue-500/15 text-blue-200 border-blue-400/45'
+                : 'bg-[#171b24] text-emerald-300 border-emerald-500/30'
             }`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${anyTranslatorWorking ? 'bg-blue-400 animate-pulse' : 'bg-emerald-400'}`} />
-            1. {translatorStepLabel}
+            1. Gemini Free ({pool?.length || 1})
           </span>
-          <span className="text-zinc-500 font-mono">── draft cues ──▶</span>
+
+          <ArrowRight className={`w-3.5 h-3.5 ${anyTranslatorWorking ? 'text-blue-400' : 'text-zinc-600'}`} />
+
           <span
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
-              reviewerWorking
-                ? 'bg-purple-500/20 text-purple-200 border-purple-500/45'
-                : reviewerIsVerifiedPro
-                ? 'bg-[#181b23] text-purple-300 border-purple-500/30'
-                : reviewer?.isExplicitFallback
-                ? 'bg-[#181b23] text-amber-300 border-amber-500/30'
-                : reviewer?.actualModel
-                ? 'bg-[#181b23] text-zinc-200 border-zinc-600/40'
-                : 'bg-[#181b23] text-red-300 border-red-500/30'
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
+              isGeminiReviewerActiveNow
+                ? 'bg-purple-500/20 text-purple-200 border-purple-400/50'
+                : 'bg-[#171b24] text-purple-300 border-purple-500/30'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${isGeminiReviewerActiveNow ? 'bg-purple-400 animate-pulse' : 'bg-purple-400/60'}`} />
+            2. Gemini Pro QA
+          </span>
+
+          <ArrowRight className={`w-3.5 h-3.5 ${isChatGptActiveNow ? 'text-teal-400' : 'text-zinc-600'}`} />
+
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
+              isChatGptActiveNow
+                ? 'bg-teal-500/20 text-teal-200 border-teal-400/50'
+                : anyChatGptReady
+                ? 'bg-[#171b24] text-teal-300 border-teal-500/30'
+                : 'bg-[#171b24] text-zinc-500 border-[#282d3a]'
             }`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                reviewerWorking
-                  ? 'bg-purple-400 animate-pulse'
-                  : reviewerIsVerifiedPro
-                  ? 'bg-purple-400'
-                  : reviewer?.isExplicitFallback
-                  ? 'bg-amber-400'
-                  : reviewer?.actualModel
-                  ? 'bg-zinc-400'
-                  : 'bg-red-400'
+                isChatGptActiveNow ? 'bg-teal-400 animate-pulse' : anyChatGptReady ? 'bg-teal-400/70' : 'bg-zinc-600'
               }`}
             />
-            2. {reviewerStepTitle} ({reviewer?.actualModelName || reviewer?.actualModel || 'Unavailable'})
+            3. ChatGPT Final QA ({gptList.length})
           </span>
-          <span className="text-zinc-500 font-mono">── QA &amp; timing ──▶</span>
+
+          <ArrowRight className="w-3.5 h-3.5 text-zinc-600" />
+
           <span
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
               hasApproved
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                : 'bg-[#181b23] text-zinc-400 border-[#2a2e37]'
+                : 'bg-[#171b24] text-zinc-400 border-[#282d3a]'
             }`}
           >
-            3. Approved ({approvedBatchCount}/{activeBatchCount})
+            Approved ({approvedBatchCount}/{activeBatchCount})
           </span>
         </div>
-        <span className="text-[10px] text-zinc-500">
+
+        <span className="text-[11px] text-zinc-400">
           {anyTranslatorWorking
-            ? 'Translators sending Khmer drafts to Reviewer...'
-            : reviewerWorking
-            ? 'Reviewer checking Khmer quality & timing...'
+            ? 'Stage 1 active — translating Khmer drafts...'
+            : isGeminiReviewerActiveNow
+            ? 'Stage 2 active — Gemini Pro reviewing QA...'
+            : isChatGptActiveNow
+            ? 'Stage 3 active — ChatGPT polishing final QA...'
             : anyTranslatorCompleted
-            ? 'Translation complete — click "Review Drafts" to start QA'
-            : hasMultipleTranslators
-            ? `Ready — ${pool!.length} parallel Translators feed Reviewer`
-            : 'Ready — Translator feeds Reviewer'}
+            ? 'Drafts ready — click "Review Drafts" to run QA'
+            : 'All employees sleeping — ready for next episode'}
         </span>
       </div>
 
-      {/* Main Office Floor: Translator Desk(s) ──[Animated Communication Lines]──▶ Reviewer Desk */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_150px_1fr] gap-3 items-stretch">
-        {/* Left: One Animated Translator Office per Connected Translator Account */}
-        {hasMultipleTranslators && pool ? (
-          <div className="grid grid-cols-1 gap-3">
-            {pool.map((w) => {
-              const planDisplay = formatDynamicPlanDisplay(w.planLabel, w.plan);
-              const cardEmployee: EmployeeCardData = {
-                workerId: 'gemini_translator',
-                name: w.workerName,
-                role: `Translator · ${planDisplay}`,
-                configuredModel: w.actualModel || 'auto',
-                actualModel: w.actualModel,
-                actualModelName: w.actualModelName,
-                modelTier: w.modelTier,
-                verificationSource: w.verificationSource,
-                verifiedAt: w.lastActivity,
-                isExplicitFallback: false,
-                connectionStatus: w.connectionStatus,
-                status: w.status,
-                currentTask: w.currentTask,
-                currentJobId: translator?.currentJobId || null,
-                currentBatchIndex: w.currentBatchIndex,
-                totalBatches: w.totalBatches,
-                progress: w.progress,
-                completedCount: w.completedCount,
-                failedCount: w.failedCount,
-                approvedLines: 0,
-                rejectedLines: 0,
-                correctedLines: 0,
-                timestampIssuesFound: 0,
-                lastActivity: w.lastActivity,
-                lastError: w.lastError,
-                unavailableReason: null
-              };
-              const workerAccess: AccessStatusValue = !w.actualModel
-                ? 'UNAVAILABLE'
-                : w.verificationSource === 'LIVE'
-                ? 'SELECTION_VERIFIED'
-                : w.connectionStatus === 'connected'
-                ? 'AVAILABLE'
-                : 'UNAVAILABLE';
-              return (
-                <EmployeeDesk
-                  key={w.accountId}
-                  employee={cardEmployee}
-                  variant="translator"
-                  accountEmail={w.emailMasked}
-                  accountDebugPort={w.debugPort}
-                  accountPlanLabel={w.planLabel || w.plan}
-                  accountPlanVerified={Boolean(w.planVerified)}
-                  modelAccessStatus={workerAccess}
-                  compact
-                />
-              );
-            })}
-          </div>
-        ) : (
-          <EmployeeDesk
-            employee={
-              pool?.[0]
-                ? {
-                    ...(translator || ({} as EmployeeCardData)),
-                    role: `Translator · ${formatDynamicPlanDisplay(pool[0].planLabel, pool[0].plan)}`
-                  }
-                : translator
-            }
-            variant="translator"
-            accountEmail={pool?.[0]?.emailMasked ?? null}
-            accountDebugPort={pool?.[0]?.debugPort ?? null}
-            accountPlanLabel={pool?.[0]?.planLabel || pool?.[0]?.plan || null}
-            accountPlanVerified={Boolean(pool?.[0]?.planVerified)}
-            modelAccessStatus={
-              !translator?.actualModel
-                ? 'UNAVAILABLE'
-                : translator.verificationSource === 'LIVE'
-                ? 'SELECTION_VERIFIED'
-                : translator.connectionStatus === 'connected'
-                ? 'AVAILABLE'
-                : 'UNAVAILABLE'
-            }
-          />
-        )}
+      {/* 3-Room Studio Floorplan: Room 101 (Translation) ──▶ Room 102 (Pro QA) ──▶ Room 103 (Final QA) */}
+      <div className="rounded-2xl bg-[#090b10] border border-[#1d2230] p-3.5">
+        <div className="flex items-center justify-between mb-3 px-1">
+          <span className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500">
+            Studio Floorplan · 3 Department Rooms
+          </span>
+          <span className="text-[10px] text-zinc-500">
+            Room 101 → Room 102 → Room 103
+          </span>
+        </div>
 
-        {/* Center: Visual Animated Communication Lines (Merges Translator #1 & #2 -> Handoff Hub -> Pro Reviewer) */}
-        <div className="hidden lg:flex flex-col items-center justify-center relative select-none">
-          <svg
-            viewBox="0 0 150 380"
-            className="w-full h-full min-h-[260px]"
-            role="img"
-            aria-label="Communication flow from Translators to Pro Reviewer"
+        <div className="grid grid-cols-1 xl:grid-cols-[1fr_auto_1fr_auto_1fr] gap-3 items-stretch">
+          {/* ROOM 101: Translation Room (Gemini Free Translators) */}
+          <StudioRoom
+            roomNumber="ROOM 101"
+            roomName="Translation Room"
+            subtitle="Gemini Free accounts · Draft Khmer dubbing"
+            accent="emerald"
+            activeCount={
+              pool
+                ? pool.filter((w) => w.status === 'WORKING').length
+                : translator?.status === 'WORKING'
+                ? 1
+                : 0
+            }
+            totalCount={pool?.length || 1}
           >
-            <defs>
-              <marker
-                id="arrow-forward"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill={reviewerWorking ? '#c084fc' : '#f59e0b'} />
-              </marker>
-              <marker
-                id="arrow-feedback"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="4.5"
-                markerHeight="4.5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#71717a" />
-              </marker>
-            </defs>
-
-            {hasMultipleTranslators ? (
-              <>
-                {/* Branch 1: Translator #1 (top-left) -> Hub (center) */}
-                <path
-                  d="M 4 95 C 48 95, 42 190, 75 190"
-                  fill="none"
-                  stroke={translator1Working ? '#3b82f6' : '#10b981'}
-                  strokeWidth={translator1Working ? 2.6 : 1.8}
-                  strokeOpacity={translator1Working ? 0.9 : 0.45}
-                  strokeDasharray="5 4"
-                />
-                {/* Branch 2: Translator #2 (bottom-left) -> Hub (center) */}
-                <path
-                  d="M 4 285 C 48 285, 42 190, 75 190"
-                  fill="none"
-                  stroke={translator2Working ? '#3b82f6' : '#10b981'}
-                  strokeWidth={translator2Working ? 2.6 : 1.8}
-                  strokeOpacity={translator2Working ? 0.9 : 0.45}
-                  strokeDasharray="5 4"
-                />
-                {/* Moving packet along Branch 1 — animates live while Translator #1 is WORKING */}
-                {translator1Working && (
-                  <motion.circle
-                    cx={6}
-                    cy={95}
-                    r={4.5}
-                    fill="#60a5fa"
-                    animate={{
-                      cx: [6, 36, 54, 75],
-                      cy: [95, 115, 165, 190],
-                      opacity: [0.3, 1, 1, 0.3]
-                    }}
-                    transition={{ duration: 1.1, repeat: Infinity, ease: 'easeInOut' }}
+            {hasMultipleTranslators && pool ? (
+              pool.map((w, idx) => {
+                const cardEmployee: EmployeeCardData = {
+                  workerId: 'gemini_translator',
+                  name: w.workerName,
+                  role: 'Draft Translation',
+                  configuredModel: w.actualModel || 'auto',
+                  actualModel: w.actualModel,
+                  actualModelName: w.actualModelName,
+                  modelTier: w.modelTier,
+                  verificationSource: w.verificationSource,
+                  verifiedAt: w.lastActivity,
+                  isExplicitFallback: false,
+                  connectionStatus: w.connectionStatus,
+                  status: w.status,
+                  currentTask: w.currentTask,
+                  currentJobId: translator?.currentJobId || null,
+                  currentBatchIndex: w.currentBatchIndex,
+                  totalBatches: w.totalBatches,
+                  progress: w.progress,
+                  completedCount: w.completedCount,
+                  failedCount: w.failedCount,
+                  approvedLines: 0,
+                  rejectedLines: 0,
+                  correctedLines: 0,
+                  timestampIssuesFound: 0,
+                  lastActivity: w.lastActivity,
+                  lastError: w.lastError,
+                  unavailableReason: null
+                };
+                return (
+                  <EmployeeDesk
+                    key={w.accountId}
+                    employee={cardEmployee}
+                    variant="translator"
+                    stageTag={`Desk #${idx + 1}`}
+                    accountEmail={w.emailMasked}
+                    accountDebugPort={w.debugPort}
+                    accountPlanLabel={w.planLabel || w.plan}
+                    accountPlanVerified={Boolean(w.planVerified)}
+                    compact
                   />
-                )}
-                {/* Moving packet along Branch 2 — animates live while Translator #2 is WORKING */}
-                {translator2Working && (
-                  <motion.circle
-                    cx={6}
-                    cy={285}
-                    r={4.5}
-                    fill="#60a5fa"
-                    animate={{
-                      cx: [6, 36, 54, 75],
-                      cy: [285, 265, 215, 190],
-                      opacity: [0.3, 1, 1, 0.3]
-                    }}
-                    transition={{
-                      duration: 1.1,
-                      delay: 0.45,
-                      repeat: Infinity,
-                      ease: 'easeInOut'
-                    }}
-                  />
-                )}
-              </>
+                );
+              })
             ) : (
-              <>
-                {/* Single Translator -> Hub */}
-                <path
-                  d="M 4 190 L 75 190"
-                  fill="none"
-                  stroke={translator1Working ? '#3b82f6' : '#10b981'}
-                  strokeWidth={translator1Working ? 2.6 : 1.8}
-                  strokeOpacity={translator1Working ? 0.9 : 0.5}
-                  strokeDasharray="5 4"
-                />
-                {translator1Working && (
-                  <motion.circle
-                    cx={6}
-                    cy={190}
-                    r={4.5}
-                    fill="#60a5fa"
-                    animate={{ cx: [6, 75], opacity: [0.3, 1, 0.3] }}
-                    transition={{ duration: 1.0, repeat: Infinity, ease: 'easeInOut' }}
-                  />
-                )}
-              </>
-            )}
-
-            {/* Main Output Line: Hub -> Pro Reviewer (right) */}
-            <path
-              d="M 75 190 L 142 190"
-              fill="none"
-              stroke={reviewerWorking ? '#a855f7' : '#f59e0b'}
-              strokeWidth={handoffActive ? 2.8 : 2}
-              strokeOpacity={handoffActive ? 0.95 : 0.55}
-              markerEnd="url(#arrow-forward)"
-            />
-            {handoffActive && (
-              <motion.circle
-                cx={78}
-                cy={190}
-                r={4.5}
-                fill={reviewerWorking ? '#c084fc' : '#fbbf24'}
-                animate={{ cx: [78, 138], opacity: [0.3, 1, 0.3] }}
-                transition={{ duration: 1.0, delay: 0.25, repeat: Infinity, ease: 'easeInOut' }}
+              <EmployeeDesk
+                employee={
+                  pool && pool.length === 1
+                    ? {
+                        ...(translator || {
+                          workerId: 'gemini_translator',
+                          name: 'Gemini Translator',
+                          role: 'Draft Translation',
+                          configuredModel: 'auto',
+                          actualModel: pool[0].actualModel,
+                          actualModelName: pool[0].actualModelName,
+                          modelTier: pool[0].modelTier,
+                          verificationSource: pool[0].verificationSource,
+                          verifiedAt: pool[0].lastActivity,
+                          isExplicitFallback: false,
+                          connectionStatus: pool[0].connectionStatus,
+                          status: pool[0].status,
+                          currentTask: pool[0].currentTask,
+                          currentJobId: null,
+                          currentBatchIndex: pool[0].currentBatchIndex,
+                          totalBatches: pool[0].totalBatches,
+                          progress: pool[0].progress,
+                          completedCount: pool[0].completedCount,
+                          failedCount: pool[0].failedCount,
+                          approvedLines: 0,
+                          rejectedLines: 0,
+                          correctedLines: 0,
+                          timestampIssuesFound: 0,
+                          lastActivity: pool[0].lastActivity,
+                          lastError: pool[0].lastError,
+                          unavailableReason: null
+                        }),
+                        name: pool[0].workerName
+                      }
+                    : translator
+                }
+                variant="translator"
+                stageTag="Desk #1"
+                accountEmail={pool?.[0]?.emailMasked ?? null}
+                accountDebugPort={pool?.[0]?.debugPort ?? null}
+                accountPlanLabel={pool?.[0]?.planLabel || pool?.[0]?.plan || null}
+                accountPlanVerified={Boolean(pool?.[0]?.planVerified)}
               />
             )}
+          </StudioRoom>
 
-            {/* Subtle Return Feedback Line (QA Corrections / Recheck) */}
-            <path
-              d="M 142 222 C 110 236, 40 236, 10 222"
-              fill="none"
-              stroke="#52525b"
-              strokeWidth="1.2"
-              strokeDasharray="3 4"
-              markerEnd="url(#arrow-feedback)"
+          <RoomCorridorConnector active={anyTranslatorWorking || isGeminiReviewerActiveNow} color="#34d399" />
+
+          {/* ROOM 102: Pro QA Room (Gemini Pro Reviewer) */}
+          <StudioRoom
+            roomNumber="ROOM 102"
+            roomName="Pro QA Studio"
+            subtitle="Gemini Pro · Pass 1 Khmer & timing review"
+            accent="purple"
+            activeCount={
+              effectiveGeminiReviewer?.status === 'REVIEWING' ||
+              effectiveGeminiReviewer?.status === 'WORKING'
+                ? 1
+                : 0
+            }
+            totalCount={1}
+          >
+            <EmployeeDesk
+              employee={effectiveGeminiReviewer}
+              variant="reviewer"
+              stageTag="QA Lead Desk"
+              accountEmail={reviewerEmail ?? null}
+              accountDebugPort={reviewerDebugPort ?? null}
+              accountPlanLabel={reviewerPlanLabel ?? null}
+              accountPlanVerified={reviewerPlanVerified}
             />
-            <text x="75" y="246" textAnchor="middle" fill="#71717a" fontSize="8.5" fontFamily="sans-serif">
-              QA Feedback
-            </text>
+          </StudioRoom>
 
-            {/* Central Draft Handoff Hub */}
-            <circle
-              cx="75"
-              cy="190"
-              r="21"
-              fill="#12141a"
-              stroke={handoffActive ? '#f59e0b' : '#323848'}
-              strokeWidth="1.8"
-            />
-            <text x="75" y="187" textAnchor="middle" fill="#e4e4e7" fontSize="8.5" fontWeight="600" fontFamily="sans-serif">
-              DRAFTS
-            </text>
-            <text x="75" y="199" textAnchor="middle" fill="#a1a1aa" fontSize="8" fontFamily="monospace">
-              {approvedBatchCount}/{activeBatchCount}
-            </text>
+          <RoomCorridorConnector active={isChatGptActiveNow} color="#2dd4bf" />
 
-            {/* Clear Top Label */}
-            <text x="75" y="156" textAnchor="middle" fill="#a1a1aa" fontSize="8.5" fontWeight="600" fontFamily="sans-serif">
-              HANDOFF ──▶
-            </text>
-          </svg>
+          {/* ROOM 103: Final QA Room (ChatGPT Free Reviewers) */}
+          <StudioRoom
+            roomNumber="ROOM 103"
+            roomName="Final QA Room"
+            subtitle="ChatGPT Free · Pass 2 final Khmer polish"
+            accent="teal"
+            activeCount={
+              gptList.filter((c) => c.status === 'REVIEWING').length || (isChatGptActiveNow ? 1 : 0)
+            }
+            totalCount={Math.max(1, gptList.length)}
+          >
+            {gptList.length > 0 ? (
+              gptList.map((cg, idx) => (
+                <EmployeeDesk
+                  key={cg.accountId}
+                  employee={buildChatGptEmployee(cg, idx)}
+                  variant="chatgpt"
+                  stageTag={hasMultipleChatGpt ? `QA Desk #${idx + 1}` : 'Final QA Desk'}
+                  accountEmail={cg.emailMasked}
+                  accountDebugPort={cg.debugPort}
+                  accountPlanLabel="ChatGPT Free"
+                  accountPlanVerified={Boolean(cg.ready)}
+                  compact={hasMultipleChatGpt}
+                />
+              ))
+            ) : (
+              <EmployeeDesk
+                employee={buildChatGptEmployee(null, 0)}
+                variant="chatgpt"
+                stageTag="Final QA Desk"
+                accountEmail={null}
+                accountDebugPort={null}
+                accountPlanLabel="ChatGPT Free"
+                accountPlanVerified={false}
+              />
+            )}
+          </StudioRoom>
         </div>
-
-        {/* Mobile/Tablet Compact Connector */}
-        <div className="flex lg:hidden items-center justify-center gap-2 py-1 text-[11px] text-zinc-400">
-          <span className="h-px flex-1 bg-emerald-500/30" />
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#12141a] border border-[#2a2e37] text-amber-300 font-medium">
-            <FileText className="w-3 h-3" />
-            Draft Handoff ({approvedBatchCount}/{activeBatchCount} QA) ↓
-          </span>
-          <span className="h-px flex-1 bg-purple-500/30" />
-        </div>
-
-        {/* Right: Reviewer Desk */}
-        <EmployeeDesk
-          employee={reviewer}
-          variant="reviewer"
-          accountEmail={reviewerEmail ?? null}
-          accountDebugPort={reviewerDebugPort ?? null}
-          accountPlanLabel={reviewerPlanLabel ?? null}
-          accountPlanVerified={reviewerPlanVerified}
-          modelAccessStatus={reviewerModelAccessStatus ?? null}
-        />
       </div>
     </div>
   );

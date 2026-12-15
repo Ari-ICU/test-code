@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 
 export interface PoolAccount {
   id: string;
+  provider?: 'gemini' | 'chatgpt';
   email: string;
   name?: string;
   maskedEmail: string;
@@ -35,6 +36,8 @@ export interface PoolAccount {
   successRate: number;
   lastActive: string;
   isPrimary?: boolean;
+  sharedChrome?: boolean;
+  googleAccountIndex?: number;
   debugPort?: number;
   profileDir?: string;
 }
@@ -122,22 +125,30 @@ export default function AccountPoolVisualizer() {
     return () => clearInterval(interval);
   }, []);
 
-  const handleLaunchNewChrome = async () => {
+  const handleLaunchNewChrome = async (provider: 'gemini' | 'chatgpt' = 'gemini') => {
     setIsLaunchingChrome(true);
-    setActionMessage('Opening dedicated Chrome window for new account…');
+    setActionMessage(
+      provider === 'chatgpt'
+        ? 'Opening ChatGPT Free tab in Chrome…'
+        : 'Opening new Gemini account tab in Chrome…'
+    );
     try {
       const res = await fetch('/api/accounts/launch-new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
+        body: JSON.stringify({ provider })
       });
       if (res.ok) {
         const acc = await res.json();
-        setActionMessage(`Chrome launched on port ${acc.debugPort}. Sign in to Google in the opened window.`);
+        setActionMessage(
+          provider === 'chatgpt'
+            ? `Opened ChatGPT tab in Chrome :${acc.debugPort}. Sign in to ChatGPT (Reviewer QA only).`
+            : `Opened Gemini /u/${acc.googleAccountIndex ?? 0} tab in Chrome :${acc.debugPort}. Use "Add another account" in Google if needed.`
+        );
         await fetchPoolData();
       }
     } catch (err: any) {
-      setActionMessage(`Failed to launch Chrome: ${err.message}`);
+      setActionMessage(`Failed to open tab: ${err.message}`);
     } finally {
       setIsLaunchingChrome(false);
     }
@@ -250,12 +261,23 @@ export default function AccountPoolVisualizer() {
 
           <Button
             size="sm"
-            onClick={handleLaunchNewChrome}
+            onClick={() => handleLaunchNewChrome('chatgpt')}
+            disabled={isLaunchingChrome}
+            className="h-8 px-3 text-xs gap-1.5 bg-teal-500/15 text-teal-200 border border-teal-500/35 hover:bg-teal-500/25 rounded-lg font-medium"
+            title="Add a ChatGPT Free Chrome session dedicated to Reviewer QA only"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add ChatGPT (QA)
+          </Button>
+
+          <Button
+            size="sm"
+            onClick={() => handleLaunchNewChrome('gemini')}
             disabled={isLaunchingChrome}
             className="h-8 px-3.5 text-xs gap-1.5 bg-white text-black hover:bg-zinc-200 rounded-lg font-medium"
           >
             <Plus className="w-3.5 h-3.5" />
-            {isLaunchingChrome ? 'Opening…' : 'Add Account'}
+            {isLaunchingChrome ? 'Opening…' : 'Add Gemini'}
           </Button>
         </div>
       </header>
@@ -286,7 +308,7 @@ export default function AccountPoolVisualizer() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-white">Accounts</h1>
           <p className="text-xs text-zinc-500 mt-1">
-            Isolated Chrome sessions dispatched automatically in round-robin order.
+            All Gemini (/u/0, /u/1, /u/2…) and ChatGPT QA sessions run as tabs inside one shared Chrome window.
           </p>
         </div>
 
@@ -356,6 +378,11 @@ export default function AccountPoolVisualizer() {
                           Primary
                         </span>
                       )}
+                      {acc.provider === 'chatgpt' && (
+                        <span className="text-[10px] px-2 py-0.5 rounded border font-medium bg-teal-500/15 text-teal-300 border-teal-500/35">
+                          ChatGPT · Reviewer QA Only
+                        </span>
+                      )}
                       <span
                         className={`text-[10px] px-2 py-0.5 rounded border font-medium ${getPlanBadgeClasses(acc.plan, acc.planVerified)}`}
                       >
@@ -365,7 +392,13 @@ export default function AccountPoolVisualizer() {
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 font-mono mt-1">
-                      <span>:{acc.debugPort || 9222}</span>
+                      <span>:{acc.debugPort || 9223}</span>
+                      {acc.provider !== 'chatgpt' && typeof acc.googleAccountIndex === 'number' && (
+                        <>
+                          <span>·</span>
+                          <span>/u/{acc.googleAccountIndex}</span>
+                        </>
+                      )}
                       <span>·</span>
                       <span className="capitalize font-sans">
                         {acc.status.replace('_', ' ')}
@@ -445,7 +478,7 @@ export default function AccountPoolVisualizer() {
 
           <button
             type="button"
-            onClick={handleLaunchNewChrome}
+            onClick={() => handleLaunchNewChrome('gemini')}
             disabled={isLaunchingChrome}
             className="w-full px-5 py-3.5 text-xs text-zinc-400 hover:text-white hover:bg-white/[0.03] transition-colors flex items-center justify-center gap-2"
           >

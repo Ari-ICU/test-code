@@ -184,6 +184,13 @@ export interface WorkforceSnapshot {
     gemini_pro_reviewer: EmployeeState;
   };
   translatorWorkers: TranslatorPoolMember[];
+  chatgptReviewers?: Array<{
+    accountId: string;
+    emailMasked: string;
+    debugPort: number;
+    status: string;
+    ready: boolean;
+  }>;
   modelConfig: WorkforceModelConfig;
   discoveredModels: DiscoveredModel[];
   fallbackSuggestions: DiscoveredModel[];

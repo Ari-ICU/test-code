@@ -102,6 +102,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
   private employees: Record<EmployeeId, EmployeeState>;
   private translatorWorkers: TranslatorPoolMember[] = [];
+  private activeChatGptAccountId: string | null = null;
   private jobStates = new Map<string, JobWorkforceState>();
   private activeJobId: string | null = null;
   private activityLog: WorkforceActivityEntry[] = [];
@@ -220,6 +221,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (job.status === 'running' || job.status === 'starting') {
       const prevPct = this.employees.gemini_translator.progress;
       const prevCount = this.employees.gemini_translator.completedCount;
+      const prevTask = this.employees.gemini_translator.currentTask;
       const nowIso = new Date().toISOString();
       if (this.translatorWorkers.length === 0) {
         this.syncTranslatorPoolFromAccounts();
@@ -274,7 +276,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         },
         job.message || `Gemini Translator working (${pct}%)`
       );
-      if (pct !== prevPct || translatedCount !== prevCount) {
+      if (pct !== prevPct || translatedCount !== prevCount || (job.message && job.message !== prevTask)) {
         this.emitEvent('employee_progress', 'gemini_translator', {
           jobId: job.id,
           status: 'WORKING',
@@ -582,14 +584,22 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (_) {}
 
-    const activeAccounts = accounts.filter((a) => a && a.id && a.status !== 'cooldown');
+    const activeAccounts = accounts.filter(
+      (a) => a && a.id && a.status !== 'cooldown' && a.provider !== 'chatgpt'
+    );
+    const secondaryGemini = activeAccounts.filter((a) => !a.isPrimary && a.id !== 'acc_primary');
     const freeAccounts = activeAccounts.filter(
       (a) =>
         String(a.plan || '').toUpperCase() === 'FREE' ||
         String(a.tier || '').toUpperCase() === 'FREE'
     );
 
-    const chosenAccounts = freeAccounts.length > 0 ? freeAccounts : activeAccounts.slice(0, 1);
+    const chosenAccounts =
+      secondaryGemini.length > 0
+        ? secondaryGemini
+        : freeAccounts.length > 0
+        ? freeAccounts
+        : activeAccounts.slice(0, 1);
     const prevByAccount = new Map(this.translatorWorkers.map((w) => [w.accountId, w]));
 
     this.translatorWorkers = chosenAccounts.map((acc, idx) => {
@@ -641,19 +651,53 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   public getSnapshot(): WorkforceSnapshot {
-    if (this.translatorWorkers.length === 0) {
-      this.syncTranslatorPoolFromAccounts();
-    }
+    this.syncTranslatorPoolFromAccounts();
+    const accountsPath = path.join(this.rootDir, 'backend', 'data', 'accounts.json');
+    let chatgptReviewers: WorkforceSnapshot['chatgptReviewers'] = [];
+    try {
+      if (fs.existsSync(accountsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
+        if (Array.isArray(parsed)) {
+          chatgptReviewers = parsed
+            .filter((a: any) => a && a.id && a.provider === 'chatgpt' && a.status !== 'cooldown')
+            .map((a: any) => ({
+              accountId: a.id,
+              emailMasked: maskEmailAddress(a.email) || a.maskedEmail || a.id,
+              debugPort: a.debugPort || 9223,
+              status:
+                this.activeChatGptAccountId === a.id
+                  ? 'REVIEWING'
+                  : a.status || 'disconnected',
+              ready: a.status === 'ready' || a.status === 'in_flight'
+            }));
+        }
+      }
+    } catch (_) {}
     const jobsObj: Record<string, JobWorkforceState> = {};
     for (const [k, v] of this.jobStates.entries()) {
       jobsObj[k] = v;
     }
+    const primaryBusy = this.browserService.isAccountBusy('acc_primary');
+    const primaryCtrl = this.browserService.getController('acc_primary');
+    const primaryAction =
+      primaryBusy && primaryCtrl?.currentAction && primaryCtrl.currentAction !== 'Idle'
+        ? String(primaryCtrl.currentAction)
+        : null;
+
+    const reviewerSnapshot: EmployeeState = { ...this.employees.gemini_pro_reviewer };
+    if (reviewerSnapshot.status !== 'REVIEWING' && primaryBusy) {
+      reviewerSnapshot.status = 'WORKING';
+      reviewerSnapshot.currentTask = primaryAction || 'Assisting translation in Chrome :9223...';
+      reviewerSnapshot.progress = this.employees.gemini_translator.progress || 0;
+    }
+
     return {
       employees: {
         gemini_translator: { ...this.employees.gemini_translator },
-        gemini_pro_reviewer: { ...this.employees.gemini_pro_reviewer }
+        gemini_pro_reviewer: reviewerSnapshot
       },
       translatorWorkers: this.translatorWorkers.map((w) => ({ ...w })),
+      chatgptReviewers,
       modelConfig: { ...this.modelConfig },
       discoveredModels: [...this.discoveredModels],
       fallbackSuggestions: [...this.fallbackSuggestions],
@@ -1981,6 +2025,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
           `Batch:\n${JSON.stringify(batchPayload)}`;
 
+        // Stage 2: Gemini Pro Reviewer (QA Pass 1)
         let rawReview = '';
         let lastReviewErr: any = null;
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -1991,8 +2036,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               newChat: true,
               statusLabel:
                 attempt > 1
-                  ? `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
-                  : `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+                  ? `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
+                  : `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
             });
             lastReviewErr = null;
             break;
@@ -2119,6 +2164,92 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               message: tsVal.valid
                 ? `Cue #${globalIdx + 1}: proposed timing adjustment awaiting approval`
                 : `Cue #${globalIdx + 1}: rejected invalid AI timestamp (${tsVal.error})`
+            });
+          }
+        }
+
+        // Stage 3: ChatGPT Final QA Pass 2 (runs AFTER Gemini Pro Reviewer on the Gemini-reviewed batch)
+        const readyChatGptReviewers =
+          typeof this.browserService.getReadyWorkers === 'function'
+            ? this.browserService.getReadyWorkers().filter((w) => w.provider === 'chatgpt')
+            : [];
+        if (readyChatGptReviewers.length > 0 && !this.cancelledJobs.has(job.id)) {
+          const chatGptWorker = readyChatGptReviewers[batch.batchIndex % readyChatGptReviewers.length];
+          try {
+            const postGeminiPayload = slice.map((c: any, idx: number) => ({
+              id: batch.startCueIndex + idx + 1,
+              chinese: c.text || '',
+              khmer: c.translatedText || ''
+            }));
+            const finalQaPrompt =
+              `You are the Final Khmer Donghua QA Editor (Pass 2 after Gemini Pro Review).\n` +
+              `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep good lines approved unchanged. NEVER change IDs.\n` +
+              `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string}]}\n` +
+              (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+              `Batch:\n${JSON.stringify(postGeminiPayload)}`;
+
+            this.activeChatGptAccountId = chatGptWorker.id;
+            this.employees.gemini_pro_reviewer.currentTask = `ChatGPT Final QA Pass 2 — Batch ${batch.batchIndex + 1}/${batch.totalBatches}`;
+            this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+              jobId: job.id,
+              batchIndex: batch.batchIndex,
+              status: 'REVIEWING',
+              message: `ChatGPT Final QA Pass 2 started on batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+            });
+            const rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
+              model: 'chatgpt-free',
+              accountId: chatGptWorker.id,
+              newChat: true,
+              statusLabel: `ChatGPT Final QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+            });
+            this.activeChatGptAccountId = null;
+            this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+              jobId: job.id,
+              batchIndex: batch.batchIndex,
+              status: 'REVIEWING',
+              message: `ChatGPT Final QA Pass 2 finished batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+            });
+            const finalReviews = this.parseReviewerJson(
+              rawFinalReview,
+              postGeminiPayload.map((x: any) => x.id)
+            );
+            for (let i = 0; i < slice.length; i++) {
+              const globalIdx = batch.startCueIndex + i;
+              const cue = job.cues[globalIdx];
+              const expectedId = globalIdx + 1;
+              const rev2 = finalReviews.get(expectedId);
+              if (
+                rev2?.correctedKhmer &&
+                rev2.correctedKhmer.trim() &&
+                rev2.correctedKhmer.trim() !== (cue.translatedText || '').trim()
+              ) {
+                const cleaned2 = cleanTranslatedSubtitleText(rev2.correctedKhmer, 'km');
+                const val2 = detectTranslationIssues(cue.text, cleaned2, 'km');
+                state.translationFindings.push({
+                  id: `qa2_${job.id}_${globalIdx}_${Date.now()}`,
+                  cueIndex: globalIdx,
+                  severity: val2.ok ? 'warning' : 'error',
+                  category: 'reviewer_correction',
+                  message: `[ChatGPT Final QA] ${rev2.reason || 'Final Khmer phrasing polish'}`,
+                  originalChinese: cue.text || '',
+                  originalKhmer: cue.translatedText || '',
+                  suggestedKhmer: cleaned2,
+                  applied: val2.ok,
+                  timestamp: new Date().toISOString()
+                });
+                if (val2.ok) {
+                  cue.translatedText = cleaned2;
+                  bCorrected++;
+                }
+              }
+            }
+          } catch (cgErr: any) {
+            this.activeChatGptAccountId = null;
+            this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+              jobId: job.id,
+              batchIndex: batch.batchIndex,
+              status: 'REVIEWING',
+              message: `ChatGPT Final QA skipped for batch ${batch.batchIndex + 1} (${cgErr?.message || 'unavailable'}) — kept Gemini Pro QA result`
             });
           }
         }

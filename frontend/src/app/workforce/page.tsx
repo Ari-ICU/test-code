@@ -151,6 +151,8 @@ export default function WorkforcePage() {
     const timer = setInterval(fetchState, 4000);
 
     let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
     let lastWsFetch = 0;
     const scheduleFetch = () => {
       const now = Date.now();
@@ -158,33 +160,46 @@ export default function WorkforcePage() {
       lastWsFetch = now;
       fetchState();
     };
-    try {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (
-            msg?.type &&
-            (msg.type === 'workforce_detection_updated' ||
-              msg.type === 'workforce_diagnostic' ||
-              msg.type === 'job_progress' ||
-              msg.type === 'accounts_updated' ||
-              msg.type === 'browser_status' ||
-              msg.type.startsWith('employee_') ||
-              msg.type.includes('batch') ||
-              msg.type === 'timestamp_issue_found' ||
-              msg.type === 'qa_approval_updated' ||
-              msg.type === 'models_updated')
-          ) {
-            scheduleFetch();
+    const connectWs = () => {
+      if (closed) return;
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (
+              msg?.type &&
+              (msg.type === 'workforce_detection_updated' ||
+                msg.type === 'workforce_diagnostic' ||
+                msg.type === 'job_update' ||
+                msg.type === 'job_cleared' ||
+                msg.type === 'job_progress' ||
+                msg.type === 'accounts_updated' ||
+                msg.type === 'browser_status' ||
+                msg.type.startsWith('employee_') ||
+                msg.type.includes('batch') ||
+                msg.type === 'timestamp_issue_found' ||
+                msg.type === 'qa_approval_updated' ||
+                msg.type === 'models_updated')
+            ) {
+              scheduleFetch();
+            }
+          } catch (_) {}
+        };
+        ws.onclose = () => {
+          if (!closed) {
+            reconnectTimer = setTimeout(connectWs, 2500);
           }
-        } catch (_) {}
-      };
-    } catch (_) {}
+        };
+      } catch (_) {}
+    };
+    connectWs();
 
     return () => {
+      closed = true;
       clearInterval(timer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
   }, [fetchState]);
@@ -444,6 +459,7 @@ export default function WorkforcePage() {
           <WorkforceOfficeScene
             translator={translator}
             translatorWorkers={snapshot?.translatorWorkers}
+            chatgptReviewers={(snapshot as any)?.chatgptReviewers}
             reviewer={reviewer}
             reviewerEmail={detection?.account?.emailMasked || null}
             reviewerDebugPort={detection?.account?.debugPort ?? null}

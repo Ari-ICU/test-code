@@ -876,11 +876,24 @@ function buildMediaChunkTranscribeAndTranslatePrompt(chunk, totalChunks, options
 }
 
 /**
+ * Select ONLY Gemini Free Translator accounts (excluding ChatGPT and reserving acc_primary Pro for Stage 2 QA Review).
+ * Falls back to all ready Gemini accounts only when no secondary Free translator accounts are available.
+ */
+function selectTranslatorWorkers(geminiBrowser) {
+  const all = typeof geminiBrowser?.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : [];
+  const geminiOnly = all.filter((w) => w && w.provider !== 'chatgpt');
+  const freeTranslators = geminiOnly.filter((w) => w.id !== 'acc_primary');
+  if (freeTranslators.length > 0) return freeTranslators;
+  if (geminiOnly.length > 0) return geminiOnly;
+  return [{ id: 'acc_primary' }];
+}
+
+/**
  * Helper to retry a browser prompt up to maxAttempts times on transient failure
  */
 async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxAttempts = 3) {
   let lastErr;
-  const workers = typeof geminiBrowser.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : [];
+  const workers = selectTranslatorWorkers(geminiBrowser);
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (promptOptions.signal?.aborted) {
       throw new Error('Translation job cancelled by user');
@@ -921,8 +934,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
   const targetLang = options.targetLanguage || 'km';
   const onProgress = options.onProgress || (() => {});
 
-  const workers = typeof geminiBrowser.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : null;
-  const workerList = workers && workers.length > 0 ? workers : [{ id: 'acc_primary' }];
+  const workerList = selectTranslatorWorkers(geminiBrowser);
 
   let nextBatchIndex = 0;
   let completedBatches = 0;
@@ -1057,8 +1069,8 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
       cues
     });
 
-    const workers = typeof geminiBrowser?.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : null;
-    const workerId = workers && workers.length > 0 ? workers[round % workers.length].id : undefined;
+    const workers = selectTranslatorWorkers(geminiBrowser);
+    const workerId = workers.length > 0 ? workers[round % workers.length].id : undefined;
 
     for (let off = 0; off < faultyIndices.length; off += 20) {
       if (options.signal?.aborted) break;
@@ -1600,8 +1612,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     } catch (_) {}
   }
 
-  const workers = typeof geminiBrowser.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : null;
-  const workerList = workers && workers.length > 0 ? workers : [{ id: 'acc_primary' }];
+  const workerList = selectTranslatorWorkers(geminiBrowser);
 
   const chunkResults = new Array(chunks.length);
   let nextChunkIndex = 0;
@@ -1845,7 +1856,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               : expected.filter((a) => !chunkCues.some((c) => Math.abs(c.startMs - a.startMs) <= 2500));
 
           try {
-            const allWorkers = typeof geminiBrowser.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : [];
+            const allWorkers = selectTranslatorWorkers(geminiBrowser);
             const retryWorker = allWorkers.find((w) => w.id !== worker.id) || worker;
             const recoveryAnchors = missingList.length > 0 ? missingList : expected;
             const recoveryPrompt =
