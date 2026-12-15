@@ -18,6 +18,9 @@ const {
   extractJsonPayload,
   validateStructuredReviewOutput,
   ensureCueProtectionFields,
+  ensureStableCueIdentity,
+  findCueByStableId,
+  getStableCueId,
   recordAgentSuggestion,
   applyHumanApproval,
   revertCueToOriginal,
@@ -27,6 +30,8 @@ const { validateTimestampProposal } = require('../src/workforce/timestamp-valida
 const { normalizePoolAccounts } = require('../src/accounts/accounts.service');
 const { WorkforceService } = require('../src/workforce/workforce.service');
 const { TranslationService } = require('../src/translation/translation.service');
+const { autoRepairCuesForExport } = require('../src/engine/qualityControl');
+const { parseSubtitles, formatCuesToSrt, formatCuesToVtt, validateSrtContent, validateVttContent } = require('../src/engine/subtitleParser');
 
 test('ChatGPT DOM detection: never fabricates plan or verified=true when signals are absent', () => {
   const unknownRes = classifyChatGptDomSignals({
@@ -1536,6 +1541,325 @@ test('Hardening (10): Export is blocked by unresolved critical QA findings, fail
     assert.equal(qcCheckAllowed.exportGate.allowed, true, 'Resolved findings with only non-blocking warnings should allow export');
     assert.equal(qcCheckAllowed.exportGate.blockingErrorCount, 0);
     assert.ok(qcCheckAllowed.exportGate.warningCount >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// Subtitle ID Stability, Revision Lineage, Missing-ID Visibility & Fresh Export Gate
+// ============================================================================
+
+test('Subtitle ID stability: parseSubtitles, sorting, and autoRepairCuesForExport preserve original IDs and separate displayOrder', () => {
+  const nonSequentialSrt = [
+    '30',
+    '00:00:05,000 --> 00:00:07,000',
+    'សួស្តីទីបី',
+    '',
+    '10',
+    '00:00:01,000 --> 00:00:03,000',
+    'សួស្តីទីមួយ',
+    '',
+    '20',
+    '00:00:02,800 --> 00:00:04,500',
+    'សួស្តីទីពីរ'
+  ].join('\n');
+
+  const parsed = parseSubtitles(nonSequentialSrt);
+  assert.deepEqual(
+    parsed.map((c) => c.index),
+    [30, 10, 20],
+    'parseSubtitles must preserve original SRT cue IDs'
+  );
+  assert.deepEqual(
+    parsed.map((c) => c.subtitleId),
+    [30, 10, 20]
+  );
+
+  // Auto-repair sorts chronologically and fixes overlap WITHOUT renumbering original IDs
+  const repaired = autoRepairCuesForExport(parsed, { targetLanguage: 'km' });
+  assert.deepEqual(
+    repaired.cues.map((c) => c.index),
+    [10, 20, 30],
+    'Sorting & repair must preserve original IDs [10, 20, 30] instead of renumbering to [1, 2, 3]'
+  );
+  assert.deepEqual(
+    repaired.cues.map((c) => c.originalId),
+    [10, 20, 30]
+  );
+  assert.deepEqual(
+    repaired.cues.map((c) => c.displayOrder),
+    [1, 2, 3],
+    'Chronological displayOrder must be tracked separately from stable identity'
+  );
+  assert.ok(repaired.cues[0].endMs <= repaired.cues[1].startMs, 'Overlap between #10 and #20 resolved');
+});
+
+test('Subtitle ID stability: duplicate detection never silently destroys protected IDs and preserves explicit idMap when raw duplicates merge', () => {
+  // Case A: Protected cues (with revisionHistory / humanApproved) must NOT be silently merged or deleted
+  const protectedDupes = [
+    {
+      index: 10,
+      startMs: 1000,
+      endMs: 2500,
+      text: '王林来了',
+      translatedText: 'វ៉ាងលីនមកដល់ហើយ',
+      humanApproved: true,
+      revisionHistory: [{ agent: 'human', subtitleId: 10, text: 'វ៉ាងលីនមកដល់ហើយ', timestamp: new Date().toISOString() }]
+    },
+    {
+      index: 20,
+      startMs: 2300,
+      endMs: 3500,
+      text: '王林来了',
+      translatedText: 'វ៉ាងលីនមកដល់ហើយ'
+    },
+    {
+      index: 30,
+      startMs: 4000,
+      endMs: 5500,
+      text: '快走',
+      translatedText: 'ឆាប់ទៅ!'
+    }
+  ];
+
+  const preservedRes = autoRepairCuesForExport(protectedDupes, { targetLanguage: 'km' });
+  assert.equal(preservedRes.cues.length, 3, 'Must NOT silently delete/merge duplicate when workflow references exist');
+  assert.deepEqual(
+    preservedRes.cues.map((c) => c.subtitleId),
+    [10, 20, 30]
+  );
+  assert.ok(preservedRes.fixesApplied.some((f) => f.type === 'duplicate_cue_preserved' && f.subtitleId === 20));
+
+  // Case B: Raw unreviewed duplicates (no revision/approval refs) retain explicit idMap & mergedFromIds and NEVER renumber #30
+  const rawDupes = [
+    { index: 10, startMs: 1000, endMs: 2500, text: '王林来了', translatedText: 'វ៉ាងលីនមកដល់ហើយ' },
+    { index: 20, startMs: 2300, endMs: 3500, text: '王林来了', translatedText: 'វ៉ាងលីនមកដល់ហើយ' },
+    { index: 30, startMs: 4000, endMs: 5500, text: '快走', translatedText: 'ឆាប់ទៅ!' }
+  ];
+  const mergedRes = autoRepairCuesForExport(rawDupes, { targetLanguage: 'km' });
+  assert.equal(mergedRes.cues.length, 2);
+  assert.deepEqual(
+    mergedRes.cues.map((c) => c.subtitleId),
+    [10, 30],
+    'Cue #30 must keep original ID 30 (never renumbered to 2)'
+  );
+  assert.deepEqual(mergedRes.cues[0].mergedFromIds, [10, 20]);
+  assert.deepEqual(mergedRes.idMap, { 10: 10, 20: 10, 30: 30 });
+  // findCueByStableId still resolves merged original ID 20 to cue #10!
+  const foundMerged = findCueByStableId(mergedRes.cues, 20);
+  assert.ok(foundMerged && foundMerged.cue.subtitleId === 10);
+});
+
+test('Subtitle ID stability: export ordering (SRT/VTT) produces chronological output without mutating internal IDs or array order', () => {
+  const internalCues = [
+    { index: 205, subtitleId: 205, originalId: 205, startMs: 4000, endMs: 5500, text: '快走', translatedText: 'ឆាប់ទៅ!' },
+    { index: 101, subtitleId: 101, originalId: 101, startMs: 1000, endMs: 2500, text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }
+  ];
+
+  const srt = formatCuesToSrt(internalCues, { useTranslated: true });
+  const vtt = formatCuesToVtt(internalCues, { useTranslated: true });
+
+  assert.equal(validateSrtContent(srt).valid, true, 'Exported SRT must be valid & chronologically ordered');
+  assert.equal(validateVttContent(vtt).valid, true, 'Exported VTT must be valid & chronologically ordered');
+  assert.ok(srt.indexOf('ព្រឹទ្ធាចារ្យប្រយ័ត្ន!') < srt.indexOf('ឆាប់ទៅ!'), 'Earlier cue must appear first in SRT');
+  assert.ok(vtt.indexOf('ព្រឹទ្ធាចារ្យប្រយ័ត្ន!') < vtt.indexOf('ឆាប់ទៅ!'), 'Earlier cue must appear first in VTT');
+
+  // Internal array order and IDs remain completely untouched!
+  assert.deepEqual(
+    internalCues.map((c) => c.index),
+    [205, 101]
+  );
+  assert.deepEqual(
+    internalCues.map((c) => c.subtitleId),
+    [205, 101]
+  );
+});
+
+test('Subtitle ID stability: revision history & human approval remain attached to the exact original ID even after cues are re-sorted', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { index: 205, subtitleId: 205, originalId: 205, startMs: 4000, endMs: 5500, text: '快走', translatedText: 'ឆាប់ទៅ!' },
+      { index: 101, subtitleId: 101, originalId: 101, startMs: 1000, endMs: 2500, text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 205, approved: true },
+          { id: 101, approved: true }
+        ]
+      }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            { id: 205, approved: false, correctedKhmer: 'ប្រញាប់ចាកចេញភ្លាម!', reason: 'Stronger urgency' },
+            { id: 101, approved: true }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const finding205 = state.translationFindings.find((f) => f.subtitleId === 205);
+    assert.ok(finding205, 'QA finding must retain original stable subtitleId 205');
+    assert.ok(
+      job.cues[0].revisionHistory.every((r) => r.subtitleId === 205),
+      'Every revisionHistory entry must retain original subtitleId 205'
+    );
+
+    // Re-sort job.cues chronologically so cue #205 moves from array index 0 -> array index 1!
+    job.cues = autoRepairCuesForExport(job.cues, { targetLanguage: 'km' }).cues;
+    assert.equal(job.cues[0].subtitleId, 101);
+    assert.equal(job.cues[1].subtitleId, 205);
+
+    // Human approves finding for #205 -> MUST attach human approval to cue #205 (index 1), NOT cue #101 (index 0)!
+    svc.approveTranslationFinding(jobId, finding205.id);
+    assert.equal(job.cues[1].humanApproved, true, 'Human approval must apply to stable subtitle ID 205');
+    assert.equal(job.cues[1].finalTranslation, 'ប្រញាប់ចាកចេញភ្លាម!');
+    assert.notEqual(job.cues[0].humanApproved, true, 'Cue #101 must NOT be mistakenly modified');
+    assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!');
+    assert.ok(job.cues[1].revisionHistory.some((r) => r.agent === 'human' && r.subtitleId === 205));
+  } finally {
+    cleanup();
+  }
+});
+
+test('Subtitle ID stability: backward compatibility for legacy persisted jobs without subtitleId fields', () => {
+  const legacyCues = [
+    { index: 5, startMs: 1000, endMs: 2500, text: '你好', translatedText: 'សួស្តី' },
+    { index: 8, startMs: 3000, endMs: 4500, text: '快走', translatedText: 'ឆាប់ទៅ' }
+  ];
+  assert.equal(getStableCueId(legacyCues[0], 1), 5);
+  assert.equal(ensureStableCueIdentity(legacyCues[1], 2), 8);
+  assert.equal(legacyCues[1].subtitleId, 8);
+  assert.equal(legacyCues[1].originalId, 8);
+
+  // Legacy finding without subtitleId falls back safely to cueIndex
+  const legacyFound = findCueByStableId(legacyCues, undefined, 0);
+  assert.ok(legacyFound && legacyFound.cue.index === 5);
+});
+
+test('Missing review IDs: exposed in workforce state (counts + affected IDs) for both Gemini Pro and ChatGPT and block export until resolved', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { index: 101, subtitleId: 101, originalId: 101, startMs: 1000, endMs: 2500, text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { index: 205, subtitleId: 205, originalId: 205, startMs: 3000, endMs: 4500, text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    // Gemini Pro omits 205, ChatGPT omits 101
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 101, approved: true }] }),
+      chatgptHandler: async () => JSON.stringify({ reviews: [{ id: 205, approved: true }] })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.deepEqual(snap.employees.gemini_pro_reviewer.missingReviewIds, [205]);
+    assert.deepEqual(snap.employees.chatgpt_reviewer.missingReviewIds, [101]);
+    assert.equal(state.missingReviewSummary.count, 2);
+    assert.deepEqual(state.missingReviewSummary.subtitleIds.sort((a, b) => a - b), [101, 205]);
+    assert.deepEqual(state.missingReviewSummary.byAgent.gemini_pro_reviewer, [205]);
+    assert.deepEqual(state.missingReviewSummary.byAgent.chatgpt_reviewer, [101]);
+    assert.deepEqual(state.batches[0].missingReviewIds.sort((a, b) => a - b), [101, 205]);
+    assert.equal(state.batches[0].missingReviewCount, 2);
+
+    // Export MUST be blocked while missing review IDs remain unresolved
+    const blockedGate = evaluateExportSafety({
+      qualityReport: { passed: true, errorCount: 0, warningCount: 0, issues: [] },
+      workforceState: state
+    });
+    assert.equal(blockedGate.allowed, false);
+
+    // Resolve both missing_review findings explicitly via human approval -> missingReviewSummary clears & export allowed
+    const missingFindings = state.translationFindings.filter((f) => f.category === 'missing_review');
+    assert.equal(missingFindings.length, 2);
+    for (const f of missingFindings) {
+      svc.approveTranslationFinding(jobId, f.id);
+    }
+    const resolvedState = svc.getSnapshot().jobs[jobId];
+    assert.equal(resolvedState.missingReviewSummary.count, 0);
+    assert.deepEqual(resolvedState.missingReviewSummary.subtitleIds, []);
+    const allowedGate = evaluateExportSafety({
+      qualityReport: { passed: true, errorCount: 0, warningCount: 0, issues: [] },
+      workforceState: resolvedState
+    });
+    assert.equal(allowedGate.allowed, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Export safety: export gate always evaluates CURRENT cue data and CURRENT workforce state, ignoring stale cached qualityReport', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-export-gate-'));
+  const dummyVideo = path.join(tmpDir, 'ep2.mp4');
+  fs.writeFileSync(dummyVideo, Buffer.alloc(2048));
+
+  const mockBrowser = { getPoolRouter: () => ({}) };
+  const mockWs = { broadcast: () => {}, addLog: () => {} };
+  const ts = new TranslationService(mockBrowser, mockWs);
+  const jobId = `fresh_gate_${Date.now()}`;
+
+  try {
+    // Job has a STALE cached passing qualityReport, but CURRENT cues contain untranslated CJK!
+    ts.activeJobs.set(jobId, {
+      id: jobId,
+      inputType: 'video',
+      fileName: 'ep2.mp4',
+      filePath: dummyVideo,
+      status: 'completed',
+      targetLanguage: 'km',
+      qualityReport: { passed: true, score: 100, errorCount: 0, warningCount: 0, issues: [] },
+      cues: [{ index: 10, subtitleId: 10, originalId: 10, startMs: 500, endMs: 2500, text: '快撤', translatedText: '快撤' }]
+    });
+
+    await assert.rejects(
+      () => ts.muxVideo(jobId, 'mp4', { burnSubtitles: true }),
+      /Export blocked by unresolved QA\/approval gate/i,
+      'Must re-evaluate current cues instead of trusting stale qualityReport'
+    );
+
+    // Fix cues via updateCues — verify original ID 10 is preserved (NOT renumbered to 1!)
+    ts.updateCues(jobId, [
+      { index: 10, subtitleId: 10, originalId: 10, startMs: 500, endMs: 2500, text: '快撤', translatedText: 'ឆាប់ដកថយ!' }
+    ]);
+    assert.equal(ts.getJob(jobId).cues[0].index, 10);
+    assert.equal(ts.getJob(jobId).cues[0].subtitleId, 10);
+
+    // Now attach live workforce state with a missing required review ID -> MUST block export!
+    ts.workforceStateProvider = (id) =>
+      id === jobId
+        ? {
+            jobId,
+            workflowStage: 'WAITING_FOR_APPROVAL',
+            approvalStatus: 'changes_requested',
+            missingReviewSummary: { count: 1, subtitleIds: [10], byAgent: { gemini_pro_reviewer: [10], chatgpt_reviewer: [] } },
+            stageStates: { human_approval: { status: 'WAITING_FOR_APPROVAL' } },
+            batches: [{ batchIndex: 0, stage: 'changes_requested', missingReviewCount: 1, missingReviewIds: [10] }],
+            translationFindings: [],
+            timestampProposals: [],
+            warnings: []
+          }
+        : null;
+
+    await assert.rejects(
+      () => ts.muxVideo(jobId, 'mkv', { burnSubtitles: false }),
+      /missing.*10/i,
+      'Missing required review ID must block export with affected ID reported'
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

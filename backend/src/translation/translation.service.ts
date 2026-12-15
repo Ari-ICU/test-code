@@ -8,7 +8,8 @@ import { promisify } from 'util';
 import { BrowserService } from '../browser/browser.service';
 import {
   evaluateExportSafety,
-  ExportSafetyEvaluation
+  ExportSafetyEvaluation,
+  getStableCueId
 } from '../workforce/review-validator';
 import {
   assertSafePath,
@@ -188,8 +189,13 @@ export class TranslationService {
 
     const normalizedCues = parsed.map((c: any, idx: number) => {
       const cleaned = cleanTranslatedSubtitleText(c.text, targetLang) || String(c.text || '').trim();
+      const stableId = getStableCueId(c, idx + 1);
       return {
-        index: idx + 1,
+        index: stableId,
+        subtitleId: stableId,
+        originalId: stableId,
+        displayOrder: idx + 1,
+        ...(c.originalIndex !== undefined ? { originalIndex: c.originalIndex } : {}),
         startTime: c.startTime,
         endTime: c.endTime,
         startMs: c.startMs,
@@ -222,8 +228,11 @@ export class TranslationService {
       const baseName = path.basename(job.fileName, path.extname(job.fileName));
       const srtFileName = `${baseName}.${job.targetLanguage || targetLang}.srt`;
       const srtOutputPath = job.outputs?.srtPath || path.join(this.outputsDir, srtFileName);
-      // Automatic pre-export Quality Control & deterministic cleanup
-      const repaired = autoRepairCuesForExport(job.cues, { targetLanguage: job.targetLanguage || 'km' });
+      // Automatic pre-export Quality Control & deterministic cleanup (preserving stable IDs)
+      const repaired = autoRepairCuesForExport(job.cues, {
+        targetLanguage: job.targetLanguage || 'km',
+        protectedIds: this.collectProtectedCueIds(job.id)
+      });
       job.cues = repaired.cues;
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
@@ -532,8 +541,11 @@ export class TranslationService {
         });
       }
 
-      // Automatic pre-export Quality Control & deterministic cleanup
-      const repaired = autoRepairCuesForExport(job.cues, { targetLanguage: job.targetLanguage || 'km' });
+      // Automatic pre-export Quality Control & deterministic cleanup (preserving stable IDs)
+      const repaired = autoRepairCuesForExport(job.cues, {
+        targetLanguage: job.targetLanguage || 'km',
+        protectedIds: this.collectProtectedCueIds(job.id)
+      });
       job.cues = repaired.cues;
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
@@ -663,13 +675,19 @@ export class TranslationService {
     const job = this.activeJobs.get(jobId);
     if (!job) return null;
     const targetLang = job.targetLanguage || 'km';
-    job.cues = (cues || []).map((c: any, idx: number) => ({
-      ...c,
-      index: idx + 1,
-      translatedText: c.translatedText
-        ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
-        : c.translatedText
-    }));
+    job.cues = (cues || []).map((c: any, idx: number) => {
+      const stableId = getStableCueId(c, idx + 1);
+      return {
+        ...c,
+        index: stableId,
+        subtitleId: stableId,
+        originalId: stableId,
+        displayOrder: idx + 1,
+        translatedText: c.translatedText
+          ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
+          : c.translatedText
+      };
+    });
     job.cuesVersion = (job.cuesVersion || 0) + 1;
     job.exportState = undefined;
     if (job.outputs?.srtPath) {
@@ -786,6 +804,24 @@ export class TranslationService {
     return exportGate;
   }
 
+  private collectProtectedCueIds(jobId: string): number[] {
+    const wf = this.getWorkforceStateForJob(jobId);
+    if (!wf) return [];
+    const ids = new Set<number>();
+    for (const f of wf.translationFindings || []) {
+      if (typeof f?.subtitleId === 'number' && f.subtitleId > 0) ids.add(f.subtitleId);
+    }
+    for (const p of wf.timestampProposals || []) {
+      if (typeof p?.subtitleId === 'number' && p.subtitleId > 0) ids.add(p.subtitleId);
+    }
+    for (const b of wf.batches || []) {
+      for (const id of b?.cueIds || []) {
+        if (typeof id === 'number' && id > 0) ids.add(id);
+      }
+    }
+    return [...ids];
+  }
+
   runJobQualityCheck(jobId: string, autoFix = false) {
     const job = this.activeJobs.get(jobId);
     if (!job || !Array.isArray(job.cues)) {
@@ -794,7 +830,10 @@ export class TranslationService {
     const targetLang = job.targetLanguage || 'km';
     let fixesApplied: any[] = [];
     if (autoFix) {
-      const repaired = autoRepairCuesForExport(job.cues, { targetLanguage: targetLang });
+      const repaired = autoRepairCuesForExport(job.cues, {
+        targetLanguage: targetLang,
+        protectedIds: this.collectProtectedCueIds(jobId)
+      });
       fixesApplied = repaired.fixesApplied;
       if (fixesApplied.length > 0) {
         this.updateCues(jobId, repaired.cues);
@@ -1400,8 +1439,11 @@ export class TranslationService {
               broadcastProgress('processing', 2, 'Removing original speaker voice & saving sound effects...');
               sfxAudioPath = await this.ensureSfxTrack(jobId).catch(() => null);
             }
-            // Pre-export automated Quality Control & deterministic timing/dedup repair
-            const qcRepair = autoRepairCuesForExport(job.cues, { targetLanguage: targetLang });
+            // Pre-export automated Quality Control & deterministic timing/dedup repair (preserving stable IDs)
+            const qcRepair = autoRepairCuesForExport(job.cues, {
+              targetLanguage: targetLang,
+              protectedIds: this.collectProtectedCueIds(jobId)
+            });
             if (qcRepair.fixesApplied.length > 0) {
               job.cues = qcRepair.cues;
             }

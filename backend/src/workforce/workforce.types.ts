@@ -72,6 +72,7 @@ export interface EmployeeState {
   rejectedLines: number;
   correctedLines: number;
   missingLines?: number;
+  missingReviewIds?: number[];
   timestampIssuesFound: number;
   lastActivity: string | null;
   lastError: string | null;
@@ -92,6 +93,8 @@ export interface BatchRecord {
   approvedCount: number;
   rejectedCount: number;
   correctedCount: number;
+  missingReviewCount?: number;
+  missingReviewIds?: number[];
   timestampIssuesCount: number;
   lastError: string | null;
   updatedAt: string;
@@ -137,6 +140,7 @@ export interface WorkflowStageStates {
 export interface TranslationQaFinding {
   id: string;
   cueIndex: number;
+  subtitleId?: number;
   severity: 'error' | 'warning';
   category: string;
   agent?: 'gemini_pro_reviewer' | 'chatgpt_reviewer' | 'deterministic_qa' | 'human';
@@ -152,6 +156,7 @@ export interface TranslationQaFinding {
 
 export interface TimestampIssue {
   cueIndex: number;
+  subtitleId?: number;
   severity: 'error' | 'warning';
   type: 'negative' | 'inverted' | 'overlap' | 'too_short' | 'too_long' | 'reading_speed' | 'out_of_order';
   message: string;
@@ -162,6 +167,7 @@ export interface TimestampIssue {
 export interface TimestampProposal {
   id: string;
   cueIndex: number;
+  subtitleId?: number;
   originalStartMs: number;
   originalEndMs: number;
   proposedStartMs: number;
@@ -189,12 +195,22 @@ export interface WorkforceActivityEntry {
   message: string;
 }
 
+export interface MissingReviewSummary {
+  count: number;
+  subtitleIds: number[];
+  byAgent: {
+    gemini_pro_reviewer: number[];
+    chatgpt_reviewer: number[];
+  };
+}
+
 export interface JobWorkforceState {
   jobId: string;
   fileName: string;
   approvalStatus: 'pending' | 'in_progress' | 'changes_requested' | 'approved' | 'failed' | 'cancelled';
   workflowStage?: WorkflowStageStatus;
   stageStates?: WorkflowStageStates;
+  missingReviewSummary?: MissingReviewSummary;
   warnings?: string[];
   batches: BatchRecord[];
   translationFindings: TranslationQaFinding[];

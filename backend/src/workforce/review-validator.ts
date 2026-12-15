@@ -22,9 +22,81 @@ export type RevisionAgent = 'translator' | 'gemini_pro_reviewer' | 'chatgpt_revi
 
 export interface CueRevisionEntry {
   agent: RevisionAgent;
+  subtitleId?: number;
   text: string;
   reason?: string;
   timestamp: string;
+}
+
+/**
+ * Resolve a cue's canonical stable subtitle ID without collapsing it to its current array index.
+ */
+export function getStableCueId(cue: any, fallbackId = 1): number {
+  const candidates = [cue?.originalId, cue?.subtitleId, cue?.originalIndex, cue?.index];
+  for (const val of candidates) {
+    const n = Number(val);
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  const fb = Number(fallbackId);
+  return Number.isInteger(fb) && fb > 0 ? fb : 1;
+}
+
+/**
+ * Ensure stable subtitle identity fields exist on a cue without altering its original ID or timestamps.
+ */
+export function ensureStableCueIdentity(cue: any, fallbackId?: number): number {
+  const stableId = getStableCueId(cue, fallbackId ?? 1);
+  if (cue && typeof cue === 'object') {
+    if (!Number.isInteger(Number(cue.originalId)) || Number(cue.originalId) <= 0) {
+      cue.originalId = stableId;
+    }
+    if (!Number.isInteger(Number(cue.subtitleId)) || Number(cue.subtitleId) <= 0) {
+      cue.subtitleId = stableId;
+    }
+    if (!Number.isInteger(Number(cue.index)) || Number(cue.index) <= 0) {
+      cue.index = stableId;
+    }
+  }
+  return stableId;
+}
+
+/**
+ * Locate a subtitle cue by its stable original subtitleId (including mergedFromIds lineage),
+ * falling back to array position ONLY when subtitleId is absent (legacy persisted jobs).
+ */
+export function findCueByStableId(
+  cues: any[],
+  subtitleId?: number | null,
+  fallbackCueIndex?: number
+): { cue: any; arrayIndex: number } | null {
+  if (!Array.isArray(cues) || cues.length === 0) return null;
+  const targetId = subtitleId !== undefined && subtitleId !== null ? Number(subtitleId) : NaN;
+  if (Number.isInteger(targetId) && targetId > 0) {
+    for (let i = 0; i < cues.length; i++) {
+      const c = cues[i];
+      if (!c) continue;
+      if (getStableCueId(c, i + 1) === targetId) {
+        return { cue: c, arrayIndex: i };
+      }
+    }
+    for (let i = 0; i < cues.length; i++) {
+      const c = cues[i];
+      if (Array.isArray(c?.mergedFromIds) && c.mergedFromIds.map(Number).includes(targetId)) {
+        return { cue: c, arrayIndex: i };
+      }
+    }
+    return null;
+  }
+  if (
+    typeof fallbackCueIndex === 'number' &&
+    Number.isInteger(fallbackCueIndex) &&
+    fallbackCueIndex >= 0 &&
+    fallbackCueIndex < cues.length &&
+    cues[fallbackCueIndex]
+  ) {
+    return { cue: cues[fallbackCueIndex], arrayIndex: fallbackCueIndex };
+  }
+  return null;
 }
 
 /**
@@ -185,8 +257,9 @@ export function validateStructuredReviewOutput(
 /**
  * Initialize separated translation-protection fields on a subtitle cue without mutating timestamps or IDs.
  */
-export function ensureCueProtectionFields(cue: any): void {
+export function ensureCueProtectionFields(cue: any, fallbackId?: number): void {
   if (!cue || typeof cue !== 'object') return;
+  const stableId = ensureStableCueIdentity(cue, fallbackId);
   if (cue.originalChinese === undefined) {
     cue.originalChinese = String(cue.text || '');
   }
@@ -201,12 +274,19 @@ export function ensureCueProtectionFields(cue: any): void {
       ? [
           {
             agent: 'translator' as RevisionAgent,
+            subtitleId: stableId,
             text: cue.originalTranslation,
             reason: 'Initial translation draft',
             timestamp: new Date().toISOString()
           }
         ]
       : [];
+  } else {
+    for (const entry of cue.revisionHistory) {
+      if (entry && typeof entry === 'object' && entry.subtitleId === undefined) {
+        entry.subtitleId = stableId;
+      }
+    }
   }
 }
 
@@ -225,6 +305,7 @@ export function recordAgentSuggestion(
   }
 ): { applied: boolean; blockedByHumanApproval: boolean } {
   ensureCueProtectionFields(cue);
+  const stableId = getStableCueId(cue);
   const nowIso = new Date().toISOString();
 
   if (params.agent === 'gemini_pro_reviewer') {
@@ -235,6 +316,7 @@ export function recordAgentSuggestion(
 
   cue.revisionHistory.push({
     agent: params.agent,
+    subtitleId: stableId,
     text: params.suggestedKhmer,
     reason: params.reason || undefined,
     timestamp: nowIso
@@ -258,12 +340,14 @@ export function recordAgentSuggestion(
  */
 export function applyHumanApproval(cue: any, approvedText: string, reason = 'Human approved'): void {
   ensureCueProtectionFields(cue);
+  const stableId = getStableCueId(cue);
   cue.approvedCorrection = approvedText;
   cue.finalTranslation = approvedText;
   cue.translatedText = approvedText;
   cue.humanApproved = true;
   cue.revisionHistory.push({
     agent: 'human',
+    subtitleId: stableId,
     text: approvedText,
     reason,
     timestamp: new Date().toISOString()
@@ -339,14 +423,22 @@ export function evaluateExportSafety(params: {
     workflowStage?: string;
     approvalStatus?: string;
     warnings?: string[];
+    missingReviewSummary?: { count?: number; subtitleIds?: number[] };
     stageStates?: {
       gemini_pro_reviewer?: { status?: string; reason?: string | null };
       chatgpt_reviewer?: { status?: string; reason?: string | null };
       deterministic_qa?: { status?: string; reason?: string | null };
       human_approval?: { status?: string; reason?: string | null };
     };
-    batches?: Array<{ stage?: string; batchIndex?: number; lastError?: string | null }>;
+    batches?: Array<{
+      stage?: string;
+      batchIndex?: number;
+      lastError?: string | null;
+      missingReviewCount?: number;
+      missingReviewIds?: number[];
+    }>;
     translationFindings?: Array<{
+      subtitleId?: number;
       severity?: string;
       category?: string;
       applied?: boolean;
@@ -422,6 +514,25 @@ export function evaluateExportSafety(params: {
       );
     }
 
+    const unresolvedMissingFindingIds = findings
+      .filter((f) => f && f.category === 'missing_review' && !f.humanApproved && !f.reverted)
+      .map((f) => f.subtitleId)
+      .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    const summaryMissingIds = Array.isArray(wf.missingReviewSummary?.subtitleIds)
+      ? wf.missingReviewSummary.subtitleIds.filter((id) => Number.isInteger(id) && id > 0)
+      : [];
+    const unresolvedMissingIds = [...new Set([...unresolvedMissingFindingIds, ...summaryMissingIds])];
+    const unresolvedMissingCount = Math.max(
+      unresolvedMissingIds.length,
+      Number(wf.missingReviewSummary?.count || 0)
+    );
+    if (unresolvedMissingCount > 0 && unresolvedMissingFindingIds.length === 0) {
+      blockingErrorCount += unresolvedMissingCount;
+      blockingReasons.push(
+        `${unresolvedMissingCount} required review ID(s) are missing${unresolvedMissingIds.length > 0 ? ` (IDs: ${unresolvedMissingIds.join(', ')})` : ''}`
+      );
+    }
+
     const pendingProposals = (Array.isArray(wf.timestampProposals) ? wf.timestampProposals : []).filter(
       (p) => p?.status === 'proposed'
     );
@@ -489,6 +600,7 @@ export function evaluateExportSafety(params: {
  */
 export function revertCueToOriginal(cue: any, reason = 'Reverted to original draft'): string {
   ensureCueProtectionFields(cue);
+  const stableId = getStableCueId(cue);
   const original = String(cue.originalTranslation || cue.translatedText || '');
   cue.approvedCorrection = original;
   cue.finalTranslation = original;
@@ -496,6 +608,7 @@ export function revertCueToOriginal(cue: any, reason = 'Reverted to original dra
   cue.humanApproved = true;
   cue.revisionHistory.push({
     agent: 'human',
+    subtitleId: stableId,
     text: original,
     reason,
     timestamp: new Date().toISOString()

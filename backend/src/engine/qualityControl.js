@@ -12,7 +12,7 @@
  */
 
 const fs = require('fs');
-const { formatMsToSrtTime } = require('./subtitleParser');
+const { formatMsToSrtTime, resolveStableSubtitleId } = require('./subtitleParser');
 const {
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
@@ -43,27 +43,59 @@ function normalizeForDup(s) {
     .replace(/[\s\p{P}\p{S}，。！？、；：“”‘’（）《》【】「」『』—…·។៕៖ៗ]/gu, '');
 }
 
+function hasProtectedWorkflowReferences(cue, protectedIdsSet) {
+  if (!cue || typeof cue !== 'object') return false;
+  if (protectedIdsSet && protectedIdsSet.has(cue.subtitleId)) return true;
+  if (cue.humanApproved) return true;
+  if (cue.approvedCorrection !== undefined && cue.approvedCorrection !== null && String(cue.approvedCorrection).trim() !== '') {
+    return true;
+  }
+  if (cue.geminiSuggestion !== undefined || cue.chatgptSuggestion !== undefined) return true;
+  if (Array.isArray(cue.revisionHistory) && cue.revisionHistory.length > 0) return true;
+  return false;
+}
+
 /**
- * Automatically repair deterministic export issues without altering creative phrasing:
+ * Automatically repair deterministic export issues without altering creative phrasing
+ * or destroying stable original subtitle IDs:
  *  - Cleans Khmer Unicode & meta leaks
- *  - Removes consecutive exact duplicate cues within 1.8s
+ *  - Preserves every cue's original stable ID (index / subtitleId / originalId) across sorting and repair
+ *  - Separates chronological displayOrder from stable subtitle identity
+ *  - Never silently deletes/merges duplicate cues that carry workflow, approval, or revision references;
+ *    when raw unreviewed duplicates are merged, records an explicit idMap and mergedFromIds lineage
  *  - Resolves overlapping or inverted timestamps while preserving monotonic order
  */
 function autoRepairCuesForExport(cues, options = {}) {
   const targetLang = options.targetLanguage || 'km';
   if (!Array.isArray(cues) || cues.length === 0) {
-    return { cues: [], fixesApplied: [] };
+    return { cues: [], fixesApplied: [], idMap: {} };
   }
 
+  const allowDuplicateMerge = options.mergeDuplicates !== false && options.preserveDuplicateCues !== true;
+  const protectedIdsSet = Array.isArray(options.protectedIds)
+    ? new Set(options.protectedIds.map((id) => Number(id)).filter((n) => Number.isInteger(n) && n > 0))
+    : null;
+
   const fixesApplied = [];
+  const idMap = {};
+
   const sorted = cues
-    .map((c) => ({
-      ...c,
-      startMs: Math.max(0, Math.round(Number(c.startMs) || 0)),
-      endMs: Math.max(0, Math.round(Number(c.endMs) || 0)),
-      translatedText: cleanTranslatedSubtitleText(c.translatedText || '', targetLang)
-    }))
-    .sort((a, b) => a.startMs - b.startMs);
+    .map((c, origPos) => {
+      const stableId = resolveStableSubtitleId(c, origPos + 1);
+      idMap[stableId] = stableId;
+      return {
+        ...c,
+        index: stableId,
+        subtitleId: stableId,
+        originalId: stableId,
+        _origPos: origPos,
+        startMs: Math.max(0, Math.round(Number(c.startMs) || 0)),
+        endMs: Math.max(0, Math.round(Number(c.endMs) || 0)),
+        translatedText: cleanTranslatedSubtitleText(c.translatedText || '', targetLang)
+      };
+    })
+    .sort((a, b) => a.startMs - b.startMs || a._origPos - b._origPos)
+    .map(({ _origPos, ...rest }) => rest);
 
   const deduped = [];
   for (const cue of sorted) {
@@ -80,11 +112,37 @@ function autoRepairCuesForExport(cues, options = {}) {
         (!curSrc || curSrc === prevSrc) &&
         gapMs <= 1800
       ) {
+        const hasWorkflowRef =
+          hasProtectedWorkflowReferences(prev, protectedIdsSet) ||
+          hasProtectedWorkflowReferences(cue, protectedIdsSet);
+        if (!allowDuplicateMerge || hasWorkflowRef) {
+          // Do NOT silently destroy an original ID or revision/approval reference
+          fixesApplied.push({
+            type: 'duplicate_cue_preserved',
+            index: cue.index,
+            subtitleId: cue.subtitleId,
+            duplicateOfSubtitleId: prev.subtitleId,
+            message: `Preserved duplicate cue #${cue.subtitleId} (matches #${prev.subtitleId}) to protect subtitle identity & revision history`
+          });
+          deduped.push(cue);
+          continue;
+        }
+
+        // Safe merge of raw unreviewed duplicates: preserve explicit ID lineage and mapping
         prev.endMs = Math.max(prev.endMs, cue.endMs);
+        const existingMerged = Array.isArray(prev.mergedFromIds) ? prev.mergedFromIds : [prev.subtitleId];
+        const incomingMerged = Array.isArray(cue.mergedFromIds) ? cue.mergedFromIds : [cue.subtitleId];
+        prev.mergedFromIds = [...new Set([...existingMerged, ...incomingMerged])];
+        for (const origId of incomingMerged) {
+          idMap[origId] = prev.subtitleId;
+        }
+        idMap[cue.subtitleId] = prev.subtitleId;
         fixesApplied.push({
           type: 'deduplicated_cue',
           index: cue.index,
-          message: `Merged consecutive duplicate cue at ${formatMsToSrtTime(cue.startMs)}`
+          originalId: cue.subtitleId,
+          mergedIntoId: prev.subtitleId,
+          message: `Merged consecutive duplicate cue #${cue.subtitleId} into #${prev.subtitleId} at ${formatMsToSrtTime(cue.startMs)}`
         });
         continue;
       }
@@ -98,8 +156,9 @@ function autoRepairCuesForExport(cues, options = {}) {
       c.endMs = c.startMs + 400;
       fixesApplied.push({
         type: 'fixed_min_duration',
-        index: i + 1,
-        message: `Expanded too-short cue #${i + 1} to minimum 400ms`
+        index: c.index,
+        subtitleId: c.subtitleId,
+        message: `Expanded too-short cue #${c.subtitleId} to minimum 400ms`
       });
     }
     if (i > 0 && c.startMs < deduped[i - 1].endMs) {
@@ -115,16 +174,18 @@ function autoRepairCuesForExport(cues, options = {}) {
       }
       fixesApplied.push({
         type: 'fixed_overlap',
-        index: i + 1,
-        message: `Resolved subtitle overlap between cue #${i} and #${i + 1}`
+        index: c.index,
+        subtitleId: c.subtitleId,
+        message: `Resolved subtitle overlap between cue #${prev.subtitleId} and #${c.subtitleId}`
       });
     }
-    c.index = i + 1;
+    // Keep stable original subtitle identity intact; store chronological position separately in displayOrder.
+    c.displayOrder = i + 1;
     c.startTime = formatMsToSrtTime(c.startMs);
     c.endTime = formatMsToSrtTime(c.endMs);
   }
 
-  return { cues: deduped, fixesApplied };
+  return { cues: deduped, fixesApplied, idMap };
 }
 
 /**
@@ -275,7 +336,7 @@ function runFullQualityControl(cues, options = {}) {
   let translationErrorCount = 0;
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
-    const idx = c.index || i + 1;
+    const idx = resolveStableSubtitleId(c, i + 1);
     if (isSoundEffectCue(c.text)) continue;
     const chk = detectTranslationIssues(c.text, c.translatedText, targetLang, {
       episodeGlossary,
@@ -338,7 +399,7 @@ function runFullQualityControl(cues, options = {}) {
   let timingAnomalyCount = 0;
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
-    const idx = c.index || i + 1;
+    const idx = resolveStableSubtitleId(c, i + 1);
     const dur = (c.endMs || 0) - (c.startMs || 0);
     if (dur < 200) {
       timingAnomalyCount++;

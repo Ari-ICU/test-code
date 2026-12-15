@@ -20,6 +20,9 @@ import { auditCuesTimestampQa, validateTimestampProposal } from './timestamp-val
 import {
   applyHumanApproval,
   ensureCueProtectionFields,
+  ensureStableCueIdentity,
+  findCueByStableId,
+  getStableCueId,
   isFindingPendingHumanApproval,
   recordAgentSuggestion,
   revertCueToOriginal,
@@ -292,6 +295,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       rejectedLines: 0,
       correctedLines: 0,
       missingLines: 0,
+      missingReviewIds: [],
       timestampIssuesFound: 0,
       lastError: null,
       retryCount: 0
@@ -533,6 +537,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       rejectedLines: 0,
       correctedLines: 0,
       missingLines: 0,
+      missingReviewIds: [],
       timestampIssuesFound: 0,
       lastActivity: null,
       lastError: null,
@@ -1680,7 +1685,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const end = Math.min(cues.length - 1, start + safeSize - 1);
       const cueIds: number[] = [];
       for (let i = start; i <= end; i++) {
-        cueIds.push(cues[i]?.index ?? i + 1);
+        cueIds.push(ensureStableCueIdentity(cues[i], i + 1));
       }
       batches.push({
         batchIndex: b,
@@ -1693,6 +1698,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         approvedCount: 0,
         rejectedCount: 0,
         correctedCount: 0,
+        missingReviewCount: 0,
+        missingReviewIds: [],
         timestampIssuesCount: 0,
         lastError: null,
         updatedAt: nowIso
@@ -1784,6 +1791,49 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     const unresolvedFindings = state.translationFindings.filter((f) => isFindingPendingHumanApproval(f));
+    const unresolvedMissingFindings = state.translationFindings.filter(
+      (f) => f.category === 'missing_review' && !f.humanApproved && !f.reverted
+    );
+    const proMissingIds = [
+      ...new Set(
+        unresolvedMissingFindings
+          .filter((f) => f.agent === 'gemini_pro_reviewer')
+          .map((f) => f.subtitleId ?? f.cueIndex + 1)
+      )
+    ];
+    const cgMissingIds = [
+      ...new Set(
+        unresolvedMissingFindings
+          .filter((f) => f.agent === 'chatgpt_reviewer')
+          .map((f) => f.subtitleId ?? f.cueIndex + 1)
+      )
+    ];
+    const allMissingIds = [...new Set([...proMissingIds, ...cgMissingIds])];
+    state.missingReviewSummary = {
+      count: allMissingIds.length,
+      subtitleIds: allMissingIds,
+      byAgent: {
+        gemini_pro_reviewer: proMissingIds,
+        chatgpt_reviewer: cgMissingIds
+      }
+    };
+    for (const b of state.batches) {
+      const bIds = new Set(b.cueIds || []);
+      const bMissing = [
+        ...new Set(
+          unresolvedMissingFindings
+            .filter((f) =>
+              f.subtitleId !== undefined
+                ? bIds.has(f.subtitleId)
+                : f.cueIndex >= b.startCueIndex && f.cueIndex <= b.endCueIndex
+            )
+            .map((f) => f.subtitleId ?? f.cueIndex + 1)
+        )
+      ];
+      b.missingReviewIds = bMissing;
+      b.missingReviewCount = bMissing.length;
+    }
+
     const pendingProposals = state.timestampProposals.filter((p) => p.status === 'proposed');
     const changesRequestedBatches = state.batches.filter((b) => b.stage === 'changes_requested');
     const anyBatchFailed = state.batches.some((b) => b.stage === 'failed');
@@ -1902,6 +1952,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const verification = await this.verifyModels(true, exec);
       if (!verification.translator.available || !verification.translator.model) {
         throw new BadRequestException(verification.translator.reason || 'Gemini Translator is not connected');
+      }
+
+      // Ensure every cue carries an explicit stable subtitle identity from the start
+      for (let ci = 0; ci < job.cues.length; ci++) {
+        ensureStableCueIdentity(job.cues[ci], ci + 1);
       }
 
       const existingState = this.jobStates.get(jobId);
@@ -2254,16 +2309,22 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       for (let i = 0; i < job.cues.length; i++) {
         const cue = job.cues[i];
         if (!cue || isSoundEffectCue(cue.text)) continue;
+        const cueStableId = getStableCueId(cue, i + 1);
         const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
         if (!det.ok) {
           detKhmerErrors++;
           const alreadyLogged = state.translationFindings.some(
-            (f) => f.cueIndex === i && f.agent === 'deterministic_qa' && !f.applied && !f.reverted
+            (f) =>
+              (f.subtitleId !== undefined ? f.subtitleId === cueStableId : f.cueIndex === i) &&
+              f.agent === 'deterministic_qa' &&
+              !f.applied &&
+              !f.reverted
           );
           if (!alreadyLogged) {
             state.translationFindings.push({
-              id: `qa_det_${jobId}_${i}_${Date.now()}`,
+              id: `qa_det_${jobId}_${cueStableId}_${Date.now()}`,
               cueIndex: i,
+              subtitleId: cueStableId,
               severity: 'error',
               category: 'deterministic_guard',
               agent: 'deterministic_qa',
@@ -2361,6 +2422,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     let rejectedTotal = 0;
     let correctedTotal = 0;
     let proMissingTotal = 0;
+    const proMissingIds: number[] = [];
     let proFailedBatches = 0;
     let tsIssuesTotal = 0;
 
@@ -2384,6 +2446,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         rejectedLines: 0,
         correctedLines: 0,
         missingLines: 0,
+        missingReviewIds: [],
         timestampIssuesFound: 0,
         lastError: null
       },
@@ -2403,6 +2466,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     let cgApprovedTotal = 0;
     let cgRejectedTotal = 0;
     let cgMissingTotal = 0;
+    const cgMissingIds: number[] = [];
     let cgFailedBatches = 0;
     let cgRetryTotal = 0;
     let cgParticipated = false;
@@ -2438,6 +2502,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           rejectedLines: 0,
           correctedLines: 0,
           missingLines: 0,
+          missingReviewIds: [],
           lastError: null
         },
         reason
@@ -2456,6 +2521,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         rejectedLines: 0,
         correctedLines: 0,
         missingLines: 0,
+        missingReviewIds: [],
         retryCount: 0,
         unavailableReason: null,
         lastError: null
@@ -2498,7 +2564,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
         const slice = job.cues.slice(batch.startCueIndex, batch.endCueIndex + 1);
         const batchPayload = slice.map((c: any, idx: number) => ({
-          id: batch.startCueIndex + idx + 1,
+          id: getStableCueId(c, batch.startCueIndex + idx + 1),
           startMs: c.startMs,
           endMs: c.endMs,
           chinese: c.text || '',
@@ -2586,26 +2652,30 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         let bRejected = 0;
         let bCorrected = 0;
         let bMissing = 0;
+        const bMissingIds: number[] = [];
         let bTsIssues = 0;
 
         for (let i = 0; i < slice.length; i++) {
           const globalIdx = batch.startCueIndex + i;
           const cue = job.cues[globalIdx];
-          ensureCueProtectionFields(cue);
-          const expectedId = globalIdx + 1;
+          const expectedId = getStableCueId(cue, globalIdx + 1);
+          ensureCueProtectionFields(cue, expectedId);
           const rev = parsedReviews.get(expectedId);
 
           if (!rev) {
             // Missing review result MUST NOT auto-approve; record a finding and require human review
             bMissing++;
             proMissingTotal++;
+            bMissingIds.push(expectedId);
+            if (!proMissingIds.includes(expectedId)) proMissingIds.push(expectedId);
             const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
             if (!det.ok) {
               bRejected++;
             }
             state.translationFindings.push({
-              id: `qa_missing_${job.id}_${globalIdx}_${Date.now()}_${i}`,
+              id: `qa_missing_${job.id}_${expectedId}_${Date.now()}_${i}`,
               cueIndex: globalIdx,
+              subtitleId: expectedId,
               severity: det.ok ? 'warning' : 'error',
               category: 'missing_review',
               agent: 'gemini_pro_reviewer',
@@ -2640,8 +2710,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               autoApply: detCheck.ok
             });
             const finding: TranslationQaFinding = {
-              id: `qa_${job.id}_${globalIdx}_${Date.now()}_${i}`,
+              id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
               cueIndex: globalIdx,
+              subtitleId: expectedId,
               severity: !detCheck.ok || !rev.approved ? 'error' : 'warning',
               category: !detCheck.ok
                 ? 'invalid_correction'
@@ -2675,8 +2746,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             } else {
               bRejected++;
               state.translationFindings.push({
-                id: `qa_${job.id}_${globalIdx}_${Date.now()}_${i}`,
+                id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
                 cueIndex: globalIdx,
+                subtitleId: expectedId,
                 severity: 'error',
                 category: 'deterministic_guard',
                 agent: 'deterministic_qa',
@@ -2690,8 +2762,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           } else {
             bRejected++;
             state.translationFindings.push({
-              id: `qa_${job.id}_${globalIdx}_${Date.now()}_${i}`,
+              id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
               cueIndex: globalIdx,
+              subtitleId: expectedId,
               severity: 'error',
               category: 'reviewer_rejected',
               agent: 'gemini_pro_reviewer',
@@ -2713,8 +2786,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               evidence: rev.timestampEvidence || ''
             });
             const proposal: TimestampProposal = {
-              id: `ts_ai_${job.id}_${globalIdx}_${Date.now()}_${i}`,
+              id: `ts_ai_${job.id}_${expectedId}_${Date.now()}_${i}`,
               cueIndex: globalIdx,
+              subtitleId: expectedId,
               originalStartMs: Number(cue.startMs),
               originalEndMs: Number(cue.endMs),
               proposedStartMs: pStart,
@@ -2733,8 +2807,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               batchIndex: batch.batchIndex,
               status: 'REVIEWING',
               message: tsVal.valid
-                ? `Cue #${globalIdx + 1}: proposed timing adjustment awaiting approval`
-                : `Cue #${globalIdx + 1}: rejected invalid AI timestamp (${tsVal.error})`
+                ? `Cue #${expectedId}: proposed timing adjustment awaiting approval`
+                : `Cue #${expectedId}: rejected invalid AI timestamp (${tsVal.error})`
             });
           }
         }
@@ -2744,6 +2818,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         batch.approvedCount = bApproved;
         batch.rejectedCount = bRejected;
         batch.correctedCount = bCorrected;
+        batch.missingReviewCount = bMissingIds.length;
+        batch.missingReviewIds = [...bMissingIds];
         batch.timestampIssuesCount = bTsIssues;
         batch.stage = bRejected > 0 || bMissing > 0 ? 'changes_requested' : 'approved';
         batch.updatedAt = new Date().toISOString();
@@ -2759,6 +2835,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         this.employees.gemini_pro_reviewer.rejectedLines = rejectedTotal;
         this.employees.gemini_pro_reviewer.correctedLines = correctedTotal;
         this.employees.gemini_pro_reviewer.missingLines = proMissingTotal;
+        this.employees.gemini_pro_reviewer.missingReviewIds = [...proMissingIds];
         this.employees.gemini_pro_reviewer.timestampIssuesFound = tsIssuesTotal;
 
         if (bCorrected > 0) {
@@ -2794,7 +2871,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           const batchStartCue = batch.startCueIndex;
           const sliceCopy = [...slice];
           const postGeminiPayload = sliceCopy.map((c: any, idx: number) => ({
-            id: batchStartCue + idx + 1,
+            id: getStableCueId(c, batchStartCue + idx + 1),
             chinese: c.text || '',
             khmer: c.translatedText || ''
           }));
@@ -2955,28 +3032,36 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               let cgBatchApproved = 0;
               let cgBatchRejected = 0;
               let cgBatchMissing = 0;
+              const cgBatchMissingIds: number[] = [];
 
               for (let i = 0; i < sliceCopy.length; i++) {
                 const globalIdx = batchStartCue + i;
-                const cue = job.cues[globalIdx];
+                const expectedId = postGeminiPayload[i].id;
+                const located = findCueByStableId(job.cues, expectedId, globalIdx);
+                const cue = located?.cue || job.cues[globalIdx];
+                const resolvedIdx = located?.arrayIndex ?? globalIdx;
                 if (!cue) continue;
-                ensureCueProtectionFields(cue);
-                const expectedId = globalIdx + 1;
+                ensureCueProtectionFields(cue, expectedId);
                 const rev2 = valFinal.reviewsById.get(expectedId);
 
                 // 1. Missing review result MUST NOT auto-approve
                 if (!rev2) {
                   cgBatchMissing++;
                   cgMissingTotal++;
+                  cgBatchMissingIds.push(expectedId);
+                  if (!cgMissingIds.includes(expectedId)) cgMissingIds.push(expectedId);
                   const detExisting = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
                   if (!detExisting.ok) {
                     cgBatchRejected++;
                     batch.rejectedCount = (batch.rejectedCount || 0) + 1;
                   }
                   batch.stage = 'changes_requested';
+                  batch.missingReviewIds = [...new Set([...(batch.missingReviewIds || []), expectedId])];
+                  batch.missingReviewCount = batch.missingReviewIds.length;
                   state.translationFindings.push({
-                    id: `qa2_missing_${job.id}_${globalIdx}_${Date.now()}_${i}`,
-                    cueIndex: globalIdx,
+                    id: `qa2_missing_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                    cueIndex: resolvedIdx,
+                    subtitleId: expectedId,
                     severity: detExisting.ok ? 'warning' : 'error',
                     category: 'missing_review',
                     agent: 'chatgpt_reviewer',
@@ -3019,8 +3104,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     : `[ChatGPT Final QA] ${reasonText}`;
 
                   state.translationFindings.push({
-                    id: `qa2_${job.id}_${globalIdx}_${Date.now()}_${i}`,
-                    cueIndex: globalIdx,
+                    id: `qa2_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                    cueIndex: resolvedIdx,
+                    subtitleId: expectedId,
                     severity: !det2.ok || !rev2.approved ? 'error' : 'warning',
                     category: !det2.ok
                       ? 'invalid_correction'
@@ -3061,8 +3147,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     batch.rejectedCount = (batch.rejectedCount || 0) + 1;
                     batch.stage = 'changes_requested';
                     state.translationFindings.push({
-                      id: `qa2_det_${job.id}_${globalIdx}_${Date.now()}_${i}`,
-                      cueIndex: globalIdx,
+                      id: `qa2_det_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                      cueIndex: resolvedIdx,
+                      subtitleId: expectedId,
                       severity: 'error',
                       category: 'deterministic_guard',
                       agent: 'deterministic_qa',
@@ -3081,8 +3168,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     batch.stage = 'changes_requested';
                   }
                   state.translationFindings.push({
-                    id: `qa2_rej_${job.id}_${globalIdx}_${Date.now()}_${i}`,
-                    cueIndex: globalIdx,
+                    id: `qa2_rej_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                    cueIndex: resolvedIdx,
+                    subtitleId: expectedId,
                     severity: 'error',
                     category: 'reviewer_rejected',
                     agent: 'chatgpt_reviewer',
@@ -3116,7 +3204,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 rejectedLines: cgRejectedTotal,
                 correctedLines: cgCorrectedTotal,
                 missingLines: cgMissingTotal,
-                lastError: cgBatchMissing > 0 ? `${cgBatchMissing} cue(s) omitted in ChatGPT review` : null
+                missingReviewIds: [...cgMissingIds],
+                lastError:
+                  cgBatchMissing > 0
+                    ? `${cgBatchMissing} cue(s) omitted in ChatGPT review (IDs: ${cgBatchMissingIds.join(', ')})`
+                    : null
               });
               this.emitEvent('employee_progress', 'chatgpt_reviewer', {
                 jobId: job.id,
@@ -3208,6 +3300,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           progress: 100,
           failedCount: failedProBatches,
           missingLines: proMissingTotal,
+          missingReviewIds: [...proMissingIds],
           currentTask: allProFailed
             ? 'Review failed on all batches'
             : someProFailedOrMissing
@@ -3260,6 +3353,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             rejectedLines: cgRejectedTotal,
             correctedLines: cgCorrectedTotal,
             missingLines: cgMissingTotal,
+            missingReviewIds: [...cgMissingIds],
             retryCount: cgRetryTotal,
             ...(cgDisconnected
               ? { connectionStatus: 'disconnected', sessionHealth: 'disconnected' }
@@ -3303,7 +3397,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Approve and apply a validated timestamp proposal to the job's cues.
+   * Approve and apply a validated timestamp proposal to the job's cues (resolved by stable subtitleId).
    */
   public approveTimestampProposal(jobId: string, proposalId: string) {
     const job = this.translationService.getJob(jobId);
@@ -3312,7 +3406,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const prop = state.timestampProposals.find((p) => p.id === proposalId);
     if (!prop) throw new NotFoundException('Timestamp proposal not found');
 
-    const check = validateTimestampProposal(job.cues, prop.cueIndex, prop.proposedStartMs, prop.proposedEndMs, {
+    const located = findCueByStableId(job.cues, prop.subtitleId, prop.cueIndex);
+    if (!located) throw new NotFoundException('Subtitle cue not found');
+    const { cue, arrayIndex } = located;
+    const stableId = getStableCueId(cue, arrayIndex + 1);
+
+    const check = validateTimestampProposal(job.cues, arrayIndex, prop.proposedStartMs, prop.proposedEndMs, {
       reason: prop.reason,
       evidence: prop.evidence
     });
@@ -3324,7 +3423,6 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(check.error || 'Timestamp proposal failed deterministic validation');
     }
 
-    const cue = job.cues[prop.cueIndex];
     cue.startMs = prop.proposedStartMs;
     cue.endMs = prop.proposedEndMs;
     cue.startTime = formatMsToSrtTime(prop.proposedStartMs);
@@ -3339,7 +3437,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,
-      message: `Approved timestamp correction for cue #${prop.cueIndex + 1}`
+      message: `Approved timestamp correction for cue #${stableId}`
     });
     return { ok: true, proposal: prop, remainingTimestampIssues: state.timestampIssues.length };
   }
@@ -3356,8 +3454,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     return { ok: true, proposal: prop };
   }
 
+  private findingBelongsToBatch(batch: BatchRecord, finding: TranslationQaFinding): boolean {
+    if (finding.subtitleId !== undefined && Array.isArray(batch.cueIds) && batch.cueIds.length > 0) {
+      return batch.cueIds.includes(finding.subtitleId);
+    }
+    return finding.cueIndex >= batch.startCueIndex && finding.cueIndex <= batch.endCueIndex;
+  }
+
   /**
    * Human approves a QA finding's suggested Khmer correction and locks it against silent overwrites.
+   * Resolves the target cue by stable original subtitleId (never relies solely on array position).
    */
   public approveTranslationFinding(jobId: string, findingId: string) {
     const job = this.translationService.getJob(jobId);
@@ -3365,8 +3471,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (!job || !state) throw new NotFoundException('Job workforce state not found');
     const finding = state.translationFindings.find((f) => f.id === findingId);
     if (!finding) throw new NotFoundException('Translation QA finding not found');
-    const cue = job.cues?.[finding.cueIndex];
-    if (!cue) throw new NotFoundException('Subtitle cue not found');
+    const located = findCueByStableId(job.cues, finding.subtitleId, finding.cueIndex);
+    if (!located) throw new NotFoundException('Subtitle cue not found');
+    const { cue, arrayIndex } = located;
+    const stableId = getStableCueId(cue, arrayIndex + 1);
+    finding.subtitleId = stableId;
 
     const textToApply = finding.suggestedKhmer || cue.translatedText || '';
     applyHumanApproval(cue, textToApply, `Human approved ${finding.agent || 'QA'} suggestion`);
@@ -3375,9 +3484,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.humanApproved = true;
 
     for (const batch of state.batches) {
-      if (finding.cueIndex >= batch.startCueIndex && finding.cueIndex <= batch.endCueIndex && batch.stage === 'changes_requested') {
+      if (this.findingBelongsToBatch(batch, finding) && batch.stage === 'changes_requested') {
         const stillUnresolved = state.translationFindings.some(
-          (f) => f.cueIndex >= batch.startCueIndex && f.cueIndex <= batch.endCueIndex && isFindingPendingHumanApproval(f)
+          (f) => this.findingBelongsToBatch(batch, f) && isFindingPendingHumanApproval(f)
         );
         if (!stillUnresolved) {
           batch.stage = 'approved';
@@ -3391,13 +3500,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,
-      message: `Human approved Khmer correction for cue #${finding.cueIndex + 1}`
+      message: `Human approved Khmer correction for cue #${stableId}`
     });
     return { ok: true, finding };
   }
 
   /**
    * Human reverts a QA finding back to the original draft Khmer translation.
+   * Resolves the target cue by stable original subtitleId (never relies solely on array position).
    */
   public revertTranslationFinding(jobId: string, findingId: string) {
     const job = this.translationService.getJob(jobId);
@@ -3405,8 +3515,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (!job || !state) throw new NotFoundException('Job workforce state not found');
     const finding = state.translationFindings.find((f) => f.id === findingId);
     if (!finding) throw new NotFoundException('Translation QA finding not found');
-    const cue = job.cues?.[finding.cueIndex];
-    if (!cue) throw new NotFoundException('Subtitle cue not found');
+    const located = findCueByStableId(job.cues, finding.subtitleId, finding.cueIndex);
+    if (!located) throw new NotFoundException('Subtitle cue not found');
+    const { cue, arrayIndex } = located;
+    const stableId = getStableCueId(cue, arrayIndex + 1);
+    finding.subtitleId = stableId;
 
     const restored = revertCueToOriginal(cue, `Human reverted ${finding.agent || 'QA'} suggestion`);
     finding.applied = false;
@@ -3414,9 +3527,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.humanApproved = true;
 
     for (const batch of state.batches) {
-      if (finding.cueIndex >= batch.startCueIndex && finding.cueIndex <= batch.endCueIndex && batch.stage === 'changes_requested') {
+      if (this.findingBelongsToBatch(batch, finding) && batch.stage === 'changes_requested') {
         const stillUnresolved = state.translationFindings.some(
-          (f) => f.cueIndex >= batch.startCueIndex && f.cueIndex <= batch.endCueIndex && isFindingPendingHumanApproval(f)
+          (f) => this.findingBelongsToBatch(batch, f) && isFindingPendingHumanApproval(f)
         );
         if (!stillUnresolved) {
           batch.stage = 'approved';
@@ -3430,7 +3543,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,
-      message: `Reverted cue #${finding.cueIndex + 1} back to original draft translation`
+      message: `Reverted cue #${stableId} back to original draft translation`
     });
     return { ok: true, finding, restoredKhmer: restored };
   }

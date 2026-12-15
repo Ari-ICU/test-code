@@ -51,8 +51,21 @@ function formatMsToVttTime(ms) {
 }
 
 /**
+ * Resolve a cue's stable original numeric subtitle ID without renumbering to array position.
+ */
+function resolveStableSubtitleId(cue, fallbackId = 1) {
+  const candidates = [cue?.originalId, cue?.subtitleId, cue?.originalIndex, cue?.index];
+  for (const val of candidates) {
+    const n = Number(val);
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  const fb = Number(fallbackId);
+  return Number.isInteger(fb) && fb > 0 ? fb : 1;
+}
+
+/**
  * Parse SRT or VTT content into an array of subtitle cues:
- * [{ index, startTime, endTime, startMs, endMs, text, translatedText }]
+ * [{ index, subtitleId, originalId, displayOrder, startTime, endTime, startMs, endMs, text, translatedText }]
  */
 function parseSubtitles(rawContent) {
   if (!rawContent || typeof rawContent !== 'string') return [];
@@ -72,6 +85,7 @@ function parseSubtitles(rawContent) {
 
   const lines = content.split('\n');
   const cues = [];
+  const usedIds = new Set();
   let i = 0;
 
   // Regex matching both full (00:01:23,456 --> 00:01:25,789) and short (01:23.456 --> 01:25.789) timestamps, with -->, ->, or -
@@ -135,8 +149,17 @@ function parseSubtitles(rawContent) {
       }
 
       if (cleanText) {
+        let stableId =
+          explicitIndex !== null && Number.isInteger(explicitIndex) && explicitIndex > 0 && !usedIds.has(explicitIndex)
+            ? explicitIndex
+            : cues.length + 1;
+        while (usedIds.has(stableId)) stableId++;
+        usedIds.add(stableId);
         cues.push({
-          index: cues.length + 1,
+          index: stableId,
+          subtitleId: stableId,
+          originalId: stableId,
+          displayOrder: cues.length + 1,
           ...(explicitIndex !== null ? { originalIndex: explicitIndex } : {}),
           startTime: formatMsToSrtTime(startMs),
           endTime: formatMsToSrtTime(endMs),
@@ -206,8 +229,12 @@ function parseAssSubtitles(content) {
           .trim();
 
         if (cleanText) {
+          const stableId = cues.length + 1;
           cues.push({
-            index: cues.length + 1,
+            index: stableId,
+            subtitleId: stableId,
+            originalId: stableId,
+            displayOrder: stableId,
             startTime: formatMsToSrtTime(startMs),
             endTime: formatMsToSrtTime(endMs),
             startMs,
@@ -230,15 +257,27 @@ function normalizeCueWindow(cue) {
   return { startMs, endMs };
 }
 
+function sortCuesForExportChronologically(cues) {
+  return (Array.isArray(cues) ? cues : [])
+    .map((cue, origPos) => ({
+      cue,
+      origPos,
+      startMs: normalizeCueWindow(cue).startMs
+    }))
+    .sort((a, b) => a.startMs - b.startMs || a.origPos - b.origPos)
+    .map((entry) => entry.cue);
+}
+
 /**
- * Format cues array back into SRT string
+ * Format cues array back into SRT string in chronological order without mutating internal cue IDs or order.
  * @param {Array} cues
  * @param {Object} options { useTranslated: true, bilingual: false }
  */
 function formatCuesToSrt(cues, options = {}) {
   const { useTranslated = true, bilingual = false } = options;
+  const ordered = sortCuesForExportChronologically(cues);
 
-  return cues
+  return ordered
     .map((cue, idx) => {
       const number = idx + 1;
       const { startMs, endMs } = normalizeCueWindow(cue);
@@ -266,12 +305,13 @@ function formatCuesToSrt(cues, options = {}) {
 }
 
 /**
- * Format cues array into WebVTT string using the same timestamp validation & clamping as SRT
+ * Format cues array into WebVTT string in chronological order without mutating internal cue IDs or order.
  */
 function formatCuesToVtt(cues, options = {}) {
   const { useTranslated = true, bilingual = false } = options;
+  const ordered = sortCuesForExportChronologically(cues);
 
-  const blocks = cues.map((cue, idx) => {
+  const blocks = ordered.map((cue, idx) => {
     const number = idx + 1;
     const { startMs, endMs } = normalizeCueWindow(cue);
     const start = formatMsToVttTime(startMs);
@@ -491,6 +531,7 @@ module.exports = {
   formatMsToSrtTime,
   formatMsToVttTime,
   normalizeCueWindow,
+  resolveStableSubtitleId,
   parseSubtitles,
   formatCuesToSrt,
   formatCuesToVtt,

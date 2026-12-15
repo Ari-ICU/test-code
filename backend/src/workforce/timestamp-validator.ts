@@ -1,7 +1,11 @@
 import { TimestampIssue, TimestampProposal } from './workforce.types';
+import { getStableCueId } from './review-validator';
 
 export interface CueLike {
   index?: number;
+  subtitleId?: number;
+  originalId?: number;
+  originalIndex?: number;
   startMs: number;
   endMs: number;
   startTime?: string;
@@ -103,6 +107,7 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
 
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
+    const subtitleId = getStableCueId(c, i + 1);
     const startMs = Number(c.startMs);
     const endMs = Number(c.endMs);
     const dur = endMs - startMs;
@@ -110,9 +115,10 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs < 0) {
       issues.push({
         cueIndex: i,
+        subtitleId,
         severity: 'error',
         type: 'negative',
-        message: `Cue #${i + 1} has negative or invalid timestamp (${startMs}ms -> ${endMs}ms)`,
+        message: `Cue #${subtitleId} has negative or invalid timestamp (${startMs}ms -> ${endMs}ms)`,
         startMs: Number.isFinite(startMs) ? startMs : 0,
         endMs: Number.isFinite(endMs) ? endMs : 0
       });
@@ -122,9 +128,10 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
     if (endMs <= startMs) {
       issues.push({
         cueIndex: i,
+        subtitleId,
         severity: 'error',
         type: 'inverted',
-        message: `Cue #${i + 1} end time (${endMs}ms) does not exceed start time (${startMs}ms)`,
+        message: `Cue #${subtitleId} end time (${endMs}ms) does not exceed start time (${startMs}ms)`,
         startMs,
         endMs
       });
@@ -136,8 +143,9 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
       });
       if (check.valid) {
         proposals.push({
-          id: `ts_prop_${i}_inverted`,
+          id: `ts_prop_${subtitleId}_inverted`,
           cueIndex: i,
+          subtitleId,
           originalStartMs: startMs,
           originalEndMs: endMs,
           proposedStartMs: startMs,
@@ -154,12 +162,14 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
 
     if (i > 0) {
       const prev = list[i - 1];
+      const prevId = getStableCueId(prev, i);
       if (startMs < Number(prev.startMs)) {
         issues.push({
           cueIndex: i,
+          subtitleId,
           severity: 'error',
           type: 'out_of_order',
-          message: `Cue #${i + 1} starts (${startMs}ms) before previous cue #${i} (${prev.startMs}ms)`,
+          message: `Cue #${subtitleId} starts (${startMs}ms) before previous cue #${prevId} (${prev.startMs}ms)`,
           startMs,
           endMs
         });
@@ -167,28 +177,30 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
         const overlapMs = Number(prev.endMs) - startMs;
         issues.push({
           cueIndex: i,
+          subtitleId,
           severity: 'error',
           type: 'overlap',
-          message: `Cue #${i + 1} overlaps cue #${i} by ${overlapMs}ms`,
+          message: `Cue #${subtitleId} overlaps cue #${prevId} by ${overlapMs}ms`,
           startMs,
           endMs
         });
         const proposedStart = Number(prev.endMs) + 20;
         const proposedEnd = Math.max(endMs, proposedStart + 350);
         const check = validateTimestampProposal(list, i, proposedStart, proposedEnd, {
-          reason: `Resolve ${overlapMs}ms overlap with cue #${i}`,
+          reason: `Resolve ${overlapMs}ms overlap with cue #${prevId}`,
           evidence: 'Deterministic overlap detection'
         });
         if (check.valid) {
           proposals.push({
-            id: `ts_prop_${i}_overlap`,
+            id: `ts_prop_${subtitleId}_overlap`,
             cueIndex: i,
+            subtitleId,
             originalStartMs: startMs,
             originalEndMs: endMs,
             proposedStartMs: proposedStart,
             proposedEndMs: proposedEnd,
-            reason: `Resolve ${overlapMs}ms overlap with cue #${i}`,
-            evidence: `Previous cue #${i} ends at ${prev.endMs}ms`,
+            reason: `Resolve ${overlapMs}ms overlap with cue #${prevId}`,
+            evidence: `Previous cue #${prevId} ends at ${prev.endMs}ms`,
             source: 'deterministic_qa',
             status: 'proposed',
             createdAt: nowIso
@@ -200,18 +212,20 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
     if (dur < MIN_CUE_DURATION_MS) {
       issues.push({
         cueIndex: i,
+        subtitleId,
         severity: 'error',
         type: 'too_short',
-        message: `Cue #${i + 1} duration is too short (${dur}ms < ${MIN_CUE_DURATION_MS}ms)`,
+        message: `Cue #${subtitleId} duration is too short (${dur}ms < ${MIN_CUE_DURATION_MS}ms)`,
         startMs,
         endMs
       });
     } else if (dur > MAX_CUE_DURATION_MS) {
       issues.push({
         cueIndex: i,
+        subtitleId,
         severity: 'warning',
         type: 'too_long',
-        message: `Cue #${i + 1} duration is unusually long (${(dur / 1000).toFixed(1)}s)`,
+        message: `Cue #${subtitleId} duration is unusually long (${(dur / 1000).toFixed(1)}s)`,
         startMs,
         endMs
       });
@@ -223,9 +237,10 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
       if (cps > MAX_KHMER_CHARS_PER_SEC) {
         issues.push({
           cueIndex: i,
+          subtitleId,
           severity: 'warning',
           type: 'reading_speed',
-          message: `Cue #${i + 1} Khmer text (${kmText.length} chars) is dense for ${(dur / 1000).toFixed(1)}s window (${cps.toFixed(1)} chars/s)`,
+          message: `Cue #${subtitleId} Khmer text (${kmText.length} chars) is dense for ${(dur / 1000).toFixed(1)}s window (${cps.toFixed(1)} chars/s)`,
           startMs,
           endMs
         });
