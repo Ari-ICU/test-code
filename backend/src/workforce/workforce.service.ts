@@ -1988,7 +1988,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             rawReview = await exec.enqueuePrompt(reviewPrompt, {
               model: reviewerModel,
               accountId: 'acc_primary',
-              newChat: attempt > 1,
+              newChat: true,
               statusLabel:
                 attempt > 1
                   ? `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
