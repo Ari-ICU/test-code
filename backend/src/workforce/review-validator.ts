@@ -116,7 +116,18 @@ export function validateStructuredReviewOutput(
   const unknownIds: number[] = [];
 
   for (const item of parsed.reviews) {
-    const id = Number(item?.id);
+    if (!item || typeof item !== 'object') {
+      return {
+        ok: false,
+        error: 'invalid_schema',
+        errorDetail: 'Review entry must be a JSON object',
+        reviewsById,
+        duplicateIds,
+        unknownIds,
+        missingIds: [...expectedIds]
+      };
+    }
+    const id = Number(item.id);
     if (!Number.isInteger(id) || !expectedSet.has(id)) {
       unknownIds.push(Number.isFinite(id) ? id : -1);
       continue;
@@ -127,7 +138,7 @@ export function validateStructuredReviewOutput(
     }
     reviewsById.set(id, {
       id,
-      approved: Boolean(item.approved),
+      approved: item.approved === true,
       correctedKhmer: typeof item.correctedKhmer === 'string' ? item.correctedKhmer.trim() : undefined,
       reason: typeof item.reason === 'string' ? item.reason.trim() : undefined,
       proposedStartMs: item.proposedStartMs !== undefined ? Number(item.proposedStartMs) : undefined,

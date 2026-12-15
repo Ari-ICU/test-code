@@ -18,6 +18,8 @@ export type EmployeeStatus =
   | 'WORKING'
   | 'REVIEWING'
   | 'COMPLETED'
+  | 'PARTIAL'
+  | 'SKIPPED'
   | 'ERROR'
   | 'PAUSED'
   | 'WAITING'
@@ -69,6 +71,7 @@ export interface EmployeeState {
   approvedLines: number;
   rejectedLines: number;
   correctedLines: number;
+  missingLines?: number;
   timestampIssuesFound: number;
   lastActivity: string | null;
   lastError: string | null;
@@ -94,6 +97,16 @@ export interface BatchRecord {
   updatedAt: string;
 }
 
+export type StageOutcomeStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'PARTIAL'
+  | 'WAITING_FOR_APPROVAL'
+  | 'CANCELLED';
+
 export type WorkflowStageStatus =
   | 'PENDING'
   | 'RUNNING'
@@ -102,8 +115,24 @@ export type WorkflowStageStatus =
   | 'QA_CHECKING'
   | 'WAITING_FOR_APPROVAL'
   | 'COMPLETED'
+  | 'PARTIAL'
+  | 'SKIPPED'
   | 'FAILED'
   | 'CANCELLED';
+
+export interface StageStateDetail {
+  status: StageOutcomeStatus;
+  reason?: string | null;
+  updatedAt: string;
+}
+
+export interface WorkflowStageStates {
+  gemini_translator: StageStateDetail;
+  gemini_pro_reviewer: StageStateDetail;
+  chatgpt_reviewer: StageStateDetail;
+  deterministic_qa: StageStateDetail;
+  human_approval: StageStateDetail;
+}
 
 export interface TranslationQaFinding {
   id: string;
@@ -165,6 +194,8 @@ export interface JobWorkforceState {
   fileName: string;
   approvalStatus: 'pending' | 'in_progress' | 'changes_requested' | 'approved' | 'failed' | 'cancelled';
   workflowStage?: WorkflowStageStatus;
+  stageStates?: WorkflowStageStates;
+  warnings?: string[];
   batches: BatchRecord[];
   translationFindings: TranslationQaFinding[];
   timestampIssues: TimestampIssue[];

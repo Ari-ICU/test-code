@@ -48,7 +48,14 @@ export interface BrowserAccountSubscriptionResult {
   emailMasked: string | null;
   accountKey: string | null;
   plan: 'FREE' | 'GOOGLE_AI_PLUS' | 'GOOGLE_AI_PRO' | 'GOOGLE_AI_ULTRA' | 'WORKSPACE_OR_ORGANIZATION' | 'UNKNOWN';
+  planLabel?: string;
   planVerified: boolean;
+  selectedModel?: string | null;
+  selectedModelLabel?: string | null;
+  modelVerified?: boolean;
+  modelSelectionVerified?: boolean;
+  modelDetectionStatus?: string;
+  sessionHealth?: string;
   verificationSource: 'visible_account_subscription' | 'none';
   visibleEvidence?: string | null;
   lastCheckedAt: string;
@@ -105,26 +112,62 @@ export class BrowserService {
       const raw = fs.readFileSync(storagePath, 'utf8');
       const accounts = JSON.parse(raw);
       if (Array.isArray(accounts)) {
-        const primaryMeta = accounts.find((a: any) => a && a.id === 'acc_primary');
+        const primaryMeta = accounts.find(
+          (a: any) => a && (a.provider || 'gemini') !== 'chatgpt' && (a.isPrimary || a.id === 'acc_primary')
+        );
         if (primaryMeta?.debugPort) {
           this.controller.debugPort = primaryMeta.debugPort;
         }
         const primaryPort = primaryMeta?.debugPort || 9223;
-        const primaryProfile =
-          primaryMeta?.profileDir || path.join(this.rootDir, 'data', 'chrome-profiles', 'acc_primary');
+        const profilesRoot = path.join(this.rootDir, 'data', 'chrome-profiles');
+        const primaryProfile = primaryMeta?.profileDir || path.join(profilesRoot, 'acc_primary');
+
+        const usedPorts = new Set<number>([primaryPort]);
+        const usedGeminiProfiles = new Set<string>([path.resolve(primaryProfile)]);
+        const usedChatGptProfiles = new Set<string>();
         let fallbackGeminiIdx = 1;
+
         for (const acc of accounts) {
           if (!acc || !acc.id || acc.id === 'acc_primary') continue;
-          const provider = acc.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
+          if (acc.provider === 'chatgpt') continue;
           const port = acc.debugPort || primaryPort;
-          const profileDir = acc.profileDir || primaryProfile;
+          const profileDir = acc.profileDir || path.join(profilesRoot, acc.id);
           const googleAccountIndex =
-            provider === 'gemini'
-              ? typeof acc.googleAccountIndex === 'number'
-                ? acc.googleAccountIndex
-                : fallbackGeminiIdx++
-              : 0;
-          this.getOrCreateController(acc.id, port, profileDir, provider, googleAccountIndex);
+            typeof acc.googleAccountIndex === 'number' ? acc.googleAccountIndex : fallbackGeminiIdx++;
+          usedPorts.add(port);
+          usedGeminiProfiles.add(path.resolve(profileDir));
+          this.getOrCreateController(acc.id, port, profileDir, 'gemini', googleAccountIndex);
+        }
+
+        let nextIsolatedPort = Math.max(9225, ...Array.from(usedPorts)) + 1;
+        for (const acc of accounts) {
+          if (!acc || !acc.id || acc.provider !== 'chatgpt') continue;
+          let port = Number(acc.debugPort);
+          if (!Number.isInteger(port) || port < 1024 || port > 65535 || usedPorts.has(port)) {
+            while (usedPorts.has(nextIsolatedPort)) nextIsolatedPort++;
+            port = nextIsolatedPort++;
+          }
+          usedPorts.add(port);
+
+          let profileDir = String(acc.profileDir || '').trim();
+          const resolvedKey = profileDir ? path.resolve(profileDir) : '';
+          if (!resolvedKey || usedGeminiProfiles.has(resolvedKey) || usedChatGptProfiles.has(resolvedKey)) {
+            const safeId = String(acc.id).replace(/[^a-zA-Z0-9._-]/g, '_') || 'acc_chatgpt';
+            profileDir = path.join(profilesRoot, safeId);
+            let suffix = 1;
+            while (
+              usedGeminiProfiles.has(path.resolve(profileDir)) ||
+              usedChatGptProfiles.has(path.resolve(profileDir))
+            ) {
+              profileDir = path.join(
+                profilesRoot,
+                suffix === 1 ? `${safeId}_isolated` : `${safeId}_isolated_${suffix}`
+              );
+              suffix++;
+            }
+          }
+          usedChatGptProfiles.add(path.resolve(profileDir));
+          this.getOrCreateController(acc.id, port, profileDir, 'chatgpt', 0);
         }
       }
     } catch (_) {}
@@ -228,6 +271,11 @@ export class BrowserService {
         accMeta?.status === 'cooldown' ||
         accMeta?.status === 'error' ||
         accMeta?.status === 'login_required' ||
+        (accMeta?.provider === 'chatgpt' && accMeta?.status === 'disconnected') ||
+        ctrl?.status === 'login_required' ||
+        ctrl?.sessionHealth === 'challenge_required' ||
+        ctrl?.sessionHealth === 'login_required' ||
+        ctrl?.sessionHealth === 'rate_limited' ||
         this.failedAccounts.has(id);
       if (isPaused) continue;
 
@@ -281,7 +329,17 @@ export class BrowserService {
 
         const hasVerifiedAccess = (w: (typeof allWorkers)[number], modelSlug: string) => {
           if (w.provider === 'chatgpt') {
-            return !modelSlug || modelSlug === 'default' || modelSlug === 'auto' || modelSlug === 'chatgpt-free';
+            if (!modelSlug || modelSlug === 'default' || modelSlug === 'auto' || modelSlug === 'web-session-default') {
+              return true;
+            }
+            const observedSlug = String(w.controller?.observedModel || '')
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9.]+/g, '-')
+              .replace(/^-+|-+$/g, '');
+            if (observedSlug && observedSlug === modelSlug) return true;
+            const avail = Array.isArray(w.availableModels) ? w.availableModels : [];
+            return avail.includes(modelSlug);
           }
           if (!modelSlug || modelSlug === 'default') return true;
           const avail = Array.isArray(w.availableModels) ? w.availableModels : [];
@@ -300,7 +358,9 @@ export class BrowserService {
             throw new Error(`Requested account "${options.accountId}" is unavailable or in cooldown`);
           }
           if (found.provider === 'chatgpt' && options.filePath) {
-            throw new Error(`Account "${found.id}" is ChatGPT Free (Reviewer QA only — media uploads are not supported)`);
+            throw new Error(
+              `Account "${found.id}" is a ChatGPT Web account (Reviewer QA only — media uploads are not supported)`
+            );
           }
           if (requestedModel && requestedModel !== 'auto' && requestedModel !== 'default' && !hasVerifiedAccess(found, requestedModel)) {
             throw new Error(
@@ -591,7 +651,7 @@ export class BrowserService {
         plan: 'UNKNOWN',
         planVerified: false,
         verificationSource: 'none',
-        visibleEvidence: 'Gemini browser is not open',
+        visibleEvidence: ctrl.provider === 'chatgpt' ? 'ChatGPT browser is not open' : 'Gemini browser is not open',
         lastCheckedAt: new Date().toISOString()
       };
     }
@@ -621,7 +681,16 @@ export class BrowserService {
       planVerified: Boolean(res?.planVerified),
       verificationSource: res?.verificationSource === 'visible_account_subscription' ? 'visible_account_subscription' : 'none',
       visibleEvidence: res?.visibleEvidence ?? null,
-      lastCheckedAt: res?.lastCheckedAt || new Date().toISOString()
+      lastCheckedAt: res?.lastCheckedAt || new Date().toISOString(),
+      ...(res?.planLabel !== undefined ? { planLabel: res.planLabel } : {}),
+      ...(res?.selectedModel !== undefined ? { selectedModel: res.selectedModel } : {}),
+      ...(res?.selectedModelLabel !== undefined ? { selectedModelLabel: res.selectedModelLabel } : {}),
+      ...(res?.modelVerified !== undefined ? { modelVerified: Boolean(res.modelVerified) } : {}),
+      ...(res?.modelSelectionVerified !== undefined
+        ? { modelSelectionVerified: Boolean(res.modelSelectionVerified) }
+        : {}),
+      ...(res?.modelDetectionStatus !== undefined ? { modelDetectionStatus: res.modelDetectionStatus } : {}),
+      ...(res?.sessionHealth !== undefined ? { sessionHealth: res.sessionHealth } : {})
     };
   }
 

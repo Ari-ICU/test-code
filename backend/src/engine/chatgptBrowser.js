@@ -13,7 +13,7 @@ const CHATGPT_URL = 'https://chatgpt.com/';
 function isSpecificChatGptModelLabel(label) {
   const text = String(label || '').replace(/\s+/g, ' ').trim();
   if (!text) return false;
-  if (/^(chatgpt|chatgpt\s+web|default|model|choose\s+a?\s*model|select\s+a?\s*model)$/i.test(text)) {
+  if (/^(chatgpt|chatgpt\s+web|auto|default|model|choose\s+a?\s*model|select\s+a?\s*model)$/i.test(text)) {
     return false;
   }
   return /\b(gpt[\s-]?\d[\w.-]*|4o[\w-]*|4\.1[\w-]*|4\.5[\w-]*|5(?:\.\d+)?[\w-]*|o1[\w-]*|o3[\w-]*|o4[\w-]*|mini|thinking|instant|turbo)\b/i.test(
@@ -139,6 +139,48 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     this.observedModel = null;
     this.observedPlan = 'UNKNOWN';
     this.inFlightPromptHashes = new Set();
+    this.queuedPromptHashes = new Set();
+    this.submittedInCurrentChat = new Set();
+    this.completedIdempotencyKeys = new Set();
+  }
+
+  _computePromptHash(promptText) {
+    return crypto.createHash('sha1').update(String(promptText || '')).digest('hex');
+  }
+
+  enqueuePrompt(promptText, options = {}) {
+    const promptHash = this._computePromptHash(promptText);
+    const dedupKey = options?.idempotencyKey ? `key:${String(options.idempotencyKey)}` : promptHash;
+
+    if (
+      this.inFlightPromptHashes.has(promptHash) ||
+      this.inFlightPromptHashes.has(dedupKey) ||
+      this.queuedPromptHashes.has(promptHash) ||
+      this.queuedPromptHashes.has(dedupKey)
+    ) {
+      return Promise.reject(
+        new Error('Duplicate ChatGPT prompt submission blocked while identical prompt is already queued or in flight')
+      );
+    }
+
+    if (options?.idempotencyKey && this.completedIdempotencyKeys.has(dedupKey) && !options?.allowRetry) {
+      return Promise.reject(
+        new Error('Duplicate ChatGPT prompt submission blocked (prompt already submitted for this batch)')
+      );
+    }
+
+    this.queuedPromptHashes.add(promptHash);
+    this.queuedPromptHashes.add(dedupKey);
+
+    return super.enqueuePrompt(promptText, options).finally(() => {
+      this.queuedPromptHashes.delete(promptHash);
+      this.queuedPromptHashes.delete(dedupKey);
+    });
+  }
+
+  clearQueue(reason = 'Queue cleared') {
+    this.queuedPromptHashes.clear();
+    return super.clearQueue(reason);
   }
 
   async findOrCreateChatGptTab() {
@@ -284,10 +326,12 @@ class ChatGPTBrowserController extends GeminiBrowserController {
         try {
           this.page = await this.findOrCreateChatGptTab();
         } catch (_) {
+          this.sessionHealth = 'disconnected';
           this.setStatus('disconnected', 'ChatGPT Chrome not connected');
           return false;
         }
       } else {
+        this.sessionHealth = 'disconnected';
         this.setStatus('disconnected', 'ChatGPT Chrome not running');
         return false;
       }
@@ -551,6 +595,7 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       await this.page.goto(CHATGPT_URL);
       await this.page.waitForTimeout(1800);
       this.messageCountInCurrentChat = 0;
+      this.submittedInCurrentChat.clear();
     } catch (_) {}
   }
 
@@ -562,223 +607,332 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     });
   }
 
+  async _getUserMessageCount() {
+    return this.page.evaluate(() => {
+      const newItems = document.querySelectorAll('[data-transcript-key*="user"]');
+      if (newItems.length > 0) return newItems.length;
+      return document.querySelectorAll('[data-message-author-role="user"]').length;
+    });
+  }
+
   async _executePromptInternal(promptText, options = {}) {
     if (options.filePath) {
       throw new Error('ChatGPT Chrome accounts are configured for text-only Reviewer QA (no media uploads)');
     }
 
-    const promptHash = crypto.createHash('sha1').update(String(promptText || '')).digest('hex');
-    if (this.inFlightPromptHashes.has(promptHash)) {
+    const promptHash = this._computePromptHash(promptText);
+    const dedupKey = options?.idempotencyKey ? `key:${String(options.idempotencyKey)}` : promptHash;
+    if (this.inFlightPromptHashes.has(promptHash) || this.inFlightPromptHashes.has(dedupKey)) {
       throw new Error('Duplicate ChatGPT prompt submission blocked while identical prompt is already in flight');
     }
+    if (options?.idempotencyKey && this.completedIdempotencyKeys.has(dedupKey) && !options?.allowRetry) {
+      throw new Error('Duplicate ChatGPT prompt submission blocked (prompt already submitted for this batch)');
+    }
+    if (!options.newChat && this.submittedInCurrentChat.has(promptHash)) {
+      throw new Error('Duplicate ChatGPT prompt submission blocked in current chat session');
+    }
+
     this.inFlightPromptHashes.add(promptHash);
+    this.inFlightPromptHashes.add(dedupKey);
+    let promptSubmitted = false;
 
     try {
       if (!this.page || this.page.isClosed()) {
-        await this.launchBrowser();
+        if (options.autoLaunch === false) {
+          this.sessionHealth = 'disconnected';
+          this.setStatus('disconnected', 'ChatGPT Chrome browser disconnected');
+          throw new Error('ChatGPT Chrome browser disconnected');
+        }
+        try {
+          await this.launchBrowser();
+        } catch (launchErr) {
+          this.sessionHealth = 'disconnected';
+          this.setStatus('disconnected', `ChatGPT Chrome disconnected: ${launchErr.message}`);
+          throw new Error(`ChatGPT Chrome browser disconnected: ${launchErr.message}`);
+        }
       }
 
       const isReady = await this.refreshAuthStatus();
       if (!isReady) {
-        throw new Error(
-          this.sessionHealth === 'challenge_required'
-            ? 'Human verification required in ChatGPT Chrome window — paused.'
-            : 'ChatGPT sign-in required in the opened Chrome window.'
-        );
-      }
-
-    const initialCount = await withChromePortLock(this.debugPort, async () => {
-      try {
-        await this.page.bringToFront();
-      } catch (_) {}
-
-      if (options.newChat || this.messageCountInCurrentChat >= this.maxMessagesPerChat) {
-        await this.startNewChat();
-      }
-
-      const initCount = await this._getAssistantResponseCount();
-
-      this.setStatus('busy', options.statusLabel || 'Typing Reviewer QA prompt into ChatGPT...');
-
-      const focused = await this.page.evaluate(() => {
-        const ed =
-          document.querySelector('#prompt-textarea') ||
-          document.querySelector('div.ProseMirror[contenteditable="true"]') ||
-          document.querySelector('textarea[name="prompt-textarea"]');
-        if (!ed) return false;
-        ed.focus();
-        if (ed.tagName.toLowerCase() === 'textarea') {
-          ed.value = '';
-          return true;
+        if (this.sessionHealth === 'challenge_required') {
+          throw new Error(
+            'Human verification / Cloudflare challenge required in ChatGPT Chrome window — manual user action required.'
+          );
         }
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(ed);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        document.execCommand('delete', false, null);
-        return true;
-      });
-
-      if (!focused) {
-        throw new Error('Could not find ChatGPT prompt input box on the page.');
+        if (this.sessionHealth === 'disconnected') {
+          throw new Error('ChatGPT Chrome browser disconnected — reconnect Chrome to continue.');
+        }
+        throw new Error('ChatGPT sign-in required in the opened Chrome window — manual user action required.');
       }
 
-      await this.page.waitForTimeout(120);
-      await this.page.insertText(promptText);
+      const initialCount = await withChromePortLock(this.debugPort, async () => {
+        try {
+          await this.page.bringToFront();
+        } catch (_) {}
 
-      await this.page.evaluate(() => {
-        const ed =
-          document.querySelector('#prompt-textarea') ||
-          document.querySelector('div.ProseMirror[contenteditable="true"]') ||
-          document.querySelector('textarea[name="prompt-textarea"]');
-        if (ed) {
-          ed.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        if (options.newChat || this.messageCountInCurrentChat >= this.maxMessagesPerChat) {
+          await this.startNewChat();
         }
-      });
 
-      await this.page.waitForTimeout(350);
+        const initCount = await this._getAssistantResponseCount();
+        const initUserCount = await this._getUserMessageCount();
 
-      const isStillUnsent = async () =>
-        this.page.evaluate((prevCount) => {
-          const newItems = document.querySelectorAll('[data-transcript-key*="assistant"]').length;
-          const legacyItems = document.querySelectorAll('[data-message-author-role="assistant"]').length;
-          const curCount = newItems || legacyItems;
-          if (curCount > prevCount) return false;
-          const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]');
-          if (stopBtn && stopBtn.offsetParent !== null) return false;
+        this.setStatus('busy', options.statusLabel || 'Typing Reviewer QA prompt into ChatGPT...');
+
+        const focused = await this.page.evaluate(() => {
           const ed =
             document.querySelector('#prompt-textarea') ||
             document.querySelector('div.ProseMirror[contenteditable="true"]') ||
             document.querySelector('textarea[name="prompt-textarea"]');
-          const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
-          return txt.length > 20;
-        }, initCount);
-
-      // Wait up to 2.5s for ChatGPT's Send button to finish enabling after inserting prompt text
-      let sendPos = null;
-      for (let waitIdx = 0; waitIdx < 8; waitIdx++) {
-        sendPos = await this.page.evaluate(() => {
-          const btn =
-            document.querySelector('button[data-testid="send-button"]:not([disabled])') ||
-            document.querySelector('button[aria-label*="Send prompt" i]:not([disabled])') ||
-            document.querySelector('button[aria-label*="Send message" i]:not([disabled])');
-          if (!btn || btn.offsetParent === null) return null;
-          const r = btn.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+          if (!ed) return false;
+          ed.focus();
+          if (ed.tagName.toLowerCase() === 'textarea') {
+            ed.value = '';
+            return true;
+          }
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(ed);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.execCommand('delete', false, null);
+          return true;
         });
-        if (sendPos) break;
-        await this.page.waitForTimeout(300);
-      }
 
-      if (sendPos) {
-        await this.page.clickAt(sendPos.x, sendPos.y);
-        await this.page.waitForTimeout(600);
-      }
+        if (!focused) {
+          throw new Error('Could not find ChatGPT prompt input box on the page.');
+        }
 
-      // Attempt 2: Direct DOM click fallback
-      if (await isStillUnsent()) {
-        await this.page.evaluate(() => {
-          const btn =
-            document.querySelector('button[data-testid="send-button"]:not([disabled])') ||
-            document.querySelector('button[aria-label*="Send prompt" i]:not([disabled])');
-          if (btn) btn.click();
-        });
-        await this.page.waitForTimeout(600);
-      }
+        await this.page.waitForTimeout(120);
+        await this.page.insertText(promptText);
 
-      // Attempt 3: Refocus editor and press Enter
-      if (await isStillUnsent()) {
         await this.page.evaluate(() => {
           const ed =
             document.querySelector('#prompt-textarea') ||
-            document.querySelector('div.ProseMirror[contenteditable="true"]');
-          if (ed) ed.focus();
+            document.querySelector('div.ProseMirror[contenteditable="true"]') ||
+            document.querySelector('textarea[name="prompt-textarea"]');
+          if (ed) {
+            ed.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          }
         });
-        await this.page.waitForTimeout(100);
-        await this.page.pressEnter();
-        await this.page.waitForTimeout(700);
-      }
 
-      if (await isStillUnsent()) {
-        throw new Error('Failed to submit Reviewer QA prompt in ChatGPT Web (message remained unsent)');
-      }
+        await this.page.waitForTimeout(350);
 
-      return initCount;
-    });
+        const isStillUnsent = async () =>
+          this.page.evaluate((counts) => {
+            const newAssistant = document.querySelectorAll('[data-transcript-key*="assistant"]').length;
+            const legacyAssistant = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+            const curAssistant = newAssistant || legacyAssistant;
+            if (curAssistant > counts.prevAssistant) return false;
+
+            const newUser = document.querySelectorAll('[data-transcript-key*="user"]').length;
+            const legacyUser = document.querySelectorAll('[data-message-author-role="user"]').length;
+            const curUser = newUser || legacyUser;
+            if (curUser > counts.prevUser) return false;
+
+            const stopBtn = document.querySelector(
+              'button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]'
+            );
+            if (stopBtn && stopBtn.offsetParent !== null) return false;
+
+            const ed =
+              document.querySelector('#prompt-textarea') ||
+              document.querySelector('div.ProseMirror[contenteditable="true"]') ||
+              document.querySelector('textarea[name="prompt-textarea"]');
+            const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
+            return txt.length > 0;
+          }, { prevAssistant: initCount, prevUser: initUserCount });
+
+        // Wait up to 2.5s for ChatGPT's Send button to finish enabling after inserting prompt text
+        let sendPos = null;
+        for (let waitIdx = 0; waitIdx < 8; waitIdx++) {
+          sendPos = await this.page.evaluate(() => {
+            const btn =
+              document.querySelector('button[data-testid="send-button"]:not([disabled])') ||
+              document.querySelector('button[aria-label*="Send prompt" i]:not([disabled])') ||
+              document.querySelector('button[aria-label*="Send message" i]:not([disabled])');
+            if (!btn || btn.offsetParent === null) return null;
+            const r = btn.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+          });
+          if (sendPos) break;
+          await this.page.waitForTimeout(300);
+        }
+
+        if (sendPos) {
+          await this.page.clickAt(sendPos.x, sendPos.y);
+          await this.page.waitForTimeout(600);
+        }
+
+        // Attempt 2: Direct DOM click fallback (only if still demonstrably unsent)
+        if (await isStillUnsent()) {
+          await this.page.evaluate(() => {
+            const btn =
+              document.querySelector('button[data-testid="send-button"]:not([disabled])') ||
+              document.querySelector('button[aria-label*="Send prompt" i]:not([disabled])');
+            if (btn) btn.click();
+          });
+          await this.page.waitForTimeout(600);
+        }
+
+        // Attempt 3: Refocus editor and press Enter (only if still demonstrably unsent)
+        if (await isStillUnsent()) {
+          await this.page.evaluate(() => {
+            const ed =
+              document.querySelector('#prompt-textarea') ||
+              document.querySelector('div.ProseMirror[contenteditable="true"]');
+            if (ed) ed.focus();
+          });
+          await this.page.waitForTimeout(100);
+          await this.page.pressEnter();
+          await this.page.waitForTimeout(700);
+        }
+
+        if (await isStillUnsent()) {
+          throw new Error('Failed to submit Reviewer QA prompt in ChatGPT Web (message remained unsent)');
+        }
+
+        promptSubmitted = true;
+        this.submittedInCurrentChat.add(promptHash);
+        if (options?.idempotencyKey) {
+          this.completedIdempotencyKeys.add(dedupKey);
+        }
+
+        return initCount;
+      });
 
       const responseText = await this._waitForChatGptResponse(initialCount, options.timeoutMs || 180000, options);
       this.messageCountInCurrentChat++;
       return responseText;
+    } catch (err) {
+      if (promptSubmitted && err && typeof err === 'object') {
+        err.promptSubmitted = true;
+      }
+      throw err;
     } finally {
       this.inFlightPromptHashes.delete(promptHash);
+      this.inFlightPromptHashes.delete(dedupKey);
     }
   }
 
   async _waitForChatGptResponse(initialCount, timeoutMs = 180000, options = {}) {
     const startTime = Date.now();
+    const initialDelayMs = options.initialDelayMs !== undefined ? Number(options.initialDelayMs) : 1500;
+    const pollIntervalMs = options.pollIntervalMs !== undefined ? Number(options.pollIntervalMs) : 800;
+    const requiredStableTicks = options.requiredStableTicks !== undefined ? Number(options.requiredStableTicks) : 3;
+    const maxStalledStreamingTicks =
+      options.maxStalledStreamingTicks !== undefined ? Number(options.maxStalledStreamingTicks) : 40;
+
     let lastText = '';
     let stableTicks = 0;
+    let stalledStreamingTicks = 0;
     let sawNewResponse = false;
     let lastReportedSec = 0;
 
-    await this.page.waitForTimeout(1500);
+    if (initialDelayMs > 0) {
+      await this.page.waitForTimeout(initialDelayMs);
+    }
 
     while (Date.now() - startTime < timeoutMs) {
       if (options.signal?.aborted) {
         throw new Error('Operation cancelled by user');
       }
+      if (!this.page || this.page.isClosed()) {
+        this.sessionHealth = 'disconnected';
+        this.setStatus('disconnected', 'ChatGPT Chrome browser disconnected while waiting for response');
+        throw new Error('ChatGPT Chrome browser disconnected while waiting for response');
+      }
+
       const elapsedSec = Math.round((Date.now() - startTime) / 1000);
       if (elapsedSec % 10 === 0 && elapsedSec > 0 && elapsedSec !== lastReportedSec) {
         lastReportedSec = elapsedSec;
         this.setStatus('busy', `ChatGPT reviewing Khmer QA... (${elapsedSec}s elapsed)`);
       }
 
-      const snap = await this.page.evaluate((prevCount) => {
-        const bodyLower = (document.body?.innerText || '').toLowerCase();
-        if (
-          bodyLower.includes('you have reached our limit of messages') ||
-          bodyLower.includes('too many requests in 1 hour')
-        ) {
-          return { error: 'ChatGPT Free rate limit reached' };
-        }
-
-        const newMsgs = Array.from(document.querySelectorAll('[data-transcript-key*="assistant"]'));
-        const msgs =
-          newMsgs.length > 0
-            ? newMsgs
-            : Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
-
-        const stopBtn = document.querySelector(
-          'button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]'
-        );
-        let isStopVisible = Boolean(stopBtn && stopBtn.offsetParent !== null && !stopBtn.disabled);
-
-        let extractedText = '';
-        if (msgs.length > prevCount) {
-          const target = msgs[msgs.length - 1];
-          const turnEl = target.closest('[data-talvt-turn-state]');
-          const turnState = (turnEl?.getAttribute('data-talvt-turn-state') || '').toLowerCase();
-          if (turnState && turnState !== 'complete') {
-            isStopVisible = true;
+      let snap;
+      try {
+        snap = await this.page.evaluate((prevCount) => {
+          const href = window.location.href || '';
+          const bodyLower = (document.body?.innerText || '').toLowerCase();
+          const isChallenge =
+            bodyLower.includes('verify you are human') ||
+            bodyLower.includes('checking your browser') ||
+            Boolean(document.querySelector('iframe[src*="challenges.cloudflare.com"]'));
+          if (isChallenge) {
+            return { challengeRequired: true };
           }
-          const content = target.querySelector('.markdown') || target;
-          const clone = content.cloneNode(true);
-          clone.querySelectorAll('button, svg, .sr-only').forEach((n) => n.remove());
-          extractedText = (clone.innerText || '')
-            .replace(/^\s*ChatGPT\s+said\s*:\s*/i, '')
-            .trim();
+          const isAuthRedirect = href.includes('auth.openai.com') || href.includes('/auth/login');
+          if (isAuthRedirect) {
+            return { loginRequired: true };
+          }
+          if (
+            bodyLower.includes('you have reached our limit of messages') ||
+            bodyLower.includes('too many requests in 1 hour')
+          ) {
+            return { rateLimited: true, error: 'ChatGPT Web rate limit reached' };
+          }
+
+          const newMsgs = Array.from(document.querySelectorAll('[data-transcript-key*="assistant"]'));
+          const msgs =
+            newMsgs.length > 0
+              ? newMsgs
+              : Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
+
+          const stopBtn = document.querySelector(
+            'button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]'
+          );
+          let isStopVisible = Boolean(stopBtn && stopBtn.offsetParent !== null && !stopBtn.disabled);
+
+          let extractedText = '';
+          if (msgs.length > prevCount) {
+            const target = msgs[msgs.length - 1];
+            const turnEl = target.closest('[data-talvt-turn-state]');
+            const turnState = (turnEl?.getAttribute('data-talvt-turn-state') || '').toLowerCase();
+            if (turnState && turnState !== 'complete') {
+              isStopVisible = true;
+            }
+            if (target.classList?.contains('result-streaming') || target.querySelector?.('.result-streaming')) {
+              isStopVisible = true;
+            }
+            const content = target.querySelector('.markdown') || target;
+            const clone = content.cloneNode(true);
+            clone.querySelectorAll('button, svg, .sr-only').forEach((n) => n.remove());
+            extractedText = (clone.innerText || '')
+              .replace(/^\s*ChatGPT\s+said\s*:\s*/i, '')
+              .trim();
+          }
+
+          return {
+            totalMessages: msgs.length,
+            isStopVisible,
+            extractedText
+          };
+        }, initialCount);
+      } catch (evalErr) {
+        this.sessionHealth = 'disconnected';
+        this.setStatus('disconnected', 'ChatGPT Chrome browser disconnected while waiting for response');
+        throw new Error(
+          `ChatGPT Chrome browser disconnected while waiting for response: ${evalErr?.message || 'connection lost'}`
+        );
+      }
+
+      if (snap.challengeRequired) {
+        this.sessionHealth = 'challenge_required';
+        this.setStatus('login_required', 'Complete human verification in the ChatGPT Chrome window');
+        throw new Error(
+          'Human verification / Cloudflare challenge required in ChatGPT Chrome window — manual user action required.'
+        );
+      }
+      if (snap.loginRequired) {
+        this.sessionHealth = 'login_required';
+        this.setStatus('login_required', 'Sign in to ChatGPT in the opened Chrome window');
+        throw new Error('ChatGPT sign-in required in the opened Chrome window — manual user action required.');
+      }
+      if (snap.rateLimited || snap.error) {
+        if (snap.rateLimited) {
+          this.sessionHealth = 'rate_limited';
         }
-
-        return {
-          totalMessages: msgs.length,
-          isStopVisible,
-          extractedText
-        };
-      }, initialCount);
-
-      if (snap.error) {
-        throw new Error(snap.error);
+        throw new Error(snap.error || 'ChatGPT Web rate limit reached');
       }
 
       if (snap.totalMessages > initialCount && snap.extractedText) {
@@ -788,25 +942,31 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       if (sawNewResponse && snap.extractedText) {
         if (snap.extractedText === lastText && !snap.isStopVisible) {
           stableTicks++;
-          if (stableTicks >= 3) {
+          stalledStreamingTicks = 0;
+          if (stableTicks >= requiredStableTicks) {
             return snap.extractedText;
           }
-        } else if (snap.extractedText === lastText) {
-          stableTicks++;
-          if (stableTicks >= 30) {
-            return snap.extractedText;
+        } else if (snap.extractedText === lastText && snap.isStopVisible) {
+          // NEVER treat a still-streaming response as completed
+          stableTicks = 0;
+          stalledStreamingTicks++;
+          if (stalledStreamingTicks >= maxStalledStreamingTicks) {
+            throw new Error('ChatGPT Web response remained partial/incomplete while still generating (rejected)');
           }
         } else {
           stableTicks = 0;
+          stalledStreamingTicks = 0;
           lastText = snap.extractedText;
         }
       }
 
-      await this.page.waitForTimeout(800);
+      if (pollIntervalMs > 0) {
+        await this.page.waitForTimeout(pollIntervalMs);
+      }
     }
 
-    if (lastText && lastText.length > 20) {
-      return lastText;
+    if (lastText) {
+      throw new Error('Timed out with partial/incomplete ChatGPT Web response (rejected)');
     }
 
     throw new Error('Timed out waiting for complete ChatGPT Web response');

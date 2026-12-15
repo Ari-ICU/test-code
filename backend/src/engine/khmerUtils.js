@@ -190,8 +190,119 @@ const DEFAULT_ALLOWED_ENGLISH_TERMS = [
 ];
 
 /**
+ * Extract allowed English and Chinese target terms from an episode glossary
+ * (supports multi-line "SRC -> DST", "SRC => DST", "SRC → DST", "SRC = DST", "SRC : DST"
+ * strings or arrays of entries) so deterministic Khmer QA never flags configured
+ * glossary terms as accidental foreign leftovers.
+ */
+function extractGlossaryAllowedTerms(episodeGlossary) {
+  const entries = [];
+  const allowedEnglishTerms = [];
+  const allowedChineseTerms = [];
+  const seenEn = new Set();
+  const seenZh = new Set();
+
+  const addEnglish = (term) => {
+    const clean = String(term || '').trim();
+    if (!clean || clean.length < 2) return;
+    const key = clean.toLowerCase();
+    if (seenEn.has(key)) return;
+    seenEn.add(key);
+    allowedEnglishTerms.push(clean);
+  };
+
+  const addChinese = (term) => {
+    const clean = String(term || '').trim();
+    if (!clean) return;
+    if (seenZh.has(clean)) return;
+    seenZh.add(clean);
+    allowedChineseTerms.push(clean);
+  };
+
+  const processEntry = (src, dst) => {
+    const cleanSrc = String(src || '').trim();
+    const cleanDst = String(dst || '').trim();
+    if (!cleanDst) return;
+    if (cleanSrc) {
+      entries.push({ src: cleanSrc, dst: cleanDst });
+    }
+    // Extract intentional English / Latin phrases and tokens from the target glossary term
+    const phraseMatches = cleanDst.match(/[A-Za-z][A-Za-z0-9'’\-]*(?:\s+[A-Za-z][A-Za-z0-9'’\-]*)*/g) || [];
+    for (const phrase of phraseMatches) {
+      addEnglish(phrase);
+      const tokens = phrase.split(/\s+/);
+      if (tokens.length > 1) {
+        for (const tok of tokens) addEnglish(tok);
+      }
+    }
+    // If glossary explicitly preserves a CJK term verbatim on the target side, allow it
+    if (CJK_KANA_HANGUL_RE.test(cleanDst)) {
+      addChinese(cleanDst);
+      const cjkRuns = cleanDst.match(/[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]+/g) || [];
+      for (const run of cjkRuns) addChinese(run);
+    }
+  };
+
+  if (Array.isArray(episodeGlossary)) {
+    for (const item of episodeGlossary) {
+      if (!item) continue;
+      if (typeof item === 'string') {
+        const line = item.trim();
+        if (!line || /^SERIES\s*:/i.test(line)) continue;
+        const m = line.match(/^([^:=→\->]{1,60}?)\s*(?:->|=>|→|=|:)\s*(.+)$/);
+        if (m) processEntry(m[1], m[2]);
+        else processEntry('', line);
+      } else if (typeof item === 'object') {
+        processEntry(item.src || item.source || '', item.dst || item.target || item.khmer || '');
+      }
+    }
+  } else if (typeof episodeGlossary === 'string' && episodeGlossary.trim()) {
+    for (const rawLine of episodeGlossary.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || /^SERIES\s*:/i.test(line)) continue;
+      const m = line.match(/^([^:=→\->]{1,60}?)\s*(?:->|=>|→|=|:)\s*(.+)$/);
+      if (m) {
+        processEntry(m[1], m[2]);
+      }
+    }
+  }
+
+  return { entries, allowedEnglishTerms, allowedChineseTerms };
+}
+
+/**
+ * Strip allowed English terms using Latin-alphanumeric boundaries so intentional
+ * technical/glossary terms adjacent to Khmer (e.g. "ប្រព័ន្ធAPI", "បើកHyperDrive")
+ * are permitted without forgiving genuine mixed-script typing errors inside Khmer words.
+ */
+function stripAllowedEnglishTerms(text, explicitTerms = [], defaultTerms = DEFAULT_ALLOWED_ENGLISH_TERMS) {
+  let out = String(text || '');
+  const sortedExplicit = [...new Set(explicitTerms.map((t) => String(t || '').trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length
+  );
+  for (const term of sortedExplicit) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi'), ' ');
+  }
+
+  const explicitLower = new Set(sortedExplicit.map((t) => t.toLowerCase()));
+  const sortedDefaults = [...new Set(defaultTerms.map((t) => String(t || '').trim()).filter(Boolean))]
+    .filter((t) => !explicitLower.has(t.toLowerCase()))
+    .sort((a, b) => b.length - a.length);
+
+  for (const term of sortedDefaults) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Match 2-char uppercase default acronyms case-sensitively so lowercase typos (e.g. "បានaiទៅ") are still caught
+    const flags = /^[A-Z0-9]{2}$/.test(term) ? 'g' : 'gi';
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, flags), ' ');
+  }
+  return out;
+}
+
+/**
  * Detect whether a translated cue is missing, untranslated, or contains foreign/broken Unicode.
  * Accepts optional:
+ *  - options.episodeGlossary (glossary string or entry array whose configured target terms are allowlisted)
  *  - options.allowedChineseTerms (array of intentional Chinese terms/names allowed verbatim)
  *  - options.allowedEnglishTerms (array of intentional English technical/glossary terms allowed verbatim)
  */
@@ -199,13 +310,15 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
   const src = String(sourceText || '').trim();
   const trans = String(translatedText || '').trim();
   const code = String(targetLang || 'km').toLowerCase();
-  const allowedChineseTerms = Array.isArray(options?.allowedChineseTerms)
+  const glossaryTerms = extractGlossaryAllowedTerms(options?.episodeGlossary);
+  const customChineseTerms = Array.isArray(options?.allowedChineseTerms)
     ? options.allowedChineseTerms.filter((t) => typeof t === 'string' && t.trim().length > 0)
     : [];
+  const allowedChineseTerms = [...new Set([...customChineseTerms, ...glossaryTerms.allowedChineseTerms])];
   const customEnglishTerms = Array.isArray(options?.allowedEnglishTerms)
     ? options.allowedEnglishTerms.filter((t) => typeof t === 'string' && t.trim().length > 0)
     : [];
-  const allowedEnglishTerms = [...new Set([...DEFAULT_ALLOWED_ENGLISH_TERMS, ...customEnglishTerms])];
+  const explicitEnglishTerms = [...new Set([...customEnglishTerms, ...glossaryTerms.allowedEnglishTerms])];
   const reasons = [];
 
   if (!trans) {
@@ -244,29 +357,27 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
     const hasCjkSrc = CJK_KANA_HANGUL_RE.test(src);
     const latinTokens = trans.match(/[A-Za-z][A-Za-z'’\-]*/g) || [];
     // Strip intentional allowed English technical/glossary terms before checking Khmer+Latin touch typos
-    let transForLatinCheck = trans;
-    for (const term of allowedEnglishTerms) {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      transForLatinCheck = transForLatinCheck.replace(new RegExp(escaped, 'gi'), ' ');
-    }
+    const transForLatinCheck = stripAllowedEnglishTerms(trans, explicitEnglishTerms, DEFAULT_ALLOWED_ENGLISH_TERMS);
     if (/[\u1780-\u17FF][A-Za-z]|[A-Za-z][\u1780-\u17FF]/.test(transForLatinCheck)) {
       reasons.push('mixed_latin_typo');
     }
     // If source was non-trivial and translation has zero Khmer letters:
     // allow pure Romanized proper names (e.g. "Xu Mu!", "Bing'er, Meng'er", credit names),
-    // intentional allowed Chinese names, and pure numeric/ellipsis lines.
+    // intentional allowed Chinese names, intentional allowed English/glossary terms, and pure numeric/ellipsis lines.
     if (/^[\[(]?\s*SKIP\s*[\])]?$/i.test(trans)) {
       reasons.push('missing_khmer_translation');
     } else if (!hasKhmerLetters) {
       const onlyAllowedChinese =
         allowedChineseTerms.length > 0 && transForCjkCheck.replace(/[\s.,:;!?…\-()\[\]]/g, '') === '';
+      const onlyAllowedEnglish =
+        latinTokens.length >= 1 && transForLatinCheck.replace(/[\s.,:;!?…\-()\[\]"'«»។៕]+/g, '') === '';
       const looksPureProperName =
         latinTokens.length >= 1 &&
         latinTokens.every((w) => /^[A-Z][a-zA-Z'’\-]*$/.test(w)) &&
         !/\d|[\u17E0-\u17E9]/.test(trans);
       const looksPureDigitsOrEllipsis = /^[\d\u17E0-\u17E9.,:;!?…\s\-]+$/.test(trans);
 
-      if (!onlyAllowedChinese) {
+      if (!onlyAllowedChinese && !onlyAllowedEnglish) {
         if (src && trans === src && (hasCjkSrc || latinTokens.length >= 2)) {
           reasons.push('identical_to_source');
         } else if (!looksPureProperName && !looksPureDigitsOrEllipsis) {
@@ -387,8 +498,10 @@ module.exports = {
   KHMER_LETTER_RE,
   CJK_KANA_HANGUL_RE,
   FOREIGN_SE_ASIA_RE,
+  DEFAULT_ALLOWED_ENGLISH_TERMS,
   normalizeKhmerUnicode,
   cleanTranslatedSubtitleText,
+  extractGlossaryAllowedTerms,
   detectTranslationIssues,
   isSoundEffectCue,
   cleanHardsubOcrText,

@@ -51,6 +51,16 @@ export interface PoolSummary {
   accounts: PoolAccount[];
 }
 
+function normalizeProfilePathKey(profileDir: string | undefined | null): string {
+  const trimmed = String(profileDir || '').trim();
+  if (!trimmed) return '';
+  return path.resolve(trimmed);
+}
+
+function isValidDebugPort(port: unknown): port is number {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535;
+}
+
 export function normalizePoolAccounts(
   existing: PoolAccount[],
   profilesRootDir: string
@@ -65,12 +75,15 @@ export function normalizePoolAccounts(
   );
 
   let changed = realAccounts.length !== (existing || []).length;
-  const primary = realAccounts.find((a) => a.isPrimary || a.id === 'acc_primary');
-  const geminiPrimaryPort = primary?.debugPort || 9223;
+  const primary = realAccounts.find(
+    (a) => (a.provider || 'gemini') !== 'chatgpt' && (a.isPrimary || a.id === 'acc_primary')
+  );
+  const geminiPrimaryPort = isValidDebugPort(primary?.debugPort) ? primary.debugPort : 9223;
   const geminiPrimaryProfile =
-    primary?.profileDir || path.resolve(profilesRootDir, 'acc_primary');
+    String(primary?.profileDir || '').trim() || path.resolve(profilesRootDir, 'acc_primary');
 
   const usedPorts = new Set<number>();
+  const usedGeminiProfiles = new Set<string>([normalizeProfilePathKey(geminiPrimaryProfile)]);
   const usedChatGptProfiles = new Set<string>();
 
   // Pass 1: Normalize Gemini accounts (preserve existing Gemini multi-account workflow safely)
@@ -78,11 +91,11 @@ export function normalizePoolAccounts(
   for (const acc of realAccounts) {
     if ((acc.provider || 'gemini') === 'chatgpt') continue;
 
-    if (!acc.debugPort) {
+    if (!isValidDebugPort(acc.debugPort)) {
       acc.debugPort = geminiPrimaryPort;
       changed = true;
     }
-    if (!acc.profileDir) {
+    if (!String(acc.profileDir || '').trim()) {
       acc.profileDir =
         acc.isPrimary || acc.id === 'acc_primary'
           ? geminiPrimaryProfile
@@ -96,25 +109,41 @@ export function normalizePoolAccounts(
     }
     nextGeminiIdx = Math.max(nextGeminiIdx, desiredIdx + 1);
     usedPorts.add(acc.debugPort);
+    usedGeminiProfiles.add(normalizeProfilePathKey(acc.profileDir));
   }
 
-  // Pass 2: Strictly isolate every ChatGPT Chrome account onto its own persistent profile & unique debug port
+  // Pass 2: Strictly isolate every ChatGPT Chrome account onto its own persistent profile & unique debug port.
+  // Never collide with ANY Gemini account (primary or secondary) or another ChatGPT account.
+  // Preserve existing valid non-colliding profile paths and never delete profile directories.
   let nextIsolatedPort = Math.max(9225, ...Array.from(usedPorts)) + 1;
   for (const acc of realAccounts) {
     if (acc.provider !== 'chatgpt') continue;
 
-    const dedicatedProfile = path.resolve(profilesRootDir, acc.id);
+    const existingProfileKey = normalizeProfilePathKey(acc.profileDir);
     if (
-      !acc.profileDir ||
-      acc.profileDir === geminiPrimaryProfile ||
-      usedChatGptProfiles.has(acc.profileDir)
+      !existingProfileKey ||
+      usedGeminiProfiles.has(existingProfileKey) ||
+      usedChatGptProfiles.has(existingProfileKey)
     ) {
-      acc.profileDir = dedicatedProfile;
+      const safeId = String(acc.id).replace(/[^a-zA-Z0-9._-]/g, '_') || 'acc_chatgpt';
+      let candidate = path.resolve(profilesRootDir, safeId);
+      let suffix = 1;
+      while (
+        usedGeminiProfiles.has(normalizeProfilePathKey(candidate)) ||
+        usedChatGptProfiles.has(normalizeProfilePathKey(candidate))
+      ) {
+        candidate = path.resolve(
+          profilesRootDir,
+          suffix === 1 ? `${safeId}_isolated` : `${safeId}_isolated_${suffix}`
+        );
+        suffix++;
+      }
+      acc.profileDir = candidate;
       changed = true;
     }
-    usedChatGptProfiles.add(acc.profileDir);
+    usedChatGptProfiles.add(normalizeProfilePathKey(acc.profileDir));
 
-    if (!acc.debugPort || usedPorts.has(acc.debugPort)) {
+    if (!isValidDebugPort(acc.debugPort) || usedPorts.has(acc.debugPort)) {
       while (usedPorts.has(nextIsolatedPort)) nextIsolatedPort++;
       acc.debugPort = nextIsolatedPort++;
       changed = true;
@@ -289,8 +318,13 @@ export class AccountsService {
     const provider: AccountProvider = params?.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
     const newId = provider === 'chatgpt' ? `acc_chatgpt_${Date.now()}` : `acc_${Date.now()}`;
 
-    const primaryAcc = summary.accounts.find((a) => a.isPrimary || a.id === 'acc_primary');
-    const usedPorts = new Set(summary.accounts.map((a) => a.debugPort).filter(Boolean));
+    const primaryAcc = summary.accounts.find(
+      (a) => (a.provider || 'gemini') !== 'chatgpt' && (a.isPrimary || a.id === 'acc_primary')
+    );
+    const usedPorts = new Set(summary.accounts.map((a) => a.debugPort).filter((p) => isValidDebugPort(p)));
+    const usedProfiles = new Set(
+      summary.accounts.map((a) => normalizeProfilePathKey(a.profileDir)).filter(Boolean)
+    );
     let targetPort: number;
     let profileDir: string;
     let sharedChrome: boolean;
@@ -300,7 +334,13 @@ export class AccountsService {
       let candidatePort = Math.max(9225, ...Array.from(usedPorts)) + 1;
       while (usedPorts.has(candidatePort)) candidatePort++;
       targetPort = candidatePort;
-      profileDir = path.resolve(process.cwd(), 'data', 'chrome-profiles', newId);
+      const profilesRoot = path.resolve(process.cwd(), 'data', 'chrome-profiles');
+      let candidateProfile = path.resolve(profilesRoot, newId);
+      let suffix = 1;
+      while (usedProfiles.has(normalizeProfilePathKey(candidateProfile))) {
+        candidateProfile = path.resolve(profilesRoot, `${newId}_isolated_${suffix++}`);
+      }
+      profileDir = candidateProfile;
       sharedChrome = false;
     } else {
       // Preserve Gemini multi-account workflow on primary Chrome (:9223) with /u/N tab index

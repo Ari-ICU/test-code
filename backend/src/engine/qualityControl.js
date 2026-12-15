@@ -270,12 +270,18 @@ function runFullQualityControl(cues, options = {}) {
 
   // 1. Translation accuracy & Khmer Unicode hygiene
   const allowedChineseTerms = Array.isArray(options.allowedChineseTerms) ? options.allowedChineseTerms : [];
+  const allowedEnglishTerms = Array.isArray(options.allowedEnglishTerms) ? options.allowedEnglishTerms : [];
+  const episodeGlossary = options.episodeGlossary || '';
   let translationErrorCount = 0;
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
     const idx = c.index || i + 1;
     if (isSoundEffectCue(c.text)) continue;
-    const chk = detectTranslationIssues(c.text, c.translatedText, targetLang, { allowedChineseTerms });
+    const chk = detectTranslationIssues(c.text, c.translatedText, targetLang, {
+      episodeGlossary,
+      allowedChineseTerms,
+      allowedEnglishTerms
+    });
     if (!chk.ok && !isLikelyOcrNoiseSegment(c.text)) {
       translationErrorCount++;
       issues.push({
