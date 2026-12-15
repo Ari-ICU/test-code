@@ -124,6 +124,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.syncTranslatorPoolFromAccounts();
     this.loadPersistedJobStatesFromDisk();
     this.translationService.onJobProgressListeners.push((job: any) => this.syncFromTranslationJob(job));
+    this.translationService.onJobsClearedListeners.push(() => this.clearAllJobStates());
     this.browserService.onBrowserReadyListeners.push((accountId: string) => {
       if (
         accountId === 'acc_primary' &&
@@ -210,6 +211,54 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
    * Keep the Gemini Translator employee card & batch queue live-synced when
    * translations are started via the main Studio Translate button (video/SRT pipeline).
    */
+  public clearAllJobStates() {
+    for (const id of this.activeJobRuns) {
+      this.cancelledJobs.add(id);
+    }
+    this.jobStates.clear();
+    this.inFlightBatches.clear();
+    this.activeJobId = null;
+    this.activeChatGptAccountId = null;
+    this.activityLog = [];
+
+    for (const w of this.translatorWorkers) {
+      w.status = 'IDLE';
+      w.progress = 0;
+      w.currentTask = null;
+      w.currentBatchIndex = null;
+      w.totalBatches = 0;
+      w.completedCount = 0;
+      w.failedCount = 0;
+      w.lastError = null;
+    }
+
+    this.updateEmployee('gemini_translator', {
+      status: 'IDLE',
+      currentJobId: null,
+      currentBatchIndex: null,
+      totalBatches: 0,
+      currentTask: null,
+      progress: 0,
+      completedCount: 0,
+      failedCount: 0,
+      lastError: null
+    });
+
+    this.updateEmployee('gemini_pro_reviewer', {
+      status: 'IDLE',
+      currentJobId: null,
+      currentBatchIndex: null,
+      totalBatches: 0,
+      currentTask: null,
+      progress: 0,
+      approvedLines: 0,
+      rejectedLines: 0,
+      correctedLines: 0,
+      timestampIssuesFound: 0,
+      lastError: null
+    });
+  }
+
   public syncFromTranslationJob(job: any) {
     if (!job || !job.id || this.activeJobRuns.has(job.id)) return;
     const cues = Array.isArray(job.cues) ? job.cues : [];

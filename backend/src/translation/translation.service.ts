@@ -69,6 +69,7 @@ export class TranslationService {
   public readonly ttsCacheDir = path.join(this.rootDir, 'data', 'tts_cache');
   public readonly activeJobs = new Map<string, any>();
   public readonly onJobProgressListeners: Array<(job: any) => void> = [];
+  public readonly onJobsClearedListeners: Array<() => void> = [];
   private readonly ttsMemCache = new Map<string, Buffer>();
   private readonly ttsInFlight = new Map<string, Promise<Buffer>>();
   private readonly muxInFlight = new Map<string, Promise<any>>();
@@ -642,6 +643,11 @@ export class TranslationService {
     const router = this.browserService.getPoolRouter();
     if (router?.clearQueue) {
       router.clearQueue('Cleared all jobs');
+    }
+    for (const listener of this.onJobsClearedListeners) {
+      try {
+        listener();
+      } catch (_) {}
     }
     this.wsHub.broadcast('job_cleared', {});
     this.wsHub.addLog('system', 'info', 'All jobs cleared and reset. Ready for new input.');
