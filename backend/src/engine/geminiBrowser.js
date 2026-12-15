@@ -381,6 +381,104 @@ const NON_MODEL_MENU_ITEMS = new Set([
   'help'
 ]);
 
+function maskEmailAddress(rawEmail) {
+  const email = String(rawEmail || '').trim();
+  const atIdx = email.indexOf('@');
+  if (atIdx <= 0) return null;
+  const local = email.slice(0, atIdx);
+  const domain = email.slice(atIdx + 1);
+  if (!domain) return null;
+  const visible = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
+/**
+ * Pure classifier for Google account subscription from visible DOM signals ONLY.
+ * Never infers subscription from email, avatar, model names, or browser profile.
+ */
+function classifyAccountPlanFromDom(signals) {
+  if (!signals || !signals.signedIn) {
+    return {
+      plan: 'UNKNOWN',
+      planVerified: false,
+      verificationSource: 'none',
+      visibleEvidence: signals?.sessionExpired ? 'Session expired / sign-in required' : 'Not signed in'
+    };
+  }
+
+  const tierText = String(signals.tierLabel || '').trim();
+  const tierLower = tierText.toLowerCase();
+  const upgradeText = String(signals.upgradeButtonText || '').trim();
+  const hasUpgradeBtn = Boolean(signals.hasUpgradeBtn);
+  const workspaceText = String(signals.workspaceLabel || '').trim();
+
+  // 1. Explicit visible Google AI Ultra label
+  if (/\b(google\s+ai\s+ultra|gemini\s+ultra|^ultra$)\b/i.test(tierLower)) {
+    return {
+      plan: 'GOOGLE_AI_ULTRA',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      visibleEvidence: `Visible account tier label: "${tierText}"`
+    };
+  }
+
+  // 2. Explicit visible Workspace / Organization / Enterprise / Education label
+  if (
+    workspaceText ||
+    /\b(workspace|enterprise|organization|business|education)\b/i.test(tierLower)
+  ) {
+    return {
+      plan: 'WORKSPACE_OR_ORGANIZATION',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      visibleEvidence: `Visible organization tier label: "${workspaceText || tierText}"`
+    };
+  }
+
+  // 3. Explicit visible Google AI Pro / Pro / Gemini Advanced label (without Upgrade prompt)
+  if (
+    /^(google\s+ai\s+pro|gemini\s+pro|gemini\s+advanced|pro|advanced)$/i.test(tierLower) &&
+    !hasUpgradeBtn
+  ) {
+    return {
+      plan: 'GOOGLE_AI_PRO',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      visibleEvidence: `Visible account tier label: "${tierText}"`
+    };
+  }
+
+  // 4. Explicit visible Google AI Plus / Plus label
+  if (/^(google\s+ai\s+plus|gemini\s+plus|plus)$/i.test(tierLower)) {
+    return {
+      plan: 'GOOGLE_AI_PLUS',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      visibleEvidence: `Visible account tier label: "${tierText}"`
+    };
+  }
+
+  // 5. Explicit Free indicator or visible Upgrade button with no paid tier label
+  if (/^free$/i.test(tierLower) || (hasUpgradeBtn && !tierText)) {
+    return {
+      plan: 'FREE',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      visibleEvidence: tierText
+        ? `Visible account tier label: "${tierText}"`
+        : `Visible "${upgradeText || 'Upgrade'}" prompt with no paid tier badge`
+    };
+  }
+
+  // 6. Insufficient or ambiguous evidence -> UNKNOWN
+  return {
+    plan: 'UNKNOWN',
+    planVerified: false,
+    verificationSource: 'none',
+    visibleEvidence: tierText ? `Ambiguous tier label: "${tierText}"` : 'No visible subscription indicator'
+  };
+}
+
 function normalizeModelSlug(raw) {
   return String(raw || '')
     .trim()
@@ -458,6 +556,8 @@ function parsePickerMenuItems(rawItems) {
       : raw;
 
     if (!item || !Array.isArray(item.lines)) continue;
+    // Exclude locked / paywall-gated models (padlock icon in Gemini picker)
+    if (item.locked) continue;
     const cleanedLines = item.lines
       .map((s) => String(s || '').trim())
       .filter(Boolean);
@@ -1027,6 +1127,121 @@ class GeminiBrowserController extends EventEmitter {
     }
   }
 
+  async getAccountSubscriptionInfo() {
+    if (!this.page || this.page.isClosed()) {
+      return {
+        signedIn: false,
+        sessionExpired: false,
+        emailMasked: null,
+        accountKey: null,
+        plan: 'UNKNOWN',
+        planVerified: false,
+        verificationSource: 'none',
+        visibleEvidence: 'Browser page is not connected',
+        lastCheckedAt: new Date().toISOString()
+      };
+    }
+
+    try {
+      const url = await this.page.getUrl();
+      if (url.includes('accounts.google.com') || url.includes('/signin')) {
+        return {
+          signedIn: false,
+          sessionExpired: true,
+          emailMasked: null,
+          accountKey: null,
+          plan: 'UNKNOWN',
+          planVerified: false,
+          verificationSource: 'none',
+          visibleEvidence: 'Redirected to Google sign-in page (session expired)',
+          lastCheckedAt: new Date().toISOString()
+        };
+      }
+
+      const domSignals = await this.page.evaluate(() => {
+        const accountEl =
+          document.querySelector('a[aria-label*="Google Account"]') ||
+          document.querySelector('a[aria-label*="គណនី Google"]') ||
+          document.querySelector('a[href*="SignOutOptions"]') ||
+          document.querySelector('[data-ogsr-up] a');
+        const aria = accountEl?.getAttribute('aria-label') || '';
+        const emailMatch = aria.match(
+          /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/
+        );
+        const email = emailMatch ? emailMatch[1] : '';
+
+        const signInBtn = Array.from(document.querySelectorAll('a, button')).find((el) => {
+          const text = (el.innerText || '').trim().toLowerCase();
+          const r = el.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            (text === 'sign in' || text === 'ចូល' || text.includes('sign in to gemini'))
+          );
+        });
+
+        const hasTextbox = Boolean(
+          document.querySelector('rich-textarea div[contenteditable="true"]') ||
+            document.querySelector('div.ql-editor[contenteditable="true"]') ||
+            document.querySelector('div[role="textbox"][contenteditable="true"]')
+        );
+
+        const tierEl =
+          document.querySelector('.mavatar-tier-label') ||
+          document.querySelector('.mavatar-tier-enterprise-labels') ||
+          document.querySelector('[data-test-id*="tier-label"]');
+        const tierLabel = (tierEl?.innerText || '').trim();
+
+        const workspaceEl = document.querySelector(
+          '.mavatar-enterprise-label, [data-test-id*="workspace-badge"], [aria-label*="Google Workspace"]'
+        );
+        const workspaceLabel = (workspaceEl?.innerText || workspaceEl?.getAttribute('aria-label') || '').trim();
+
+        const upgradeBtn = Array.from(document.querySelectorAll('a, button')).find((e) => {
+          const r = e.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          return /\bupgrade\b/i.test((e.innerText || '').trim());
+        });
+
+        const signedIn = Boolean((email || accountEl || hasTextbox) && !signInBtn);
+        return {
+          signedIn,
+          sessionExpired: Boolean(signInBtn && !email),
+          email,
+          tierLabel,
+          workspaceLabel,
+          hasUpgradeBtn: Boolean(upgradeBtn),
+          upgradeButtonText: upgradeBtn ? (upgradeBtn.innerText || '').trim() : ''
+        };
+      });
+
+      const classified = classifyAccountPlanFromDom(domSignals);
+      return {
+        signedIn: Boolean(domSignals.signedIn),
+        sessionExpired: Boolean(domSignals.sessionExpired),
+        emailMasked: maskEmailAddress(domSignals.email),
+        accountKey: domSignals.email ? domSignals.email.toLowerCase() : null,
+        plan: classified.plan,
+        planVerified: classified.planVerified,
+        verificationSource: classified.verificationSource,
+        visibleEvidence: classified.visibleEvidence,
+        lastCheckedAt: new Date().toISOString()
+      };
+    } catch (err) {
+      return {
+        signedIn: false,
+        sessionExpired: false,
+        emailMasked: null,
+        accountKey: null,
+        plan: 'UNKNOWN',
+        planVerified: false,
+        verificationSource: 'none',
+        visibleEvidence: err?.message || 'Could not inspect visible account UI',
+        lastCheckedAt: new Date().toISOString()
+      };
+    }
+  }
+
   async getSelectedModel() {
     if (!this.page || this.page.isClosed()) {
       return { found: false, rawText: null, normalizedValue: null };
@@ -1077,6 +1292,22 @@ class GeminiBrowserController extends EventEmitter {
       await this.page.waitForTimeout(150);
 
       const pickerInfo = await this.page.evaluate(() => {
+        const tierEl =
+          document.querySelector('.mavatar-tier-label') ||
+          document.querySelector('.mavatar-tier-enterprise-labels');
+        const tierLabel = (tierEl?.innerText || '').trim();
+        const hasUpgradeBtn = Boolean(
+          Array.from(document.querySelectorAll('a, button')).find(
+            (e) => /\bupgrade\b/i.test((e.innerText || '').trim()) && e.getBoundingClientRect().width > 0
+          )
+        );
+        const accountPlan =
+          /^(pro|gemini pro|ultra|advanced)$/i.test(tierLabel) && !hasUpgradeBtn
+            ? 'PRO'
+            : hasUpgradeBtn
+            ? 'FREE'
+            : 'UNKNOWN';
+
         const btn =
           document.querySelector('button[aria-label*="mode picker"]') ||
           document.querySelector('button[aria-label*="model"]') ||
@@ -1086,7 +1317,7 @@ class GeminiBrowserController extends EventEmitter {
             if (r.width <= 0 || r.height <= 0) return false;
             return /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(b.innerText || '');
           });
-        if (!btn) return { found: false, currentText: null };
+        if (!btn) return { found: false, currentText: null, accountPlan, tierLabel: tierLabel || null };
         const currentText = (btn.innerText || '')
           .split('\n')
           .map((s) => s.trim())
@@ -1102,7 +1333,7 @@ class GeminiBrowserController extends EventEmitter {
         if (!hasVisibleOverlay) {
           btn.click();
         }
-        return { found: true, currentText };
+        return { found: true, currentText, accountPlan, tierLabel: tierLabel || null };
       });
 
       if (!pickerInfo?.found) {
@@ -1151,22 +1382,32 @@ class GeminiBrowserController extends EventEmitter {
           ).toLowerCase();
           const inThinkingGroup = groupLabel.includes('thinking level');
 
-          const selected =
-            el.getAttribute('aria-selected') === 'true' ||
-            el.getAttribute('aria-checked') === 'true' ||
-            el.classList.contains('selected') ||
-            el.classList.contains('mdc-list-item--selected') ||
-            Boolean(
+          const locked = Boolean(
+            el.disabled ||
+              el.getAttribute('aria-disabled') === 'true' ||
               el.querySelector(
-                'mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], span.google-symbols[aria-label*="selected"]'
+                'mat-icon[fonticon*="lock"], mat-icon[data-mat-icon-name*="lock"], span.google-symbols[aria-label*="lock"]'
               )
-            );
+          );
+
+          const selected =
+            !locked &&
+            (el.getAttribute('aria-selected') === 'true' ||
+              el.getAttribute('aria-checked') === 'true' ||
+              el.classList.contains('selected') ||
+              el.classList.contains('mdc-list-item--selected') ||
+              Boolean(
+                el.querySelector(
+                  'mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], span.google-symbols[aria-label*="selected"]'
+                )
+              ));
 
           return {
             lines,
             explicitBadges,
             ariaLabel: el.getAttribute('aria-label') || '',
             selected,
+            locked,
             inThinkingGroup
           };
         });
@@ -1177,9 +1418,27 @@ class GeminiBrowserController extends EventEmitter {
       await this.page.waitForTimeout(200);
 
       const models = parsePickerMenuItems(rawItems);
-      if (models.length === 0) {
+      // Also capture all visible models including locked ones so detection can report locked status honestly
+      const allModels = parsePickerMenuItems(
+        rawItems.map((it) => ({ ...it, locked: false }))
+      ).map((m) => {
+        const rawMatch = rawItems.find((it) => {
+          const p = parsePickerMenuItems([{ ...it, locked: false }]);
+          return p.length > 0 && p[0].value === m.value;
+        });
+        const isLocked = Boolean(rawMatch?.locked);
+        return {
+          ...m,
+          visibleBadge: m.badge,
+          availability: isLocked ? 'LOCKED' : 'AVAILABLE',
+          locked: isLocked
+        };
+      });
+
+      if (models.length === 0 && allModels.length === 0) {
         return {
           models: [],
+          allModels: [],
           currentModel: null,
           currentModelLabel: pickerInfo.currentText || null,
           source: 'none',
@@ -1194,8 +1453,20 @@ class GeminiBrowserController extends EventEmitter {
         models.find((m) => modelsExactlyMatch(m.value, currentSlug, pickerInfo.currentText || '')) ||
         models.find((m) => (pickerInfo.currentText || '').toLowerCase().includes(m.name.toLowerCase()));
 
+      // Preserve exact visible model info without inferring subscription tiers from model names
+      const enrichedUnlocked = models.map((m) => ({
+        ...m,
+        visibleBadge: m.badge,
+        availability: 'AVAILABLE',
+        locked: false,
+        selectionVerified: Boolean(
+          selectedItem && selectedItem.value === m.value
+        )
+      }));
+
       return {
-        models,
+        models: enrichedUnlocked,
+        allModels,
         currentModel: selectedItem ? selectedItem.value : (currentSlug || null),
         currentModelLabel: pickerInfo.currentText || (selectedItem ? selectedItem.name : null),
         source: 'live',
@@ -1344,21 +1615,38 @@ class GeminiBrowserController extends EventEmitter {
           const explicitBadges = badgeEls
             .map((b) => (b.innerText || '').trim())
             .filter((t) => t.length > 0 && t.length <= 24);
+          const locked = Boolean(
+            el.disabled ||
+              el.getAttribute('aria-disabled') === 'true' ||
+              el.querySelector(
+                'mat-icon[fonticon*="lock"], mat-icon[data-mat-icon-name*="lock"], span.google-symbols[aria-label*="lock"]'
+              )
+          );
           return {
             idx,
             lines,
             explicitBadges,
+            locked,
             selected:
-              el.getAttribute('aria-selected') === 'true' ||
-              el.getAttribute('aria-checked') === 'true'
+              !locked &&
+              (el.getAttribute('aria-selected') === 'true' ||
+                el.getAttribute('aria-checked') === 'true')
           };
         });
       });
 
-      // Match each raw item using the exact same parser
+      // Match each raw item using the exact same parser (skip locked items and report clearly if locked)
       let matchedIndex = -1;
       let matchedModel = null;
+      let matchedLocked = false;
       for (const raw of rawItems) {
+        if (raw.locked) {
+          const parsedLocked = parsePickerMenuItems([{ ...raw, locked: false }]);
+          if (parsedLocked.length > 0 && modelsExactlyMatch(targetSlug, parsedLocked[0].value, parsedLocked[0].name)) {
+            matchedLocked = true;
+          }
+          continue;
+        }
         const parsed = parsePickerMenuItems([raw]);
         if (parsed.length === 0) continue;
         const m = parsed[0];
@@ -1379,7 +1667,9 @@ class GeminiBrowserController extends EventEmitter {
           requestedModel: rawTarget,
           observedModel: observed.normalizedValue,
           observedLabel: observed.rawText,
-          error: `Requested model "${rawTarget}" not found in live Gemini picker`
+          error: matchedLocked
+            ? `Requested model "${rawTarget}" is locked in this Gemini account (padlock icon — requires subscription)`
+            : `Requested model "${rawTarget}" not found in live Gemini picker`
         };
       }
 
@@ -2444,6 +2734,8 @@ class GeminiBrowserController extends EventEmitter {
 
 module.exports = {
   GeminiBrowserController,
+  maskEmailAddress,
+  classifyAccountPlanFromDom,
   normalizeModelSlug,
   modelsExactlyMatch,
   isThinkingLevelItem,

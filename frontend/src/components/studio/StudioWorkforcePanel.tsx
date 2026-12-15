@@ -81,6 +81,78 @@ export interface DiscoveredModelOption {
   verifiedAt?: string | null;
 }
 
+export type GoogleSubscriptionPlan =
+  | 'FREE'
+  | 'GOOGLE_AI_PLUS'
+  | 'GOOGLE_AI_PRO'
+  | 'GOOGLE_AI_ULTRA'
+  | 'WORKSPACE_OR_ORGANIZATION'
+  | 'UNKNOWN';
+
+export type DetectionOverallStatus =
+  | 'CONNECTING'
+  | 'DETECTING'
+  | 'VERIFIED'
+  | 'READY'
+  | 'PARTIALLY_READY'
+  | 'UNKNOWN'
+  | 'UNAVAILABLE'
+  | 'ERROR';
+
+export interface DetectionSnapshotData {
+  account: {
+    accountId: string;
+    signedIn: boolean;
+    sessionExpired: boolean;
+    emailMasked: string | null;
+    plan: GoogleSubscriptionPlan;
+    planLabel: string;
+    planVerified: boolean;
+    verificationSource: 'visible_account_subscription' | 'none';
+    visibleEvidence?: string | null;
+    lastCheckedAt: string;
+  };
+  models: {
+    discovered: Array<
+      DiscoveredModelOption & {
+        visibleBadge?: string;
+        availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE';
+        selectionVerified: boolean;
+        lastVerifiedAt?: string | null;
+      }
+    >;
+    verifiedSelectable: Array<
+      DiscoveredModelOption & {
+        availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE';
+        selectionVerified: boolean;
+      }
+    >;
+    proReviewerCandidates: Array<
+      DiscoveredModelOption & {
+        availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE';
+        selectionVerified: boolean;
+      }
+    >;
+  };
+  capabilities: {
+    standardTranslation: boolean;
+    advancedReview: boolean;
+    standardReviewFallbackAvailable: boolean;
+  };
+  recommended: {
+    translatorModel: string | null;
+    translatorModelName: string | null;
+    reviewerModel: string | null;
+    reviewerModelName: string | null;
+    reviewerMode: 'VERIFIED_ADVANCED' | 'STANDARD_REVIEW_FALLBACK' | 'UNAVAILABLE';
+    reviewerReason: string | null;
+  };
+  source: string;
+  status: DetectionOverallStatus;
+  lastCheckedAt: string;
+  error?: string | null;
+}
+
 export interface WorkforceSnapshotData {
   employees: {
     gemini_translator: EmployeeCardData;
@@ -98,6 +170,7 @@ export interface WorkforceSnapshotData {
   modelDiscoverySource: 'live' | 'cache' | 'fallback' | 'none' | string;
   lastVerifiedAt?: string | null;
   configWarnings?: string[];
+  detection?: DetectionSnapshotData | null;
   activeJobId: string | null;
   jobs: Record<
     string,
@@ -314,7 +387,7 @@ export function StudioWorkforcePanel({
   onRejectProposal
 }: StudioWorkforcePanelProps) {
   const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>('queue');
-  const [showModelConfig, setShowModelConfig] = useState(true);
+  const [showModelConfig, setShowModelConfig] = useState(false);
 
   const translator = snapshot?.employees?.gemini_translator;
   const reviewer = snapshot?.employees?.gemini_pro_reviewer;
@@ -822,7 +895,42 @@ export function StudioWorkforcePanel({
           )}
         </div>
 
-        {/* Model Configuration Section */}
+        {/* Automatic Google Account & Detection Summary */}
+        {snapshot?.detection && (
+          <div className="rounded-lg bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1.5 text-[10px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold uppercase tracking-wider text-zinc-300">
+                Google Account
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${
+                  snapshot.detection.status === 'READY' || snapshot.detection.status === 'VERIFIED'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                    : snapshot.detection.status === 'PARTIALLY_READY'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                    : snapshot.detection.status === 'ERROR' || snapshot.detection.status === 'UNAVAILABLE'
+                    ? 'bg-red-500/15 text-red-300 border-red-500/35'
+                    : 'bg-blue-500/15 text-blue-300 border-blue-500/35'
+                }`}
+              >
+                {snapshot.detection.status}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-zinc-300">
+              <span className="font-mono text-zinc-200">
+                {snapshot.detection.account.emailMasked || (snapshot.detection.account.signedIn ? 'Signed in' : 'Not signed in')}
+              </span>
+              <span className="font-semibold text-zinc-100">
+                {snapshot.detection.account.planLabel}{' '}
+                <span className={snapshot.detection.account.planVerified ? 'text-emerald-400' : 'text-amber-300'}>
+                  ({snapshot.detection.account.planVerified ? 'Verified' : 'Unverified'})
+                </span>
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Optional Manual Override Section (collapsed by default — automatic detection handles normal operation) */}
         <div className="rounded-lg bg-[#121316] border border-[#2a2e37] overflow-hidden">
           <button
             type="button"

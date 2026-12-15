@@ -4,8 +4,9 @@ import {
   ModelTier,
   VerificationSource
 } from './model-classifier';
+import { GeminiDetectionResult } from './gemini-account-detection.service';
 
-export type { ModelDiscoverySource, ModelTier, VerificationSource };
+export type { ModelDiscoverySource, ModelTier, VerificationSource, GeminiDetectionResult };
 
 export type EmployeeId = 'gemini_translator' | 'gemini_pro_reviewer';
 
@@ -164,6 +165,7 @@ export interface WorkforceSnapshot {
   modelDiscoverySource: ModelDiscoverySource;
   lastVerifiedAt: string | null;
   configWarnings: string[];
+  detection: GeminiDetectionResult | null;
   activeJobId: string | null;
   jobs: Record<string, JobWorkforceState>;
   activityLog: WorkforceActivityEntry[];

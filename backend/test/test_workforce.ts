@@ -89,16 +89,17 @@ async function runWorkforceTests() {
     // 1. Picker Menu Item Parsing Tests (geminiBrowser.js)
     // =========================================================================
     const parsedMenu = parsePickerMenuItems([
-      { lines: ['Auto', 'Adapts to your needs'], explicitBadges: [], selected: false },
-      { lines: ['Everyday help', '4 Hydrogen'], explicitBadges: [], selected: true },
-      { lines: ['Deeper analysis', '4 Neon', 'NEW'], explicitBadges: ['NEW'], selected: false },
+      { lines: ['Auto', 'Adapts to your needs'], explicitBadges: [], selected: false, locked: false },
+      { lines: ['Everyday help', '4 Hydrogen'], explicitBadges: [], selected: true, locked: false },
+      { lines: ['Deeper analysis', '4 Neon', 'NEW'], explicitBadges: ['NEW'], selected: false, locked: false },
+      { lines: ['Code & complex work', '4 Carbon'], explicitBadges: [], selected: false, locked: true },
       { lines: ['Thinking level'], explicitBadges: [], selected: false },
       { lines: ['Low'], explicitBadges: [], selected: false },
       { lines: ['Medium'], explicitBadges: [], selected: false },
       { lines: ['High'], explicitBadges: [], selected: false },
       { lines: ['Low', 'Fast responses'], explicitBadges: [], inThinkingGroup: true }
     ]);
-    assert.strictEqual(parsedMenu.length, 3, 'Must exclude thinking-level options (Low, Medium, High)');
+    assert.strictEqual(parsedMenu.length, 3, 'Must exclude locked models and thinking-level options (Low, Medium, High)');
     assert.strictEqual(parsedMenu[0].value, 'auto');
     assert.strictEqual(parsedMenu[0].name, 'Auto');
     assert.strictEqual(parsedMenu[0].description, 'Adapts to your needs');

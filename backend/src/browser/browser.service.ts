@@ -24,10 +24,31 @@ export interface ModelSwitchResult {
 
 export interface AvailableModelsResult {
   models: ClassifiedModel[];
+  allModels?: Array<
+    ClassifiedModel & {
+      visibleBadge?: string;
+      availability?: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE';
+      selectionVerified?: boolean;
+      locked?: boolean;
+    }
+  >;
   currentModel: string | null;
   source: ModelDiscoverySource;
   verifiedAt: string | null;
   fallbackSuggestions?: ClassifiedModel[];
+}
+
+export interface BrowserAccountSubscriptionResult {
+  accountId: string;
+  signedIn: boolean;
+  sessionExpired: boolean;
+  emailMasked: string | null;
+  accountKey: string | null;
+  plan: 'FREE' | 'GOOGLE_AI_PLUS' | 'GOOGLE_AI_PRO' | 'GOOGLE_AI_ULTRA' | 'WORKSPACE_OR_ORGANIZATION' | 'UNKNOWN';
+  planVerified: boolean;
+  verificationSource: 'visible_account_subscription' | 'none';
+  visibleEvidence?: string | null;
+  lastCheckedAt: string;
 }
 
 const STATIC_FALLBACK_SUGGESTIONS: ClassifiedModel[] = classifyModels(
@@ -44,8 +65,10 @@ export class BrowserService {
   private readonly rootDir = path.resolve(__dirname, '..', '..');
   private rrIndex = 0;
   private cachedModels: ClassifiedModel[] = [];
+  private cachedAllModels: AvailableModelsResult['allModels'] = [];
   private cachedCurrentModel: string | null = null;
   private cachedVerifiedAt: string | null = null;
+  public readonly onBrowserReadyListeners: Array<(accountId: string) => void> = [];
 
   constructor(private readonly wsHub: WsHubService) {
     const primaryDir = path.join(this.rootDir, 'data', 'chrome-profiles', 'acc_primary');
@@ -114,9 +137,9 @@ export class BrowserService {
     } catch (_) {}
   }
 
-  public getReadyWorkers(): { id: string; email?: string; debugPort?: number; controller: any }[] {
+  public getReadyWorkers(): { id: string; email?: string; tier?: string; debugPort?: number; controller: any }[] {
     this.loadAllAccountsFromDisk();
-    const workers: { id: string; email?: string; debugPort?: number; controller: any }[] = [];
+    const workers: { id: string; email?: string; tier?: string; debugPort?: number; controller: any }[] = [];
     const storagePath = path.join(this.rootDir, 'data', 'accounts.json');
     let accountsList: any[] = [];
     try {
@@ -130,12 +153,13 @@ export class BrowserService {
       workers.push({
         id,
         email: accMeta?.email || id,
+        tier: accMeta?.tier || (id === 'acc_primary' ? 'PRO' : 'FREE'),
         debugPort: accMeta?.debugPort || (id === 'acc_primary' ? 9223 : undefined),
         controller: ctrl
       });
     }
 
-    return workers.length > 0 ? workers : [{ id: 'acc_primary', controller: this.controller }];
+    return workers.length > 0 ? workers : [{ id: 'acc_primary', tier: 'PRO', controller: this.controller }];
   }
 
   public getPoolRouter() {
@@ -149,11 +173,19 @@ export class BrowserService {
         }
       },
       enqueuePrompt: async (promptText: string, options: any = {}) => {
-        const workers = self.getReadyWorkers();
+        const allWorkers = self.getReadyWorkers();
+        const requestedModel = String(options.model || '').trim().toLowerCase();
+        // Free accounts only have "auto" unlocked (Hydrogen/Neon/Carbon are locked with padlock).
+        // Route explicit non-auto model requests to PRO/subscribed accounts only!
+        const eligibleWorkers =
+          !options.accountId && requestedModel && requestedModel !== 'auto' && requestedModel !== 'default'
+            ? allWorkers.filter((w) => String(w.tier || '').toUpperCase() === 'PRO' || w.id === 'acc_primary')
+            : allWorkers;
+        const workers = eligibleWorkers.length > 0 ? eligibleWorkers : allWorkers;
         let chosenWorker = workers[0];
 
         if (options.accountId) {
-          const found = workers.find((w) => w.id === options.accountId);
+          const found = allWorkers.find((w) => w.id === options.accountId);
           if (found) chosenWorker = found;
         } else if (workers.length > 1) {
           // Round robin with queue balancing
@@ -207,8 +239,17 @@ export class BrowserService {
   }
 
   private attachControllerEvents(accountId: string, controller: any) {
+    let prevStatus: string | null = null;
     controller.on('status', (statusObj: any) => {
       this.wsHub.broadcast('browser_status', { accountId, ...statusObj });
+      if (statusObj.status === 'ready' && prevStatus !== 'ready') {
+        for (const listener of this.onBrowserReadyListeners) {
+          try {
+            listener(accountId);
+          } catch (_) {}
+        }
+      }
+      prevStatus = statusObj.status;
       if (statusObj.currentAction && statusObj.currentAction !== 'Idle') {
         const level =
           statusObj.status === 'ready'
@@ -345,6 +386,59 @@ export class BrowserService {
     return ctrl.getStatus();
   }
 
+  async getAccountSubscriptionInfo(accountId = 'acc_primary'): Promise<BrowserAccountSubscriptionResult> {
+    const ctrl = this.getController(accountId);
+    if (!ctrl || typeof ctrl.getAccountSubscriptionInfo !== 'function') {
+      return {
+        accountId,
+        signedIn: false,
+        sessionExpired: false,
+        emailMasked: null,
+        accountKey: null,
+        plan: 'UNKNOWN',
+        planVerified: false,
+        verificationSource: 'none',
+        visibleEvidence: 'Browser controller unavailable',
+        lastCheckedAt: new Date().toISOString()
+      };
+    }
+
+    if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
+      try {
+        await ctrl.refreshAuthStatus();
+      } catch (_) {}
+    }
+
+    if (!ctrl.page || ctrl.page.isClosed()) {
+      return {
+        accountId,
+        signedIn: false,
+        sessionExpired: false,
+        emailMasked: null,
+        accountKey: null,
+        plan: 'UNKNOWN',
+        planVerified: false,
+        verificationSource: 'none',
+        visibleEvidence: 'Gemini browser is not open',
+        lastCheckedAt: new Date().toISOString()
+      };
+    }
+
+    const res = await ctrl.getAccountSubscriptionInfo();
+    return {
+      accountId,
+      signedIn: Boolean(res?.signedIn),
+      sessionExpired: Boolean(res?.sessionExpired),
+      emailMasked: res?.emailMasked ?? null,
+      accountKey: res?.accountKey ?? null,
+      plan: res?.plan || 'UNKNOWN',
+      planVerified: Boolean(res?.planVerified),
+      verificationSource: res?.verificationSource === 'visible_account_subscription' ? 'visible_account_subscription' : 'none',
+      visibleEvidence: res?.visibleEvidence ?? null,
+      lastCheckedAt: res?.lastCheckedAt || new Date().toISOString()
+    };
+  }
+
   async getAvailableModels(refresh = false): Promise<AvailableModelsResult> {
     if (!refresh && this.cachedModels.length > 0) {
       const cached = this.cachedModels.map((m) => ({
@@ -353,6 +447,10 @@ export class BrowserService {
       }));
       return {
         models: cached,
+        allModels: (this.cachedAllModels || []).map((m) => ({
+          ...m,
+          verificationSource: 'CACHE' as const
+        })),
         currentModel: this.cachedCurrentModel,
         source: 'cache',
         verifiedAt: this.cachedVerifiedAt
@@ -380,18 +478,35 @@ export class BrowserService {
               source: 'live',
               verifiedAt
             });
+            const rawAll = Array.isArray(result.allModels) && result.allModels.length > 0
+              ? result.allModels
+              : result.models;
+            const classifiedAll = rawAll.map((rawItem: any) => {
+              const base = classifyModels([rawItem], { source: 'live', verifiedAt })[0];
+              return {
+                ...base,
+                visibleBadge: rawItem.visibleBadge || rawItem.badge || undefined,
+                availability: rawItem.locked ? ('LOCKED' as const) : ('AVAILABLE' as const),
+                selectionVerified: Boolean(rawItem.selectionVerified || rawItem.selected),
+                locked: Boolean(rawItem.locked)
+              };
+            });
+
             if (classified.length > 0) {
               this.cachedModels = classified;
+              this.cachedAllModels = classifiedAll;
               this.cachedCurrentModel = result.currentModel || classified[0].value;
               this.cachedVerifiedAt = verifiedAt;
               this.wsHub.broadcast('models_updated', {
                 models: this.cachedModels,
+                allModels: this.cachedAllModels,
                 currentModel: this.cachedCurrentModel,
                 source: 'live',
                 verifiedAt
               });
               return {
                 models: this.cachedModels,
+                allModels: this.cachedAllModels,
                 currentModel: this.cachedCurrentModel,
                 source: 'live',
                 verifiedAt
@@ -405,6 +520,7 @@ export class BrowserService {
     // Never return hardcoded fallback models as proof of live availability.
     return {
       models: [],
+      allModels: [],
       currentModel: null,
       source: 'none',
       verifiedAt: null,

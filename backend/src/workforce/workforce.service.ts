@@ -1,9 +1,21 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit
+} from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserService } from '../browser/browser.service';
 import { WsHubService } from '../events/ws-hub.service';
 import { TranslationService } from '../translation/translation.service';
+import {
+  DetectionProbe,
+  GeminiAccountDetectionService,
+  GeminiDetectionResult
+} from './gemini-account-detection.service';
 import { auditCuesTimestampQa, validateTimestampProposal } from './timestamp-validator';
 import {
   classifyModels,
@@ -62,7 +74,7 @@ export interface PromptExecutor {
 }
 
 @Injectable()
-export class WorkforceService {
+export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   private readonly rootDir = path.resolve(__dirname, '..', '..', '..');
   private readonly configPath = path.join(this.rootDir, 'backend', 'data', 'workforce_config.json');
   private readonly jobsDataDir = path.join(this.rootDir, 'backend', 'data', 'jobs');
@@ -72,6 +84,10 @@ export class WorkforceService {
   private modelDiscoverySource: ModelDiscoverySource = 'none';
   private lastVerifiedAt: string | null = null;
   private configWarnings: string[] = [];
+  private latestDetection: GeminiDetectionResult | null = null;
+  private startupTimer: NodeJS.Timeout | null = null;
+  private monitorInterval: NodeJS.Timeout | null = null;
+  private lastFullDetectionMs = 0;
   private modelConfig: WorkforceModelConfig = {
     translatorModel: '',
     reviewerModel: '',
@@ -91,7 +107,8 @@ export class WorkforceService {
   constructor(
     private readonly browserService: BrowserService,
     private readonly wsHub: WsHubService,
-    private readonly translationService: TranslationService
+    private readonly translationService: TranslationService,
+    private readonly accountDetectionService: GeminiAccountDetectionService
   ) {
     this.loadModelConfigFromDisk();
     this.employees = {
@@ -100,6 +117,80 @@ export class WorkforceService {
     };
     this.loadPersistedJobStatesFromDisk();
     this.translationService.onJobProgressListeners.push((job: any) => this.syncFromTranslationJob(job));
+    this.browserService.onBrowserReadyListeners.push((accountId: string) => {
+      if (accountId === 'acc_primary' && this.activeJobRuns.size === 0 && !this.isAutoMonitorDisabled()) {
+        this.detectAndApply({ refresh: true }).catch(() => {});
+      }
+    });
+  }
+
+  private isAutoMonitorDisabled(): boolean {
+    return (
+      process.env.STUDIO_DISABLE_AUTO_MONITOR === 'true' ||
+      process.env.NODE_ENV === 'test' ||
+      process.env.STUDIO_AUTH_TOKEN?.startsWith('wf-test-') === true
+    );
+  }
+
+  public onModuleInit() {
+    if (this.isAutoMonitorDisabled()) return;
+
+    // 1. Automatic startup detection (non-blocking)
+    this.startupTimer = setTimeout(() => {
+      if (this.activeJobRuns.size === 0) {
+        this.detectAndApply({ refresh: true }).catch(() => {});
+      }
+    }, 2000);
+    if (this.startupTimer.unref) this.startupTimer.unref();
+
+    // 2. Periodic background monitor (checks account switch, reconnection, or 5m staleness)
+    this.monitorInterval = setInterval(() => {
+      this.runPeriodicMonitorCheck().catch(() => {});
+    }, 45000);
+    if (this.monitorInterval.unref) this.monitorInterval.unref();
+  }
+
+  public onModuleDestroy() {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = null;
+    }
+    if (this.monitorInterval) {
+      clearInterval(this.monitorInterval);
+      this.monitorInterval = null;
+    }
+  }
+
+  private async runPeriodicMonitorCheck() {
+    if (this.activeJobRuns.size > 0 || this.accountDetectionService.isCurrentlyDetecting()) {
+      return;
+    }
+    const ctrl = this.browserService.getController('acc_primary');
+    if (ctrl?.isProcessingQueue) return;
+
+    const now = Date.now();
+    const staleMs = 5 * 60 * 1000;
+    const isStale = now - this.lastFullDetectionMs >= staleMs;
+
+    // Lightweight account-change check first (does not open picker menu)
+    try {
+      const acc = await this.browserService.getAccountSubscriptionInfo('acc_primary');
+      const prevAcc = this.latestDetection?.account;
+      const accountChanged =
+        !prevAcc ||
+        prevAcc.accountKey !== acc.accountKey ||
+        prevAcc.plan !== acc.plan ||
+        prevAcc.signedIn !== acc.signedIn ||
+        prevAcc.sessionExpired !== acc.sessionExpired;
+
+      if (accountChanged || (isStale && acc.signedIn)) {
+        await this.detectAndApply({ refresh: true });
+      }
+    } catch (_) {}
+  }
+
+  public getLatestDetection(): GeminiDetectionResult | null {
+    return this.latestDetection || this.accountDetectionService.getLastResult();
   }
 
   /**
@@ -410,6 +501,7 @@ export class WorkforceService {
       modelDiscoverySource: this.modelDiscoverySource,
       lastVerifiedAt: this.lastVerifiedAt,
       configWarnings: [...this.configWarnings],
+      detection: this.latestDetection,
       activeJobId: this.activeJobId,
       jobs: jobsObj,
       activityLog: this.activityLog.slice(-60)
@@ -570,10 +662,197 @@ export class WorkforceService {
   }
 
   /**
+   * Fully automatic account subscription + live model detection and workforce configuration.
+   * Updates both employees, broadcasts workforce_detection_updated, and requires zero manual setup.
+   */
+  public async detectAndApply(options: {
+    refresh?: boolean;
+    verifySelection?: boolean;
+    autoStandardFallback?: boolean;
+    probeOverride?: DetectionProbe;
+  } = {}): Promise<GeminiDetectionResult> {
+    this.updateEmployee('gemini_translator', { status: 'CONNECTING', lastError: null }, 'Detecting signed-in account & models...');
+    this.updateEmployee('gemini_pro_reviewer', { status: 'CONNECTING', lastError: null }, 'Detecting account plan & reviewer capability...');
+
+    const detection = await this.accountDetectionService.detect({
+      refresh: options.refresh !== false,
+      verifySelection: Boolean(options.verifySelection),
+      autoStandardFallback:
+        options.autoStandardFallback !== undefined
+          ? options.autoStandardFallback
+          : Boolean(this.modelConfig.explicitFallbackModel),
+      probeOverride: options.probeOverride,
+      publishEvent: true
+    });
+
+    this.latestDetection = detection;
+    this.lastFullDetectionMs = Date.now();
+    this.modelDiscoverySource = detection.source;
+    this.lastVerifiedAt = detection.lastCheckedAt;
+    this.configWarnings = [];
+
+    // Populate discoveredModels with selectable unlocked models
+    this.discoveredModels = detection.models.verifiedSelectable.map((m) => ({
+      value: m.value,
+      name: m.name,
+      label: m.label,
+      description: m.description,
+      badge: m.badge,
+      tier: m.tier,
+      isPro: m.isPro,
+      verificationSource: m.verificationSource,
+      verifiedAt: m.verifiedAt,
+      selected: m.selected
+    }));
+
+    const verSource = mapDiscoverySourceToVerificationSource(detection.source);
+
+    // Apply Translator state automatically (respect optional valid user override if present in live selectable models)
+    const configuredTrans = this.modelConfig.translatorModel;
+    const overrideTrans = configuredTrans
+      ? detection.models.verifiedSelectable.find((m) => modelsMatch(configuredTrans, m.value, m.name))
+      : null;
+    const activeTrans =
+      overrideTrans ||
+      (detection.recommended.translatorModel
+        ? detection.models.verifiedSelectable.find((m) => m.value === detection.recommended.translatorModel)
+        : null) ||
+      null;
+
+    if (activeTrans) {
+      this.updateEmployee(
+        'gemini_translator',
+        {
+          status: 'IDLE',
+          connectionStatus: 'connected',
+          configuredModel: activeTrans.value,
+          actualModel: activeTrans.value,
+          actualModelName: activeTrans.name,
+          modelTier: activeTrans.tier,
+          verificationSource: verSource,
+          verifiedAt: activeTrans.lastVerifiedAt,
+          isExplicitFallback: false,
+          configWarning: null,
+          unavailableReason: null,
+          lastError: null
+        },
+        `Gemini Translator automatically configured with ${activeTrans.name} (${detection.account.planLabel})`
+      );
+    } else {
+      const reason = detection.error || detection.recommended.reviewerReason || 'No selectable Gemini models found';
+      this.updateEmployee(
+        'gemini_translator',
+        {
+          status: detection.status === 'ERROR' ? 'ERROR' : 'UNAVAILABLE',
+          connectionStatus: 'disconnected',
+          actualModel: null,
+          actualModelName: null,
+          modelTier: 'UNKNOWN',
+          verificationSource: 'UNVERIFIED',
+          verifiedAt: null,
+          isExplicitFallback: false,
+          unavailableReason: reason,
+          lastError: detection.error || null
+        },
+        reason
+      );
+    }
+
+    // Apply Reviewer state automatically
+    const configuredRev = this.modelConfig.reviewerModel;
+    const overrideRev = configuredRev
+      ? detection.models.proReviewerCandidates.find((m) => modelsMatch(configuredRev, m.value, m.name))
+      : null;
+    const activeRev =
+      overrideRev ||
+      (detection.recommended.reviewerModel
+        ? detection.models.verifiedSelectable.find((m) => m.value === detection.recommended.reviewerModel)
+        : null) ||
+      null;
+
+    if (activeRev && (overrideRev || detection.recommended.reviewerMode === 'VERIFIED_ADVANCED')) {
+      this.updateEmployee(
+        'gemini_pro_reviewer',
+        {
+          status: 'IDLE',
+          connectionStatus: 'connected',
+          configuredModel: activeRev.value,
+          actualModel: activeRev.value,
+          actualModelName: activeRev.name,
+          modelTier: 'PRO',
+          verificationSource: verSource,
+          verifiedAt: activeRev.lastVerifiedAt,
+          isExplicitFallback: false,
+          configWarning: null,
+          unavailableReason: null,
+          lastError: null
+        },
+        `Gemini Pro Reviewer automatically verified with ${activeRev.name} (${detection.account.planLabel})`
+      );
+    } else if (
+      (detection.recommended.reviewerMode === 'STANDARD_REVIEW_FALLBACK' && activeRev) ||
+      (this.modelConfig.explicitFallbackModel &&
+        detection.models.verifiedSelectable.find((m) =>
+          modelsMatch(this.modelConfig.explicitFallbackModel, m.value, m.name)
+        ))
+    ) {
+      const fbModel =
+        (this.modelConfig.explicitFallbackModel
+          ? detection.models.verifiedSelectable.find((m) =>
+              modelsMatch(this.modelConfig.explicitFallbackModel, m.value, m.name)
+            )
+          : null) || activeRev!;
+      const fbNotice =
+        detection.recommended.reviewerReason ||
+        `STANDARD REVIEW FALLBACK: Using ${fbModel.name} (${fbModel.tier}) — not verified Gemini Pro.`;
+      this.updateEmployee(
+        'gemini_pro_reviewer',
+        {
+          status: 'IDLE',
+          connectionStatus: 'connected',
+          configuredModel: fbModel.value,
+          actualModel: fbModel.value,
+          actualModelName: fbModel.name,
+          modelTier: fbModel.tier,
+          verificationSource: verSource,
+          verifiedAt: fbModel.lastVerifiedAt,
+          isExplicitFallback: true,
+          configWarning: null,
+          unavailableReason: fbNotice,
+          lastError: null
+        },
+        fbNotice
+      );
+    } else {
+      const reason =
+        detection.recommended.reviewerReason ||
+        'No verified advanced reviewer model available for the signed-in account.';
+      this.updateEmployee(
+        'gemini_pro_reviewer',
+        {
+          status: 'UNAVAILABLE',
+          connectionStatus: 'unavailable',
+          actualModel: null,
+          actualModelName: null,
+          modelTier: 'UNKNOWN',
+          verificationSource: verSource,
+          verifiedAt: detection.lastCheckedAt,
+          isExplicitFallback: false,
+          configWarning: null,
+          unavailableReason: reason,
+          lastError: detection.error || null
+        },
+        reason
+      );
+    }
+
+    return detection;
+  }
+
+  /**
    * Discover models from the connected Gemini browser session and honestly verify
    * availability for both Gemini Translator and Gemini Pro Reviewer.
-   * Never silently substitutes a normal model while labeling it Gemini Pro,
-   * and never silently overwrites valid saved config.
+   * When called without executorOverride, uses the centralized GeminiAccountDetectionService.
    */
   public async verifyModels(
     refresh = true,
@@ -584,6 +863,7 @@ export class WorkforceService {
     source: ModelDiscoverySource;
     verifiedAt: string | null;
     configWarnings: string[];
+    detection?: GeminiDetectionResult | null;
     translator: {
       available: boolean;
       model: string | null;
@@ -602,7 +882,38 @@ export class WorkforceService {
       reason?: string;
     };
   }> {
-    const exec = executorOverride || this.getDefaultExecutor();
+    if (!executorOverride) {
+      const detection = await this.detectAndApply({ refresh });
+      const t = this.employees.gemini_translator;
+      const r = this.employees.gemini_pro_reviewer;
+      return {
+        discoveredModels: [...this.discoveredModels],
+        fallbackSuggestions: [...this.fallbackSuggestions],
+        source: detection.source,
+        verifiedAt: detection.lastCheckedAt,
+        configWarnings: [...this.configWarnings],
+        detection,
+        translator: {
+          available: Boolean(t.actualModel),
+          model: t.actualModel,
+          modelName: t.actualModelName,
+          tier: t.modelTier,
+          verificationSource: t.verificationSource,
+          reason: t.unavailableReason || undefined
+        },
+        reviewer: {
+          available: Boolean(r.actualModel),
+          model: r.actualModel,
+          modelName: r.actualModelName,
+          tier: r.modelTier,
+          verificationSource: r.verificationSource,
+          isExplicitFallback: r.isExplicitFallback,
+          reason: r.unavailableReason || undefined
+        }
+      };
+    }
+
+    const exec = executorOverride;
     this.updateEmployee('gemini_translator', { status: 'CONNECTING', lastError: null }, 'Discovering Gemini models...');
     this.updateEmployee('gemini_pro_reviewer', { status: 'CONNECTING', lastError: null }, 'Checking Gemini Pro availability...');
 

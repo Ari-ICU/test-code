@@ -6,10 +6,11 @@
     "start": "ts-node -T src/main.ts",
     "dev": "ts-node -T src/main.ts",
     "build": "tsc -p tsconfig.json",
-    "test": "node test/test_parser.js && ts-node -T test/test_security_and_qa.ts && ts-node -T test/test_workforce.ts",
+    "test": "node test/test_parser.js && ts-node -T test/test_security_and_qa.ts && ts-node -T test/test_workforce.ts && ts-node -T test/test_account_detection.ts",
     "test:parser": "node test/test_parser.js",
     "test:qa": "ts-node -T test/test_security_and_qa.ts",
     "test:workforce": "ts-node -T test/test_workforce.ts",
+    "test:detection": "ts-node -T test/test_account_detection.ts",
     "setup:voxcpm": "python3.13 -m venv .venv-voxcpm && .venv-voxcpm/bin/python -m pip install -U pip && .venv-voxcpm/bin/python -m pip install mlx-audio soundfile && HF_HUB_DISABLE_XET=1 .venv-voxcpm/bin/hf download mlx-community/VoxCPM2-8bit"
   },
   "dependencies": {

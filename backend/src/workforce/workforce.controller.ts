@@ -11,6 +11,21 @@ export class WorkforceController {
     return this.workforceService.getSnapshot();
   }
 
+  @Get('detection')
+  getDetection() {
+    return this.workforceService.getLatestDetection();
+  }
+
+  @Post('detection/refresh')
+  @HttpCode(200)
+  async refreshDetection(@Body() body?: { verifySelection?: boolean; autoStandardFallback?: boolean }) {
+    return await this.workforceService.detectAndApply({
+      refresh: true,
+      verifySelection: Boolean(body?.verifySelection),
+      autoStandardFallback: body?.autoStandardFallback
+    });
+  }
+
   @Post('models/verify')
   @HttpCode(200)
   async verifyModels(@Body() body?: { refresh?: boolean }) {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -8,16 +8,21 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Layers,
+  Lock,
   Play,
   RefreshCw,
   RotateCcw,
   Settings2,
   ShieldCheck,
-  Square
+  Square,
+  UserCheck
 } from 'lucide-react';
 import {
+  DetectionOverallStatus,
   WorkforceSnapshotData,
   getTierBadgeClasses,
   getVerificationBadgeClasses
@@ -42,6 +47,24 @@ function formatShortTime(iso: string | null | undefined): string {
     });
   } catch (_) {
     return iso;
+  }
+}
+
+function getDetectionStatusClasses(status: DetectionOverallStatus): string {
+  switch (status) {
+    case 'READY':
+    case 'VERIFIED':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    case 'PARTIALLY_READY':
+    case 'UNKNOWN':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+    case 'CONNECTING':
+    case 'DETECTING':
+      return 'bg-blue-500/15 text-blue-300 border-blue-500/35';
+    case 'UNAVAILABLE':
+    case 'ERROR':
+    default:
+      return 'bg-red-500/15 text-red-300 border-red-500/35';
   }
 }
 
@@ -71,8 +94,11 @@ export default function WorkforcePage() {
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string>('');
   const [busy, setBusy] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>('queue');
+  const [showAdvancedOverride, setShowAdvancedOverride] = useState(false);
+  const autoDetectedRef = useRef(false);
 
   const fetchState = useCallback(async () => {
     try {
@@ -84,6 +110,25 @@ export default function WorkforcePage() {
         const data = (await wfRes.json()) as WorkforceSnapshotData;
         setSnapshot(data);
         setSelectedJobId((prev) => prev || data.activeJobId || Object.keys(data.jobs || {})[0] || '');
+
+        // Automatically run detection on page open if not yet detected
+        if (!autoDetectedRef.current && (!data.detection || data.modelDiscoverySource === 'none')) {
+          autoDetectedRef.current = true;
+          setDetecting(true);
+          fetch('/api/workforce/detection/refresh', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({})
+          })
+            .then((r) => (r.ok ? fetch('/api/workforce/state', { credentials: 'include' }) : null))
+            .then((r) => (r && r.ok ? r.json() : null))
+            .then((updated) => {
+              if (updated) setSnapshot(updated);
+            })
+            .catch(() => {})
+            .finally(() => setDetecting(false));
+        }
       }
       if (jobsRes.ok) {
         const jData = await jobsRes.json();
@@ -98,7 +143,7 @@ export default function WorkforcePage() {
 
   useEffect(() => {
     fetchState();
-    const timer = setInterval(fetchState, 3000);
+    const timer = setInterval(fetchState, 4000);
 
     let ws: WebSocket | null = null;
     try {
@@ -109,7 +154,8 @@ export default function WorkforcePage() {
           const msg = JSON.parse(ev.data);
           if (
             msg?.type &&
-            (msg.type.startsWith('employee_') ||
+            (msg.type === 'workforce_detection_updated' ||
+              msg.type.startsWith('employee_') ||
               msg.type.includes('batch') ||
               msg.type === 'timestamp_issue_found' ||
               msg.type === 'qa_approval_updated' ||
@@ -127,25 +173,27 @@ export default function WorkforcePage() {
     };
   }, [fetchState]);
 
-  const handleVerifyModels = async () => {
+  const handleDiagnosticRefresh = async () => {
     setBusy(true);
+    setDetecting(true);
     setBannerError(null);
     try {
-      const res = await fetch('/api/workforce/models/verify', {
+      const res = await fetch('/api/workforce/detection/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ refresh: true })
+        body: JSON.stringify({})
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err?.message || `Verification failed (${res.status})`);
+        throw new Error(err?.message || `Detection refresh failed (${res.status})`);
       }
       await fetchState();
     } catch (err: any) {
-      setBannerError(err?.message || 'Could not verify models');
+      setBannerError(err?.message || 'Could not refresh Gemini detection');
     } finally {
       setBusy(false);
+      setDetecting(false);
     }
   };
 
@@ -165,11 +213,11 @@ export default function WorkforcePage() {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err?.message || `Config update failed (${res.status})`);
+        throw new Error(err?.message || `Override failed (${res.status})`);
       }
-      await handleVerifyModels();
+      await handleDiagnosticRefresh();
     } catch (err: any) {
-      setBannerError(err?.message || 'Could not update config');
+      setBannerError(err?.message || 'Could not update override');
       setBusy(false);
     }
   };
@@ -199,6 +247,7 @@ export default function WorkforcePage() {
 
   const translator = snapshot?.employees?.gemini_translator;
   const reviewer = snapshot?.employees?.gemini_pro_reviewer;
+  const detection = snapshot?.detection || null;
   const jobState = selectedJobId ? snapshot?.jobs?.[selectedJobId] : undefined;
   const selectedJobMeta = useMemo(() => jobs.find((j) => j.id === selectedJobId), [jobs, selectedJobId]);
   const cuesCount = selectedJobMeta?.cues?.length || 0;
@@ -208,9 +257,12 @@ export default function WorkforcePage() {
     reviewer?.status === 'REVIEWING' ||
     jobState?.approvalStatus === 'in_progress';
 
-  const discoveredModels = snapshot?.discoveredModels || [];
-  const proModels = discoveredModels.filter((m) => (m.tier || (m.isPro ? 'PRO' : 'UNKNOWN')) === 'PRO');
-  const nonProModels = discoveredModels.filter((m) => (m.tier || (m.isPro ? 'PRO' : 'UNKNOWN')) !== 'PRO');
+  const overallStatus: DetectionOverallStatus = detecting
+    ? 'DETECTING'
+    : detection?.status || (snapshot ? 'UNKNOWN' : 'CONNECTING');
+
+  const allDiscoveredModels = detection?.models?.discovered || [];
+  const selectableModels = detection?.models?.verifiedSelectable || snapshot?.discoveredModels || [];
   const approvedBatches = (jobState?.batches || []).filter((b) => b.stage === 'approved').length;
 
   return (
@@ -248,7 +300,12 @@ export default function WorkforcePage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-zinc-400 bg-[#181b23] border border-[#262b36] px-2.5 py-1 rounded">
+          <span
+            className={`hidden md:inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase px-2.5 py-1 rounded border ${getDetectionStatusClasses(overallStatus)}`}
+          >
+            {overallStatus}
+          </span>
+          <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-zinc-400 bg-[#181b23] border border-[#262b36] px-2.5 py-1 rounded">
             Discovery:{' '}
             <span className="font-mono text-zinc-200 uppercase">
               {snapshot?.modelDiscoverySource || 'none'}
@@ -259,11 +316,12 @@ export default function WorkforcePage() {
           </span>
           <button
             type="button"
-            onClick={handleVerifyModels}
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 h-7 px-3 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs disabled:opacity-50 transition-colors"
+            onClick={handleDiagnosticRefresh}
+            disabled={busy || detecting}
+            title="Diagnostic refresh (automatic detection runs on startup and account changes)"
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262b36] border border-[#2c3140] text-zinc-200 font-medium text-[11px] disabled:opacity-50 transition-colors"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${busy || detecting ? 'animate-spin' : ''}`} />
             Verify Models
           </button>
         </div>
@@ -283,7 +341,7 @@ export default function WorkforcePage() {
               )}
             </h1>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Live two-desk translation &amp; QA studio — Employee 1 translates batches and hands them off to Employee 2 for verification.
+              Automatic Gemini account &amp; capability detection — both employees configure themselves from your live signed-in session.
             </p>
           </div>
 
@@ -365,7 +423,7 @@ export default function WorkforcePage() {
           />
         </section>
 
-        {/* Bottom Workspace Grid: Queue & QA (Left) + Model Configuration & Discovered Models (Right) */}
+        {/* Bottom Workspace Grid: Queue & QA (Left) + Automatic Account & Capability Status (Right) */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Left 2 cols: Batch Queue, Translation QA, Timing QA, Live Activity */}
           <div className="lg:col-span-2 rounded-xl bg-[#12141a] border border-[#232732] p-4 flex flex-col space-y-3">
@@ -406,7 +464,7 @@ export default function WorkforcePage() {
             </div>
 
             {activeTab === 'queue' && (
-              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {jobState?.batches?.length ? (
                   jobState.batches.map((b) => {
                     const st = getBatchBadge(b.stage);
@@ -442,7 +500,7 @@ export default function WorkforcePage() {
             )}
 
             {activeTab === 'translation_qa' && (
-              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {jobState?.translationFindings?.length ? (
                   jobState.translationFindings.map((f) => (
                     <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-1 text-xs">
@@ -467,7 +525,7 @@ export default function WorkforcePage() {
             )}
 
             {activeTab === 'timestamp_qa' && (
-              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {jobState?.timestampProposals?.length ? (
                   jobState.timestampProposals.map((p) => (
                     <div key={p.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-1.5 text-xs">
@@ -508,7 +566,7 @@ export default function WorkforcePage() {
             )}
 
             {activeTab === 'activity' && (
-              <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1 font-mono text-[11px]">
+              <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1 font-mono text-[11px]">
                 {snapshot?.activityLog?.length ? (
                   [...snapshot.activityLog]
                     .reverse()
@@ -531,129 +589,227 @@ export default function WorkforcePage() {
             )}
           </div>
 
-          {/* Right Col: Model Configuration + Discovered Live Models */}
+          {/* Right Col: Automatic Detection Status Panel (Google Account + AI Workforce + Available Models) */}
           <div className="rounded-xl bg-[#12141a] border border-[#232732] p-4 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
-                <Settings2 className="w-4 h-4 text-amber-400" />
-                Model Configuration
-              </h2>
-              <span className="text-[10px] font-mono uppercase text-zinc-400">
-                {snapshot?.modelDiscoverySource || 'none'}
-              </span>
-            </div>
+            {/* 1. Google Account */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
+                  <UserCheck className="w-4 h-4 text-emerald-400" />
+                  Google Account
+                </h2>
+                <span
+                  className={`px-2 py-0.5 rounded border text-[9px] font-semibold uppercase ${getDetectionStatusClasses(overallStatus)}`}
+                >
+                  {overallStatus}
+                </span>
+              </div>
 
-            {(snapshot?.configWarnings?.length || 0) > 0 && (
-              <div className="space-y-1.5">
-                {snapshot!.configWarnings!.map((w, i) => (
-                  <div
-                    key={i}
-                    className="rounded-md bg-amber-500/10 border border-amber-500/35 px-2.5 py-2 text-[11px] text-amber-200 flex items-start gap-1.5"
+              <div className="rounded-lg bg-[#161922] border border-[#232734] p-3 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-500">Account</span>
+                  <span className="font-mono text-zinc-100">
+                    {detection?.account?.emailMasked ||
+                      (detection?.account?.signedIn ? 'Signed in' : 'Not connected')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-500">Detected Plan</span>
+                  <span className="font-semibold text-zinc-100">
+                    {detection?.account?.planLabel || 'Unknown'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-500">Verification</span>
+                  <span
+                    className={
+                      detection?.account?.planVerified
+                        ? 'text-emerald-400 font-medium'
+                        : 'text-amber-300 font-medium'
+                    }
                   >
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
-                    <span>{w}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="space-y-3 text-xs">
-              <div className="space-y-1">
-                <label className="block text-zinc-400 text-[11px] font-medium">Translator Model</label>
-                <select
-                  value={snapshot?.modelConfig?.translatorModel || ''}
-                  disabled={busy || discoveredModels.length === 0}
-                  onChange={(e) => handleUpdateConfig({ translatorModel: e.target.value })}
-                  className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                >
-                  <option value="">Auto-select first discovered model</option>
-                  {discoveredModels.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.name} [{m.tier || 'UNKNOWN'} · {m.verificationSource || 'UNVERIFIED'}]
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-zinc-400 text-[11px] font-medium">
-                  Pro Reviewer Model (Verified PRO Only)
-                </label>
-                <select
-                  value={snapshot?.modelConfig?.reviewerModel || ''}
-                  disabled={busy || proModels.length === 0}
-                  onChange={(e) => handleUpdateConfig({ reviewerModel: e.target.value })}
-                  className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                >
-                  {proModels.length === 0 ? (
-                    <option value="">No verified Pro model in live picker</option>
-                  ) : (
-                    <>
-                      <option value="">Auto-select verified Pro model</option>
-                      {proModels.map((m) => (
-                        <option key={m.value} value={m.value}>
-                          {m.name} [PRO · {m.verificationSource || 'LIVE'}]
-                        </option>
-                      ))}
-                    </>
-                  )}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-zinc-400 text-[11px] font-medium">
-                  Explicit Standard-Model Fallback
-                </label>
-                <select
-                  value={snapshot?.modelConfig?.explicitFallbackModel || ''}
-                  disabled={busy || discoveredModels.length === 0}
-                  onChange={(e) => handleUpdateConfig({ explicitFallbackModel: e.target.value || null })}
-                  className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                >
-                  <option value="">Disabled (require verified Gemini Pro)</option>
-                  {(nonProModels.length > 0 ? nonProModels : discoveredModels).map((m) => (
-                    <option key={m.value} value={m.value}>
-                      STANDARD FALLBACK: {m.name} [{m.tier || 'UNKNOWN'}]
-                    </option>
-                  ))}
-                </select>
+                    {detection?.account?.planVerified ? 'Verified' : 'Unverified'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-zinc-500">Last Check</span>
+                  <span className="font-mono text-zinc-400">
+                    {formatShortTime(detection?.account?.lastCheckedAt || snapshot?.lastVerifiedAt)}
+                  </span>
+                </div>
               </div>
             </div>
 
-            {/* Discovered Live Models List */}
+            {/* 2. Automatic Workforce Assignment */}
             <div className="pt-2 border-t border-[#232732] space-y-2">
-              <div className="text-[11px] font-medium text-zinc-400">
-                Discovered Live Models ({discoveredModels.length})
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                AI Workforce Status
+              </h3>
+              <div className="rounded-lg bg-[#161922] border border-[#232734] p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Gemini Translator</span>
+                  <span className="font-mono text-emerald-300">
+                    {translator?.actualModelName || translator?.actualModel || 'Unavailable'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Gemini Pro Reviewer</span>
+                  <span
+                    className={`font-mono ${
+                      reviewer?.isExplicitFallback
+                        ? 'text-amber-300'
+                        : reviewer?.modelTier === 'PRO' && reviewer?.actualModel
+                        ? 'text-purple-300'
+                        : 'text-red-400'
+                    }`}
+                  >
+                    {reviewer?.actualModelName || reviewer?.actualModel || 'Unavailable'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-[#232734]">
+                  <span className="text-zinc-500">Advanced Review</span>
+                  <span
+                    className={
+                      detection?.capabilities?.advancedReview
+                        ? 'text-purple-300 font-medium'
+                        : reviewer?.isExplicitFallback
+                        ? 'text-amber-300 font-medium'
+                        : 'text-zinc-400'
+                    }
+                  >
+                    {detection?.capabilities?.advancedReview
+                      ? 'Available (Auto)'
+                      : reviewer?.isExplicitFallback
+                      ? 'STANDARD REVIEW FALLBACK'
+                      : 'Unavailable'}
+                  </span>
+                </div>
               </div>
-              {discoveredModels.length > 0 ? (
+            </div>
+
+            {/* 3. Available Models */}
+            <div className="pt-2 border-t border-[#232732] space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Available Models ({selectableModels.length} unlocked
+                  {allDiscoveredModels.length > selectableModels.length
+                    ? ` / ${allDiscoveredModels.length} seen`
+                    : ''}
+                  )
+                </h3>
+                <span className="text-[10px] font-mono uppercase text-zinc-500">
+                  {snapshot?.modelDiscoverySource || 'none'}
+                </span>
+              </div>
+
+              {allDiscoveredModels.length > 0 ? (
                 <div className="space-y-1.5">
-                  {discoveredModels.map((m) => (
-                    <div
-                      key={m.value}
-                      className="rounded-md bg-[#161922] border border-[#232734] px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-zinc-200 truncate">{m.name}</div>
-                        {m.description && <div className="text-[10px] text-zinc-500 truncate">{m.description}</div>}
+                  {allDiscoveredModels.map((m) => {
+                    const isLocked = m.availability === 'LOCKED';
+                    return (
+                      <div
+                        key={m.value}
+                        className={`rounded-md border px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] ${
+                          isLocked
+                            ? 'bg-[#13151c] border-[#222530] opacity-60'
+                            : 'bg-[#161922] border-[#232734]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-zinc-200 flex items-center gap-1.5 truncate">
+                            {isLocked && <Lock className="w-3 h-3 text-zinc-500 flex-shrink-0" />}
+                            <span>{m.name}</span>
+                          </div>
+                          {m.description && (
+                            <div className="text-[10px] text-zinc-500 truncate">{m.description}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 flex-shrink-0">
+                          {isLocked ? (
+                            <span className="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-800/60 text-zinc-400 text-[9px] font-semibold uppercase">
+                              LOCKED
+                            </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
+                              >
+                                {m.tier || 'UNKNOWN'}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
+                              >
+                                {m.verificationSource || 'UNVERIFIED'}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1 flex-shrink-0">
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
-                        >
-                          {m.tier || 'UNKNOWN'}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
-                        >
-                          {m.verificationSource || 'UNVERIFIED'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="text-[11px] text-zinc-500">
-                  Click <strong>Verify Models</strong> to read models from the connected Gemini browser.
+                  {detecting
+                    ? 'Detecting live Gemini models from your signed-in browser...'
+                    : 'Waiting for connected Gemini browser session.'}
+                </div>
+              )}
+            </div>
+
+            {/* 4. Optional Manual Override (Collapsed by default) */}
+            <div className="pt-2 border-t border-[#232732]">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedOverride((v) => !v)}
+                className="w-full flex items-center justify-between text-[11px] text-zinc-400 hover:text-zinc-200"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Settings2 className="w-3.5 h-3.5" />
+                  Manual Override (Optional)
+                </span>
+                {showAdvancedOverride ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {showAdvancedOverride && (
+                <div className="mt-3 space-y-2.5 text-xs">
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400 text-[11px]">Translator Override</label>
+                    <select
+                      value={snapshot?.modelConfig?.translatorModel || ''}
+                      disabled={busy || selectableModels.length === 0}
+                      onChange={(e) => handleUpdateConfig({ translatorModel: e.target.value })}
+                      className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
+                    >
+                      <option value="">Automatic (recommended)</option>
+                      {selectableModels.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.name} [{m.tier || 'UNKNOWN'}]
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-zinc-400 text-[11px]">Standard Review Fallback</label>
+                    <select
+                      value={snapshot?.modelConfig?.explicitFallbackModel || ''}
+                      disabled={busy || selectableModels.length === 0}
+                      onChange={(e) => handleUpdateConfig({ explicitFallbackModel: e.target.value || null })}
+                      className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
+                    >
+                      <option value="">Automatic (require verified advanced model)</option>
+                      {selectableModels.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          STANDARD REVIEW FALLBACK: {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
             </div>

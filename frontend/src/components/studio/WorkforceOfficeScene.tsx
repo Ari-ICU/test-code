@@ -289,6 +289,7 @@ function EmployeeDesk({ employee, variant }: EmployeeDeskProps) {
                     key={row}
                     x="140"
                     y={87 + row * 7}
+                    width={24 + row * 8}
                     height="3.5"
                     rx="1.5"
                     fill={row % 2 === 0 ? accentHex : '#94a3b8'}
@@ -306,6 +307,8 @@ function EmployeeDesk({ employee, variant }: EmployeeDeskProps) {
                   <motion.line
                     x1="135"
                     x2="225"
+                    y1={84}
+                    y2={84}
                     stroke={accentHex}
                     strokeWidth="1.5"
                     animate={{ y1: [84, 114, 84], y2: [84, 114, 84] }}

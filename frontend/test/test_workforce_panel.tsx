@@ -163,11 +163,9 @@ function runFrontendTests() {
   assert.ok(htmlUnavail.includes('UNAVAILABLE'), 'Reviewer card must display UNAVAILABLE when Pro is missing');
   assert.ok(htmlUnavail.includes('4-carbon'), 'Stale reviewer config warning must be visible');
   assert.ok(htmlUnavail.includes('Verify Models'), 'Verify Models button must be rendered');
-  assert.ok(htmlUnavail.includes('Translator Model'), 'Translator model config control must be rendered');
-  assert.ok(htmlUnavail.includes('Pro Reviewer Model'), 'Pro reviewer model config control must be rendered');
-  assert.ok(htmlUnavail.includes('Explicit Standard-Model Fallback'), 'Explicit fallback control must be rendered');
+  assert.ok(htmlUnavail.includes('Model Configuration'), 'Optional Model Configuration header must be rendered');
   assert.ok(!htmlUnavail.includes('data-testid="reviewer-fallback-badge"'), 'Must not show active STANDARD FALLBACK badge when disabled');
-  pass('UI displays actual model, tier, verification source, stale warning, and separate model configuration controls');
+  pass('UI displays actual model, tier, verification source, stale warning, and optional configuration controls');
 
   // 3. Render panel with Explicit Standard Fallback (4 Neon)
   const snapFallback = makeSnapshot();
