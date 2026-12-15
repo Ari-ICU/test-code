@@ -194,30 +194,19 @@ export function StudioMediaSidebar({
           </div>
         </section>
 
-        {/* Audio & Sync */}
+        {/* Audio Track */}
         <section className="space-y-1.5">
           <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
             <span className="flex items-center gap-1.5">
               <FileAudio className="w-3 h-3 text-teal-400" />
-              Audio &amp; Sync
+              Audio Track
             </span>
           </div>
-          <div className="rounded-md bg-[#121316] border border-[#2a2e37] p-2 space-y-1.5">
+          <div className="rounded-md bg-[#121316] border border-[#2a2e37] p-2">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-400">Original Track</span>
+              <span className="text-zinc-400">Original Audio</span>
               <span className="text-teal-400 font-medium">Active</span>
             </div>
-            {inputType === 'video' && (
-              <button
-                type="button"
-                onClick={onSyncTiming}
-                disabled={aligningVoice || jobRunning || cues.length === 0}
-                className="w-full rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] px-2 py-1 text-[11px] text-zinc-200 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
-              >
-                <Wand2 className="w-3 h-3 text-amber-400" />
-                {aligningVoice ? 'Aligning Speech...' : 'Voice-Align Subtitles'}
-              </button>
-            )}
           </div>
         </section>
 

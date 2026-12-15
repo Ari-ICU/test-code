@@ -708,6 +708,11 @@ interface WorkforceOfficeSceneProps {
     debugPort: number;
     status: string;
     ready: boolean;
+    plan?: string;
+    planLabel?: string;
+    planVerified?: boolean;
+    selectedModel?: string | null;
+    sessionHealth?: string;
   }>;
   reviewer?: EmployeeCardData;
   reviewerEmail?: string | null;
@@ -861,21 +866,33 @@ export function WorkforceOfficeScene({
     : undefined;
 
   const buildChatGptEmployee = (
-    acc: { accountId: string; emailMasked: string; debugPort: number; status: string; ready: boolean } | null,
+    acc: {
+      accountId: string;
+      emailMasked: string;
+      debugPort: number;
+      status: string;
+      ready: boolean;
+      plan?: string;
+      planLabel?: string;
+      planVerified?: boolean;
+      selectedModel?: string | null;
+      sessionHealth?: string;
+    } | null,
     idx: number
   ): EmployeeCardData => {
     const isThisActive =
       Boolean(acc && acc.status === 'REVIEWING') ||
       (isChatGptActiveNow && !gptList.some((c) => c.status === 'REVIEWING') && idx === 0);
+    const observedModelLabel = acc?.selectedModel || (acc?.ready ? 'Unknown (Live Chrome)' : 'Unavailable');
     return {
       workerId: 'gemini_pro_reviewer',
       name: hasMultipleChatGpt ? `ChatGPT Final QA #${idx + 1}` : 'ChatGPT Final QA',
       role: 'Final Khmer QA · Pass 2',
-      configuredModel: 'chatgpt-free',
-      actualModel: 'chatgpt-free',
-      actualModelName: 'ChatGPT Free',
-      modelTier: 'STANDARD',
-      verificationSource: acc?.ready ? 'LIVE' : 'UNVERIFIED',
+      configuredModel: acc?.selectedModel || 'unknown',
+      actualModel: acc?.selectedModel || null,
+      actualModelName: observedModelLabel,
+      modelTier: acc?.plan === 'PRO' || acc?.plan === 'PLUS' ? 'PRO' : 'STANDARD',
+      verificationSource: acc?.planVerified ? 'LIVE' : 'UNVERIFIED',
       verifiedAt: null,
       isExplicitFallback: false,
       connectionStatus: acc?.ready ? 'connected' : 'disconnected',
@@ -1150,8 +1167,8 @@ export function WorkforceOfficeScene({
                   stageTag={hasMultipleChatGpt ? `QA Desk #${idx + 1}` : 'Final QA Desk'}
                   accountEmail={cg.emailMasked}
                   accountDebugPort={cg.debugPort}
-                  accountPlanLabel="ChatGPT Free"
-                  accountPlanVerified={Boolean(cg.ready)}
+                  accountPlanLabel={cg.planLabel || (cg.plan && cg.plan !== 'UNKNOWN' ? `ChatGPT ${cg.plan}` : 'Unknown')}
+                  accountPlanVerified={Boolean(cg.planVerified)}
                   compact={hasMultipleChatGpt}
                 />
               ))

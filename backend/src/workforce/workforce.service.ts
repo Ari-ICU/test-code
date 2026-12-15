@@ -18,6 +18,13 @@ import {
 } from './gemini-account-detection.service';
 import { auditCuesTimestampQa, validateTimestampProposal } from './timestamp-validator';
 import {
+  applyHumanApproval,
+  ensureCueProtectionFields,
+  recordAgentSuggestion,
+  revertCueToOriginal,
+  validateStructuredReviewOutput
+} from './review-validator';
+import {
   classifyModels,
   mapDiscoverySourceToVerificationSource,
   modelsMatch,
@@ -727,16 +734,27 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         if (Array.isArray(parsed)) {
           chatgptReviewers = parsed
             .filter((a: any) => a && a.id && a.provider === 'chatgpt' && a.status !== 'cooldown')
-            .map((a: any) => ({
-              accountId: a.id,
-              emailMasked: maskEmailAddress(a.email) || a.maskedEmail || a.id,
-              debugPort: a.debugPort || 9223,
-              status:
-                this.activeChatGptAccountId === a.id
-                  ? 'REVIEWING'
-                  : a.status || 'disconnected',
-              ready: a.status === 'ready' || a.status === 'in_flight'
-            }));
+            .map((a: any) => {
+              const ctrl = this.browserService.getController(a.id);
+              const livePlan = ctrl?.observedPlan || a.plan || 'UNKNOWN';
+              const liveModel = ctrl?.observedModel || (a.model && a.model !== 'Unavailable' ? a.model : null);
+              const liveHealth = ctrl?.sessionHealth || (a.status === 'ready' ? 'healthy' : a.status || 'disconnected');
+              return {
+                accountId: a.id,
+                emailMasked: maskEmailAddress(a.email) || a.maskedEmail || a.id,
+                debugPort: a.debugPort || 9223,
+                status:
+                  this.activeChatGptAccountId === a.id
+                    ? 'REVIEWING'
+                    : a.status || 'disconnected',
+                ready: a.status === 'ready' || a.status === 'in_flight',
+                plan: livePlan,
+                planLabel: livePlan === 'UNKNOWN' ? 'Unknown' : a.planLabel || `ChatGPT ${livePlan}`,
+                planVerified: Boolean(a.planVerified && livePlan !== 'UNKNOWN'),
+                selectedModel: liveModel,
+                sessionHealth: liveHealth
+              };
+            });
         }
       }
     } catch (_) {}
@@ -2046,6 +2064,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       message: `Reviewing ${reviewableBatches.length} completed translation batch(es) with ${reviewerModel}`
     });
 
+    let pendingChatGptPass: Promise<void> | null = null;
+    state.workflowStage = 'REVIEWING';
+
     for (let rIdx = 0; rIdx < reviewableBatches.length; rIdx++) {
       const batch = reviewableBatches[rIdx];
       if (this.cancelledJobs.has(job.id)) break;
@@ -2124,7 +2145,19 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         }
         if (lastReviewErr) throw lastReviewErr;
 
-        const parsedReviews = this.parseReviewerJson(rawReview, batchPayload.map((x: any) => x.id));
+        const expectedIds = batchPayload.map((x: any) => x.id);
+        const validation = validateStructuredReviewOutput(rawReview, expectedIds);
+        const parsedReviews = validation.ok
+          ? validation.reviewsById
+          : this.parseReviewerJson(rawReview, expectedIds);
+        if (!validation.ok) {
+          this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+            jobId: job.id,
+            batchIndex: batch.batchIndex,
+            status: 'REVIEWING',
+            message: `Strict JSON guard flagged Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`
+          });
+        }
         let bApproved = 0;
         let bRejected = 0;
         let bCorrected = 0;
@@ -2133,6 +2166,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         for (let i = 0; i < slice.length; i++) {
           const globalIdx = batch.startCueIndex + i;
           const cue = job.cues[globalIdx];
+          ensureCueProtectionFields(cue);
           const expectedId = globalIdx + 1;
           const rev = parsedReviews.get(expectedId);
 
@@ -2146,23 +2180,31 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
           if (rev.correctedKhmer && rev.correctedKhmer.trim() && rev.correctedKhmer.trim() !== (cue.translatedText || '').trim()) {
             const cleanedSuggestion = cleanTranslatedSubtitleText(rev.correctedKhmer, 'km');
-            const validation = detectTranslationIssues(cue.text, cleanedSuggestion, 'km');
+            const detCheck = detectTranslationIssues(cue.text, cleanedSuggestion, 'km');
+            const applyRes = recordAgentSuggestion(cue, {
+              agent: 'gemini_pro_reviewer',
+              suggestedKhmer: cleanedSuggestion,
+              reason: rev.reason || 'Senior QA Khmer phrasing correction',
+              autoApply: detCheck.ok
+            });
             const finding: TranslationQaFinding = {
               id: `qa_${job.id}_${globalIdx}_${Date.now()}`,
               cueIndex: globalIdx,
-              severity: validation.ok ? 'warning' : 'error',
+              severity: detCheck.ok ? 'warning' : 'error',
               category: 'reviewer_correction',
-              message: rev.reason || 'Senior QA Khmer phrasing correction',
-              originalChinese: cue.text || '',
-              originalKhmer: cue.translatedText || '',
+              agent: 'gemini_pro_reviewer',
+              message: applyRes.blockedByHumanApproval
+                ? `[Protected — human-approved line preserved] ${rev.reason || 'Gemini Pro suggestion'}`
+                : rev.reason || 'Senior QA Khmer phrasing correction',
+              originalChinese: cue.originalChinese || cue.text || '',
+              originalKhmer: cue.originalTranslation || cue.translatedText || '',
               suggestedKhmer: cleanedSuggestion,
-              applied: validation.ok,
+              applied: applyRes.applied,
               timestamp: new Date().toISOString()
             };
             state.translationFindings.push(finding);
-            if (validation.ok) {
-              cue.translatedText = cleanedSuggestion;
-              bCorrected++;
+            if (applyRes.applied || applyRes.blockedByHumanApproval) {
+              if (applyRes.applied) bCorrected++;
               bApproved++;
             } else {
               bRejected++;
@@ -2235,90 +2277,128 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           }
         }
 
-        // Stage 3: ChatGPT Final QA Pass 2 (runs AFTER Gemini Pro Reviewer on the Gemini-reviewed batch)
+        // Stage 3: Pipelined ChatGPT Chrome Final QA Pass 2
+        // Runs concurrently with Gemini Pro's NEXT batch (N+1) so Room 102 and Room 103 overlap (~40-50% faster QA).
         const readyChatGptReviewers =
           typeof this.browserService.getReadyWorkers === 'function'
             ? this.browserService.getReadyWorkers().filter((w) => w.provider === 'chatgpt')
             : [];
         if (readyChatGptReviewers.length > 0 && !this.cancelledJobs.has(job.id)) {
           const chatGptWorker = readyChatGptReviewers[batch.batchIndex % readyChatGptReviewers.length];
-          try {
-            const postGeminiPayload = slice.map((c: any, idx: number) => ({
-              id: batch.startCueIndex + idx + 1,
-              chinese: c.text || '',
-              khmer: c.translatedText || ''
-            }));
-            const finalQaPrompt =
-              `You are the Final Khmer Donghua QA Editor (Pass 2 after Gemini Pro Review).\n` +
-              `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep good lines approved unchanged. NEVER change IDs.\n` +
-              `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string}]}\n` +
-              (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
-              `Batch:\n${JSON.stringify(postGeminiPayload)}`;
+          const batchSnapshotIndex = batch.batchIndex;
+          const batchSnapshotTotal = batch.totalBatches;
+          const batchStartCue = batch.startCueIndex;
+          const sliceCopy = [...slice];
+          const postGeminiPayload = sliceCopy.map((c: any, idx: number) => ({
+            id: batchStartCue + idx + 1,
+            chinese: c.text || '',
+            khmer: c.translatedText || ''
+          }));
+          const finalQaPrompt =
+            `You are the Final Khmer Donghua QA Editor (Pass 2 after Gemini Pro Review).\n` +
+            `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep good lines approved unchanged. Preserve intentional English technical terms. NEVER change or invent IDs.\n` +
+            `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string}]}\n` +
+            (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+            `Batch:\n${JSON.stringify(postGeminiPayload)}`;
 
-            this.activeChatGptAccountId = chatGptWorker.id;
-            this.employees.gemini_pro_reviewer.currentTask = `ChatGPT Final QA Pass 2 — Batch ${batch.batchIndex + 1}/${batch.totalBatches}`;
-            this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
-              jobId: job.id,
-              batchIndex: batch.batchIndex,
-              status: 'REVIEWING',
-              message: `ChatGPT Final QA Pass 2 started on batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-            });
-            const rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
-              model: 'chatgpt-free',
-              accountId: chatGptWorker.id,
-              newChat: true,
-              statusLabel: `ChatGPT Final QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-            });
-            this.activeChatGptAccountId = null;
-            this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
-              jobId: job.id,
-              batchIndex: batch.batchIndex,
-              status: 'REVIEWING',
-              message: `ChatGPT Final QA Pass 2 finished batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-            });
-            const finalReviews = this.parseReviewerJson(
-              rawFinalReview,
-              postGeminiPayload.map((x: any) => x.id)
-            );
-            for (let i = 0; i < slice.length; i++) {
-              const globalIdx = batch.startCueIndex + i;
-              const cue = job.cues[globalIdx];
-              const expectedId = globalIdx + 1;
-              const rev2 = finalReviews.get(expectedId);
-              if (
-                rev2?.correctedKhmer &&
-                rev2.correctedKhmer.trim() &&
-                rev2.correctedKhmer.trim() !== (cue.translatedText || '').trim()
-              ) {
-                const cleaned2 = cleanTranslatedSubtitleText(rev2.correctedKhmer, 'km');
-                const val2 = detectTranslationIssues(cue.text, cleaned2, 'km');
-                state.translationFindings.push({
-                  id: `qa2_${job.id}_${globalIdx}_${Date.now()}`,
-                  cueIndex: globalIdx,
-                  severity: val2.ok ? 'warning' : 'error',
-                  category: 'reviewer_correction',
-                  message: `[ChatGPT Final QA] ${rev2.reason || 'Final Khmer phrasing polish'}`,
-                  originalChinese: cue.text || '',
-                  originalKhmer: cue.translatedText || '',
-                  suggestedKhmer: cleaned2,
-                  applied: val2.ok,
-                  timestamp: new Date().toISOString()
+          const prevPass = pendingChatGptPass;
+          pendingChatGptPass = (async () => {
+            if (prevPass) await prevPass;
+            if (this.cancelledJobs.has(job.id)) return;
+            try {
+              this.activeChatGptAccountId = chatGptWorker.id;
+              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+                jobId: job.id,
+                batchIndex: batchSnapshotIndex,
+                status: 'REVIEWING',
+                message: `ChatGPT Final QA Pass 2 started on batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`
+              });
+              const rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
+                model: 'chatgpt-free',
+                accountId: chatGptWorker.id,
+                newChat: true,
+                statusLabel: `ChatGPT Final QA Batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal}`
+              });
+              this.activeChatGptAccountId = null;
+
+              const expectedIds2 = postGeminiPayload.map((x: any) => x.id);
+              const valFinal = validateStructuredReviewOutput(rawFinalReview, expectedIds2);
+              if (!valFinal.ok) {
+                this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+                  jobId: job.id,
+                  batchIndex: batchSnapshotIndex,
+                  status: 'REVIEWING',
+                  message: `ChatGPT Final QA batch ${batchSnapshotIndex + 1} rejected by strict JSON validator (${valFinal.error}: ${valFinal.errorDetail}) — kept Gemini Pro QA result`
                 });
-                if (val2.ok) {
-                  cue.translatedText = cleaned2;
-                  bCorrected++;
+                return;
+              }
+
+              let cgApplied = 0;
+              for (let i = 0; i < sliceCopy.length; i++) {
+                const globalIdx = batchStartCue + i;
+                const cue = job.cues[globalIdx];
+                if (!cue) continue;
+                ensureCueProtectionFields(cue);
+                const expectedId = globalIdx + 1;
+                const rev2 = valFinal.reviewsById.get(expectedId);
+                if (
+                  rev2?.correctedKhmer &&
+                  rev2.correctedKhmer.trim() &&
+                  rev2.correctedKhmer.trim() !== (cue.translatedText || '').trim()
+                ) {
+                  const cleaned2 = cleanTranslatedSubtitleText(rev2.correctedKhmer, 'km');
+                  const det2 = detectTranslationIssues(cue.text, cleaned2, 'km');
+                  const apply2 = recordAgentSuggestion(cue, {
+                    agent: 'chatgpt_reviewer',
+                    suggestedKhmer: cleaned2,
+                    reason: rev2.reason || 'Final Khmer phrasing polish',
+                    autoApply: det2.ok
+                  });
+                  state.translationFindings.push({
+                    id: `qa2_${job.id}_${globalIdx}_${Date.now()}`,
+                    cueIndex: globalIdx,
+                    severity: det2.ok ? 'warning' : 'error',
+                    category: 'reviewer_correction',
+                    agent: 'chatgpt_reviewer',
+                    message: apply2.blockedByHumanApproval
+                      ? `[ChatGPT Final QA — human-approved line preserved] ${rev2.reason || 'Final polish'}`
+                      : `[ChatGPT Final QA] ${rev2.reason || 'Final Khmer phrasing polish'}`,
+                    originalChinese: cue.originalChinese || cue.text || '',
+                    originalKhmer: cue.originalTranslation || cue.translatedText || '',
+                    suggestedKhmer: cleaned2,
+                    applied: apply2.applied,
+                    timestamp: new Date().toISOString()
+                  });
+                  if (apply2.applied) {
+                    cgApplied++;
+                    correctedTotal++;
+                    batch.correctedCount = (batch.correctedCount || 0) + 1;
+                  }
                 }
               }
+
+              if (cgApplied > 0) {
+                this.translationService.updateCues(job.id, job.cues);
+                this.employees.gemini_pro_reviewer.correctedLines = correctedTotal;
+                this.persistJobState(state);
+              }
+
+              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+                jobId: job.id,
+                batchIndex: batchSnapshotIndex,
+                status: 'REVIEWING',
+                message: `ChatGPT Final QA Pass 2 finished batch ${batchSnapshotIndex + 1}/${batchSnapshotTotal} (${cgApplied} polished)`
+              });
+            } catch (cgErr: any) {
+              this.activeChatGptAccountId = null;
+              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+                jobId: job.id,
+                batchIndex: batchSnapshotIndex,
+                status: 'REVIEWING',
+                message: `ChatGPT Final QA skipped for batch ${batchSnapshotIndex + 1} (${cgErr?.message || 'unavailable'}) — kept Gemini Pro QA result`
+              });
             }
-          } catch (cgErr: any) {
-            this.activeChatGptAccountId = null;
-            this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
-              jobId: job.id,
-              batchIndex: batch.batchIndex,
-              status: 'REVIEWING',
-              message: `ChatGPT Final QA skipped for batch ${batch.batchIndex + 1} (${cgErr?.message || 'unavailable'}) — kept Gemini Pro QA result`
-            });
-          }
+          })();
         }
 
         batch.approvedCount = bApproved;
@@ -2377,8 +2457,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    if (pendingChatGptPass) {
+      state.workflowStage = 'QA_CHECKING';
+      await pendingChatGptPass;
+    }
+
     if (!this.cancelledJobs.has(job.id)) {
       const hasReviewError = reviewableBatches.some((b) => b.stage === 'failed');
+      state.workflowStage = hasReviewError ? 'FAILED' : 'COMPLETED';
       this.updateEmployee(
         'gemini_pro_reviewer',
         {
@@ -2470,5 +2556,58 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     prop.decidedAt = new Date().toISOString();
     this.persistJobState(state);
     return { ok: true, proposal: prop };
+  }
+
+  /**
+   * Human approves a QA finding's suggested Khmer correction and locks it against silent overwrites.
+   */
+  public approveTranslationFinding(jobId: string, findingId: string) {
+    const job = this.translationService.getJob(jobId);
+    const state = this.jobStates.get(jobId);
+    if (!job || !state) throw new NotFoundException('Job workforce state not found');
+    const finding = state.translationFindings.find((f) => f.id === findingId);
+    if (!finding) throw new NotFoundException('Translation QA finding not found');
+    const cue = job.cues?.[finding.cueIndex];
+    if (!cue) throw new NotFoundException('Subtitle cue not found');
+
+    const textToApply = finding.suggestedKhmer || cue.translatedText || '';
+    applyHumanApproval(cue, textToApply, `Human approved ${finding.agent || 'QA'} suggestion`);
+    finding.applied = true;
+    finding.reverted = false;
+    finding.humanApproved = true;
+
+    this.translationService.updateCues(jobId, job.cues);
+    this.persistJobState(state);
+    this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
+      jobId,
+      message: `Human approved Khmer correction for cue #${finding.cueIndex + 1}`
+    });
+    return { ok: true, finding };
+  }
+
+  /**
+   * Human reverts a QA finding back to the original draft Khmer translation.
+   */
+  public revertTranslationFinding(jobId: string, findingId: string) {
+    const job = this.translationService.getJob(jobId);
+    const state = this.jobStates.get(jobId);
+    if (!job || !state) throw new NotFoundException('Job workforce state not found');
+    const finding = state.translationFindings.find((f) => f.id === findingId);
+    if (!finding) throw new NotFoundException('Translation QA finding not found');
+    const cue = job.cues?.[finding.cueIndex];
+    if (!cue) throw new NotFoundException('Subtitle cue not found');
+
+    const restored = revertCueToOriginal(cue, `Human reverted ${finding.agent || 'QA'} suggestion`);
+    finding.applied = false;
+    finding.reverted = true;
+    finding.humanApproved = true;
+
+    this.translationService.updateCues(jobId, job.cues);
+    this.persistJobState(state);
+    this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
+      jobId,
+      message: `Reverted cue #${finding.cueIndex + 1} back to original draft translation`
+    });
+    return { ok: true, finding, restoredKhmer: restored };
   }
 }

@@ -101,4 +101,16 @@ export class WorkforceController {
   rejectProposal(@Param('jobId') jobId: string, @Param('proposalId') proposalId: string) {
     return this.workforceService.rejectTimestampProposal(validateJobId(jobId), proposalId);
   }
+
+  @Post('jobs/:jobId/findings/:findingId/approve')
+  @HttpCode(200)
+  approveFinding(@Param('jobId') jobId: string, @Param('findingId') findingId: string) {
+    return this.workforceService.approveTranslationFinding(validateJobId(jobId), findingId);
+  }
+
+  @Post('jobs/:jobId/findings/:findingId/revert')
+  @HttpCode(200)
+  revertFinding(@Param('jobId') jobId: string, @Param('findingId') findingId: string) {
+    return this.workforceService.revertTranslationFinding(validateJobId(jobId), findingId);
+  }
 }

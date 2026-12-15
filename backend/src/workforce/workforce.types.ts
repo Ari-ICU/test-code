@@ -91,16 +91,30 @@ export interface BatchRecord {
   updatedAt: string;
 }
 
+export type WorkflowStageStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'WAITING_FOR_BROWSER'
+  | 'REVIEWING'
+  | 'QA_CHECKING'
+  | 'WAITING_FOR_APPROVAL'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
 export interface TranslationQaFinding {
   id: string;
   cueIndex: number;
   severity: 'error' | 'warning';
   category: string;
+  agent?: 'gemini_pro_reviewer' | 'chatgpt_reviewer' | 'deterministic_qa' | 'human';
   message: string;
   originalChinese: string;
   originalKhmer: string;
   suggestedKhmer?: string;
   applied: boolean;
+  reverted?: boolean;
+  humanApproved?: boolean;
   timestamp: string;
 }
 
@@ -147,6 +161,7 @@ export interface JobWorkforceState {
   jobId: string;
   fileName: string;
   approvalStatus: 'pending' | 'in_progress' | 'changes_requested' | 'approved' | 'failed' | 'cancelled';
+  workflowStage?: WorkflowStageStatus;
   batches: BatchRecord[];
   translationFindings: TranslationQaFinding[];
   timestampIssues: TimestampIssue[];
@@ -190,6 +205,11 @@ export interface WorkforceSnapshot {
     debugPort: number;
     status: string;
     ready: boolean;
+    plan?: string;
+    planLabel?: string;
+    planVerified?: boolean;
+    selectedModel?: string | null;
+    sessionHealth?: string;
   }>;
   modelConfig: WorkforceModelConfig;
   discoveredModels: DiscoveredModel[];

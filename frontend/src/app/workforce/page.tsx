@@ -583,20 +583,79 @@ export default function WorkforcePage() {
             {activeTab === 'translation_qa' && (
               <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {jobState?.translationFindings?.length ? (
-                  jobState.translationFindings.map((f) => (
-                    <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-1 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-amber-300">Cue #{f.cueIndex + 1}</span>
-                        <span className={f.applied ? 'text-emerald-400' : 'text-red-400'}>
-                          {f.applied ? 'Applied' : 'Needs Review'}
+                  jobState.translationFindings.map((f: any) => (
+                    <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-amber-300">Cue #{f.cueIndex + 1}</span>
+                          {f.agent && (
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                f.agent === 'chatgpt_reviewer'
+                                  ? 'bg-teal-500/15 text-teal-300 border-teal-500/35'
+                                  : 'bg-purple-500/15 text-purple-300 border-purple-500/35'
+                              }`}
+                            >
+                              {f.agent === 'chatgpt_reviewer' ? 'ChatGPT Final QA' : 'Gemini Pro QA'}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={
+                            f.reverted
+                              ? 'text-zinc-400'
+                              : f.humanApproved
+                              ? 'text-emerald-300 font-medium'
+                              : f.applied
+                              ? 'text-emerald-400'
+                              : 'text-amber-400'
+                          }
+                        >
+                          {f.reverted
+                            ? 'Reverted to Draft'
+                            : f.humanApproved
+                            ? 'Human Approved'
+                            : f.applied
+                            ? 'Applied'
+                            : 'Needs Review'}
                         </span>
                       </div>
                       <div className="text-zinc-400">{f.message}</div>
-                      {f.suggestedKhmer && (
+                      {f.originalKhmer && f.suggestedKhmer && f.originalKhmer !== f.suggestedKhmer && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          <div className="rounded bg-[#0d0f15] border border-[#222634] px-2.5 py-1.5">
+                            <span className="text-[10px] text-zinc-500 block mb-0.5">Original Draft</span>
+                            <div className="font-khmer text-zinc-400">{f.originalKhmer}</div>
+                          </div>
+                          <div className="rounded bg-[#0e1318] border border-emerald-500/25 px-2.5 py-1.5">
+                            <span className="text-[10px] text-emerald-400/80 block mb-0.5">Suggested Correction</span>
+                            <div className="font-khmer text-zinc-100">{f.suggestedKhmer}</div>
+                          </div>
+                        </div>
+                      )}
+                      {f.suggestedKhmer && (!f.originalKhmer || f.originalKhmer === f.suggestedKhmer) && (
                         <div className="font-khmer text-zinc-100 bg-[#0e1016] rounded px-2.5 py-1.5 border border-[#232734]">
                           {f.suggestedKhmer}
                         </div>
                       )}
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleJobAction(`findings/${f.id}/approve`)}
+                          className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-medium disabled:opacity-50"
+                        >
+                          Approve &amp; Lock
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleJobAction(`findings/${f.id}/revert`)}
+                          className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-600/50 text-zinc-300 text-[11px] font-medium disabled:opacity-50"
+                        >
+                          Revert to Draft
+                        </button>
+                      </div>
                     </div>
                   ))
                 ) : (

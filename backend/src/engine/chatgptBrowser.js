@@ -1,8 +1,92 @@
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const http = require('http');
 const { CdpPageSession, GeminiBrowserController, withChromePortLock, maskEmailAddress } = require('./geminiBrowser');
 
 const CHATGPT_URL = 'https://chatgpt.com/';
+
+/**
+ * Pure classifier for ChatGPT subscription plan & model from visible DOM signals ONLY.
+ * Never fabricates Free/Plus/Pro or verified=true without explicit DOM evidence.
+ */
+function classifyChatGptDomSignals(signals) {
+  if (!signals || !signals.signedIn) {
+    return {
+      signedIn: false,
+      sessionHealth: signals?.isChallenge
+        ? 'challenge_required'
+        : signals?.isAuthUrl || signals?.hasLoginButton
+        ? 'login_required'
+        : 'disconnected',
+      plan: 'UNKNOWN',
+      planLabel: 'Unknown',
+      planVerified: false,
+      selectedModel: null,
+      modelVerified: false,
+      verificationSource: 'none',
+      visibleEvidence: signals?.isChallenge
+        ? 'Human verification / Cloudflare challenge visible'
+        : 'Not signed in'
+    };
+  }
+
+  const bodyLower = String(signals.bodySnippet || '').toLowerCase();
+  const upgradeText = String(signals.upgradeText || '').toLowerCase();
+  const planBadge = String(signals.planBadge || '').trim();
+  const planBadgeLower = planBadge.toLowerCase();
+  const modelText = String(signals.modelButtonText || '').trim();
+
+  let plan = 'UNKNOWN';
+  let planLabel = 'Unknown';
+  let planVerified = false;
+  let visibleEvidence = null;
+
+  if (/\bpro\b/.test(planBadgeLower) || bodyLower.includes('chatgpt pro')) {
+    plan = 'PRO';
+    planLabel = 'ChatGPT Pro';
+    planVerified = true;
+    visibleEvidence = planBadge || 'Visible ChatGPT Pro indicator';
+  } else if (/\bteam\b|\benterprise\b/.test(planBadgeLower)) {
+    plan = 'WORKSPACE';
+    planLabel = 'ChatGPT Team/Enterprise';
+    planVerified = true;
+    visibleEvidence = planBadge;
+  } else if (/\bplus\b/.test(planBadgeLower) || bodyLower.includes('chatgpt plus')) {
+    plan = 'PLUS';
+    planLabel = 'ChatGPT Plus';
+    planVerified = true;
+    visibleEvidence = planBadge || 'Visible ChatGPT Plus indicator';
+  } else if (
+    bodyLower.includes("you're using the free version of chatgpt") ||
+    bodyLower.includes('free plan') ||
+    upgradeText.includes('upgrade plan') ||
+    upgradeText.includes('upgrade to plus') ||
+    upgradeText.includes('get plus')
+  ) {
+    plan = 'FREE';
+    planLabel = 'ChatGPT Free';
+    planVerified = true;
+    visibleEvidence = upgradeText || "Visible 'free version of ChatGPT' banner";
+  }
+
+  const cleanedModel = modelText && !/^chatgpt$/i.test(modelText) ? modelText : modelText || null;
+  const modelVerified = Boolean(cleanedModel);
+  const isRateLimited =
+    bodyLower.includes('you have reached our limit of messages') ||
+    bodyLower.includes('too many requests in 1 hour');
+
+  return {
+    signedIn: true,
+    sessionHealth: isRateLimited ? 'rate_limited' : 'healthy',
+    plan,
+    planLabel,
+    planVerified,
+    selectedModel: cleanedModel,
+    modelVerified,
+    verificationSource: planVerified || modelVerified ? 'visible_chatgpt_dom' : 'none',
+    visibleEvidence
+  };
+}
 
 /**
  * Automated ChatGPT Web Controller over native Chrome DevTools Protocol (CDP).
@@ -18,6 +102,10 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       reviewerQaOnly: true
     };
     this.maxMessagesPerChat = options.maxMessagesPerChat || 1;
+    this.sessionHealth = 'disconnected';
+    this.observedModel = null;
+    this.observedPlan = 'UNKNOWN';
+    this.inFlightPromptHashes = new Set();
   }
 
   async findOrCreateChatGptTab() {
@@ -209,17 +297,21 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       });
 
       if (state.isChallenge) {
+        this.sessionHealth = 'challenge_required';
         this.setStatus('login_required', 'Complete verification in the ChatGPT Chrome window');
         return false;
       }
       if (!state.isReady) {
+        this.sessionHealth = 'login_required';
         this.setStatus('login_required', 'Sign in to ChatGPT in the opened Chrome window');
         return false;
       }
 
+      this.sessionHealth = 'healthy';
       this.setStatus('ready', 'Connected to ChatGPT Web & ready for Reviewer QA');
       return true;
     } catch (_) {
+      this.sessionHealth = 'disconnected';
       this.setStatus('disconnected', 'ChatGPT Chrome tab closed or unreachable');
       return false;
     }
@@ -259,49 +351,154 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     }
   }
 
+  async inspectLiveDomSignals() {
+    if (!this.page || this.page.isClosed()) {
+      return { signedIn: false, isChallenge: false, isAuthUrl: false, hasLoginButton: false };
+    }
+    try {
+      return await this.page.evaluate(() => {
+        const href = window.location.href || '';
+        const bodyText = document.body?.innerText || '';
+        const bodyLower = bodyText.toLowerCase();
+        const isChallenge =
+          bodyLower.includes('verify you are human') ||
+          bodyLower.includes('checking your browser') ||
+          Boolean(document.querySelector('iframe[src*="challenges.cloudflare.com"]'));
+
+        const editor =
+          document.querySelector('#prompt-textarea') ||
+          document.querySelector('div.ProseMirror[contenteditable="true"]') ||
+          document.querySelector('textarea[name="prompt-textarea"]');
+
+        const hasLoginButton = Array.from(document.querySelectorAll('button, a')).some((el) => {
+          if (el.offsetParent === null) return false;
+          const txt = (el.innerText || '').trim().toLowerCase();
+          return txt === 'log in' || txt === 'sign up' || txt === 'sign up for free';
+        });
+
+        const isAuthUrl = href.includes('auth.openai.com') || href.includes('/auth/login');
+        const signedIn = !isChallenge && !isAuthUrl && Boolean(editor) && !hasLoginButton;
+
+        const modelBtn =
+          document.querySelector('button[data-testid="model-switcher-dropdown-button"]') ||
+          document.querySelector('button[aria-label*="Model selector" i]');
+        const modelButtonText = modelBtn ? (modelBtn.innerText || '').replace(/\s+/g, ' ').trim() : '';
+
+        const upgradeEl = Array.from(document.querySelectorAll('button, a, div')).find((el) => {
+          if (el.offsetParent === null) return false;
+          const t = (el.innerText || '').trim().toLowerCase();
+          return (
+            t.length > 0 &&
+            t.length <= 40 &&
+            (t.includes('upgrade plan') || t.includes('upgrade to plus') || t === 'get plus')
+          );
+        });
+        const upgradeText = upgradeEl ? (upgradeEl.innerText || '').trim() : '';
+
+        const badgeEl = Array.from(document.querySelectorAll('span, div')).find((el) => {
+          if (el.offsetParent === null) return false;
+          const t = (el.innerText || '').trim();
+          return /^(Plus|Pro|Team|Enterprise)$/i.test(t);
+        });
+        const planBadge = badgeEl ? (badgeEl.innerText || '').trim() : '';
+
+        return {
+          signedIn,
+          isChallenge,
+          isAuthUrl,
+          hasLoginButton,
+          modelButtonText,
+          upgradeText,
+          planBadge,
+          bodySnippet: bodyText.slice(-1200)
+        };
+      });
+    } catch (_) {
+      return { signedIn: false, isChallenge: false, isAuthUrl: false, hasLoginButton: false };
+    }
+  }
+
   async getAccountSubscriptionInfo(accountId = 'acc_chatgpt') {
     const nowIso = new Date().toISOString();
     const isReady = await this.refreshAuthStatus();
+    const signals = isReady ? await this.inspectLiveDomSignals() : { signedIn: false, isChallenge: this.sessionHealth === 'challenge_required' };
+    const classified = classifyChatGptDomSignals(signals);
     const info = isReady ? await this.getActiveAccountInfo() : null;
     const rawEmail = info?.email || null;
+
+    this.sessionHealth = classified.sessionHealth;
+    this.observedModel = classified.selectedModel;
+    this.observedPlan = classified.plan;
+
     return {
       accountId,
       debugPort: this.debugPort,
-      signedIn: isReady,
-      sessionExpired: !isReady && this.status === 'login_required',
+      signedIn: classified.signedIn,
+      sessionExpired: !classified.signedIn && (classified.sessionHealth === 'login_required' || classified.sessionHealth === 'challenge_required'),
+      sessionHealth: classified.sessionHealth,
       emailMasked: rawEmail ? maskEmailAddress(rawEmail) : null,
       accountKey: rawEmail ? rawEmail.toLowerCase() : null,
-      plan: isReady ? 'FREE' : 'UNKNOWN',
-      planVerified: isReady,
-      verificationSource: isReady ? 'visible_account_subscription' : 'none',
-      visibleEvidence: isReady ? 'ChatGPT Web Free session' : null,
+      plan: classified.plan,
+      planLabel: classified.planLabel,
+      planVerified: classified.planVerified,
+      selectedModel: classified.selectedModel,
+      modelVerified: classified.modelVerified,
+      verificationSource: classified.verificationSource === 'visible_chatgpt_dom' ? 'visible_account_subscription' : 'none',
+      visibleEvidence: classified.visibleEvidence,
       lastCheckedAt: nowIso
     };
   }
 
   async getAvailableModels() {
+    const signals = await this.inspectLiveDomSignals();
+    const classified = classifyChatGptDomSignals(signals);
+    if (!classified.signedIn || !classified.selectedModel) {
+      return {
+        models: [],
+        currentModel: null,
+        verified: false
+      };
+    }
+    const slug = classified.selectedModel
+      .toLowerCase()
+      .replace(/[^a-z0-9.]+/g, '-')
+      .replace(/^-+|-+$/g, '');
     return {
       models: [
         {
-          value: 'chatgpt-free',
-          name: 'ChatGPT Free',
-          label: 'ChatGPT Free (Reviewer QA)',
+          value: slug || 'chatgpt-web',
+          name: classified.selectedModel,
+          label: `${classified.selectedModel} (Live Chrome)`,
           selected: true,
-          tier: 'STANDARD'
+          tier: classified.plan === 'PRO' || classified.plan === 'PLUS' ? 'PRO' : 'STANDARD'
         }
       ],
-      currentModel: 'chatgpt-free'
+      currentModel: slug || 'chatgpt-web',
+      verified: true
     };
   }
 
   async switchModel(requestedModel) {
+    const signals = await this.inspectLiveDomSignals();
+    const classified = classifyChatGptDomSignals(signals);
+    if (!classified.signedIn) {
+      return {
+        success: false,
+        verified: false,
+        model: null,
+        requestedModel: requestedModel || null,
+        observedModel: null,
+        observedLabel: null,
+        error: `ChatGPT browser session is not ready (${classified.sessionHealth})`
+      };
+    }
     return {
       success: true,
-      verified: true,
-      model: 'chatgpt-free',
-      requestedModel: requestedModel || 'chatgpt-free',
-      observedModel: 'chatgpt-free',
-      observedLabel: 'ChatGPT Free',
+      verified: classified.modelVerified,
+      model: classified.selectedModel || 'UNKNOWN',
+      requestedModel: requestedModel || classified.selectedModel || 'UNKNOWN',
+      observedModel: classified.selectedModel,
+      observedLabel: classified.selectedModel,
       error: null
     };
   }
@@ -325,17 +522,28 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 
   async _executePromptInternal(promptText, options = {}) {
     if (options.filePath) {
-      throw new Error('ChatGPT Free accounts are configured for text-only Reviewer QA (no media uploads)');
+      throw new Error('ChatGPT Chrome accounts are configured for text-only Reviewer QA (no media uploads)');
     }
 
-    if (!this.page || this.page.isClosed()) {
-      await this.launchBrowser();
+    const promptHash = crypto.createHash('sha1').update(String(promptText || '')).digest('hex');
+    if (this.inFlightPromptHashes.has(promptHash)) {
+      throw new Error('Duplicate ChatGPT prompt submission blocked while identical prompt is already in flight');
     }
+    this.inFlightPromptHashes.add(promptHash);
 
-    const isReady = await this.refreshAuthStatus();
-    if (!isReady) {
-      throw new Error('ChatGPT sign-in or verification required in the opened Chrome window.');
-    }
+    try {
+      if (!this.page || this.page.isClosed()) {
+        await this.launchBrowser();
+      }
+
+      const isReady = await this.refreshAuthStatus();
+      if (!isReady) {
+        throw new Error(
+          this.sessionHealth === 'challenge_required'
+            ? 'Human verification required in ChatGPT Chrome window — paused.'
+            : 'ChatGPT sign-in required in the opened Chrome window.'
+        );
+      }
 
     const initialCount = await withChromePortLock(this.debugPort, async () => {
       try {
@@ -457,9 +665,12 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       return initCount;
     });
 
-    const responseText = await this._waitForChatGptResponse(initialCount, options.timeoutMs || 180000, options);
-    this.messageCountInCurrentChat++;
-    return responseText;
+      const responseText = await this._waitForChatGptResponse(initialCount, options.timeoutMs || 180000, options);
+      this.messageCountInCurrentChat++;
+      return responseText;
+    } finally {
+      this.inFlightPromptHashes.delete(promptHash);
+    }
   }
 
   async _waitForChatGptResponse(initialCount, timeoutMs = 180000, options = {}) {
@@ -562,5 +773,6 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 
 module.exports = {
   ChatGPTBrowserController,
+  classifyChatGptDomSignals,
   CHATGPT_URL
 };

@@ -1889,38 +1889,6 @@ export default function DashboardPage() {
         <div className="flex items-center gap-2 flex-shrink-0">
           {hasMedia && (
             <div className="hidden md:flex items-center gap-1.5 mr-1">
-              {currentJob?.outputs && currentJob.inputType === 'video' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleMuxVideo('mp4')}
-                    disabled={isExportingVideo || isExportingReel || jobRunning}
-                    title="Export MP4 with burned-in Khmer subtitles"
-                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-[11px] font-medium bg-[#1f2229] hover:bg-[#282c36] text-zinc-200 border border-[#2a2e37] disabled:opacity-40 transition-colors"
-                  >
-                    <Video className="w-3.5 h-3.5 text-zinc-400" />
-                    {isExportingVideo ? `Export ${exportProgress?.percent || 0}%` : 'Export MP4'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSettingsDrawer(false);
-                      openReelPanel();
-                    }}
-                    disabled={isExportingVideo || isExportingReel || jobRunning}
-                    title="Open 9:16 Reels & Split Episode panel"
-                    className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-[11px] font-medium border disabled:opacity-40 transition-colors ${
-                      showReelPanel
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'bg-[#1f2229] hover:bg-[#282c36] text-zinc-200 border-[#2a2e37]'
-                    }`}
-                  >
-                    <Scissors className="w-3.5 h-3.5" />
-                    Split / Reels
-                  </button>
-                </>
-              )}
-
               {isTranslating || jobRunning ? (
                 <Button
                   size="sm"
