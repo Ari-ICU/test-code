@@ -194,11 +194,14 @@ function formatShortTime(iso: string | null): string {
 interface StudioWorkforcePanelProps {
   snapshot: WorkforceSnapshotData | null;
   currentJobId: string | null;
+  cuesCount: number;
+  jobRunning: boolean;
   busy: boolean;
   onClose: () => void;
   onVerifyModels: () => void;
   onUpdateConfig: (cfg: { translatorModel?: string; reviewerModel?: string; explicitFallbackModel?: string | null }) => void;
   onStartPipeline: () => void;
+  onStartVideoTranslate: () => void;
   onRunReviewerOnly: () => void;
   onRetryFailed: () => void;
   onCancelPipeline: () => void;
@@ -209,11 +212,14 @@ interface StudioWorkforcePanelProps {
 export function StudioWorkforcePanel({
   snapshot,
   currentJobId,
+  cuesCount,
+  jobRunning,
   busy,
   onClose,
   onVerifyModels,
   onUpdateConfig,
   onStartPipeline,
+  onStartVideoTranslate,
   onRunReviewerOnly,
   onRetryFailed,
   onCancelPipeline,
@@ -292,47 +298,55 @@ export function StudioWorkforcePanel({
         </div>
 
         {/* Action Controls */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!isRunning ? (
-            <>
-              <button
-                type="button"
-                onClick={onStartPipeline}
-                disabled={!currentJobId || busy}
-                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-40 transition-colors"
-              >
-                <Play className="w-3 h-3 fill-current" />
-                Run Full Pipeline
-              </button>
-              <button
-                type="button"
-                onClick={onRunReviewerOnly}
-                disabled={!currentJobId || busy}
-                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-200 font-medium text-[11px] disabled:opacity-40 transition-colors"
-              >
-                <ShieldCheck className="w-3 h-3 text-purple-400" />
-                Review Drafts
-              </button>
-              <button
-                type="button"
-                onClick={onRetryFailed}
-                disabled={!currentJobId || busy}
-                className="inline-flex items-center gap-1 h-7 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-300 text-[11px] disabled:opacity-40 transition-colors"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Retry Failed
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={onCancelPipeline}
-              className="inline-flex items-center gap-1.5 h-7 px-3 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-medium text-[11px]"
-            >
-              <Square className="w-3 h-3 fill-current" />
-              Cancel Workforce Run
-            </button>
+        <div className="space-y-1.5">
+          {jobRunning && cuesCount === 0 && (
+            <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[10px] text-amber-200">
+              Extracting dialogue from video... AI Workforce review will be ready as soon as subtitle lines appear.
+            </div>
           )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!isRunning ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => (cuesCount > 0 ? onStartPipeline() : onStartVideoTranslate())}
+                  disabled={!currentJobId || busy || jobRunning}
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] disabled:opacity-40 transition-colors"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  {cuesCount > 0 ? 'Run Full Pipeline' : 'Extract & Translate Video'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onRunReviewerOnly}
+                  disabled={!currentJobId || busy || jobRunning || cuesCount === 0}
+                  title={cuesCount === 0 ? 'Load an SRT or finish video translation first' : 'Run Gemini Pro Reviewer on current draft'}
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-200 font-medium text-[11px] disabled:opacity-40 transition-colors"
+                >
+                  <ShieldCheck className="w-3 h-3 text-purple-400" />
+                  Review Drafts
+                </button>
+                <button
+                  type="button"
+                  onClick={onRetryFailed}
+                  disabled={!currentJobId || busy || jobRunning || cuesCount === 0}
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-300 text-[11px] disabled:opacity-40 transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Retry Failed
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onCancelPipeline}
+                className="inline-flex items-center gap-1.5 h-7 px-3 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-medium text-[11px]"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                Cancel Workforce Run
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Employee 1 Card: Gemini Translator */}

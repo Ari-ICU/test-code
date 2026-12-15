@@ -68,6 +68,7 @@ export class TranslationService {
   public readonly outputsDir = path.join(this.rootDir, 'data', 'outputs');
   public readonly ttsCacheDir = path.join(this.rootDir, 'data', 'tts_cache');
   public readonly activeJobs = new Map<string, any>();
+  public readonly onJobProgressListeners: Array<(job: any) => void> = [];
   private readonly ttsMemCache = new Map<string, Buffer>();
   private readonly ttsInFlight = new Map<string, Promise<Buffer>>();
   private readonly muxInFlight = new Map<string, Promise<any>>();
@@ -595,6 +596,11 @@ export class TranslationService {
       episodeGlossary: job.episodeGlossary || '',
       qualityReport: job.qualityReport || null
     });
+    for (const listener of this.onJobProgressListeners) {
+      try {
+        listener(job);
+      } catch (_) {}
+    }
   }
 
   cancelJob(jobId: string) {

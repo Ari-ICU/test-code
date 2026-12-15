@@ -71,6 +71,117 @@ export class WorkforceService {
       gemini_pro_reviewer: this.createInitialEmployee('gemini_pro_reviewer')
     };
     this.loadPersistedJobStatesFromDisk();
+    this.translationService.onJobProgressListeners.push((job: any) => this.syncFromTranslationJob(job));
+  }
+
+  /**
+   * Keep the Gemini Translator employee card & batch queue live-synced when
+   * translations are started via the main Studio Translate button (video/SRT pipeline).
+   */
+  public syncFromTranslationJob(job: any) {
+    if (!job || !job.id || this.activeJobRuns.has(job.id)) return;
+    const cues = Array.isArray(job.cues) ? job.cues : [];
+    const translatedCount = cues.filter((c: any) => Boolean((c?.translatedText || '').trim())).length;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(job.percent) || 0)));
+    const model = job.model || this.employees.gemini_translator.actualModel || this.modelConfig.translatorModel || null;
+    this.activeJobId = job.id;
+
+    if (job.status === 'running' || job.status === 'starting') {
+      const prevPct = this.employees.gemini_translator.progress;
+      const prevCount = this.employees.gemini_translator.completedCount;
+      this.updateEmployee(
+        'gemini_translator',
+        {
+          status: 'WORKING',
+          connectionStatus: 'connected',
+          actualModel: model,
+          currentJobId: job.id,
+          currentTask: job.message || `Translating ${job.fileName || 'video'}...`,
+          progress: pct,
+          completedCount: translatedCount,
+          lastError: null
+        },
+        job.message || `Gemini Translator working (${pct}%)`
+      );
+      if (pct !== prevPct || translatedCount !== prevCount) {
+        this.emitEvent('employee_progress', 'gemini_translator', {
+          jobId: job.id,
+          status: 'WORKING',
+          progress: pct,
+          message: job.message || `Translated ${translatedCount} lines (${pct}%)`
+        });
+      }
+      return;
+    }
+
+    if (job.status === 'completed') {
+      this.updateEmployee(
+        'gemini_translator',
+        {
+          status: 'COMPLETED',
+          connectionStatus: 'connected',
+          actualModel: model,
+          currentJobId: job.id,
+          currentTask: `Completed ${translatedCount} lines — ready for Pro review`,
+          progress: 100,
+          completedCount: translatedCount,
+          lastError: null
+        },
+        `Gemini Translator completed ${translatedCount} lines`
+      );
+      if (cues.length > 0 && !this.jobStates.has(job.id)) {
+        const batches = this.buildBatches(cues, Number(job.batchSize) || 20).map((b) => ({
+          ...b,
+          stage: 'translation_completed' as const,
+          translatedCount: b.endCueIndex - b.startCueIndex + 1
+        }));
+        const timingAudit = auditCuesTimestampQa(cues);
+        const state: JobWorkforceState = {
+          jobId: job.id,
+          fileName: job.fileName || job.id,
+          approvalStatus: 'pending',
+          batches,
+          translationFindings: [],
+          timestampIssues: timingAudit.issues,
+          timestampProposals: timingAudit.proposals,
+          updatedAt: new Date().toISOString()
+        };
+        this.persistJobState(state);
+        this.emitEvent('translation_batch_completed', 'gemini_translator', {
+          jobId: job.id,
+          status: 'COMPLETED',
+          progress: 100,
+          message: `${batches.length} batch(es) ready for Gemini Pro Reviewer`
+        });
+      }
+      return;
+    }
+
+    if (job.status === 'error') {
+      this.updateEmployee(
+        'gemini_translator',
+        {
+          status: 'ERROR',
+          currentJobId: job.id,
+          currentTask: 'Translation failed',
+          lastError: job.message || 'Translation failed'
+        },
+        job.message || 'Translation failed'
+      );
+      return;
+    }
+
+    if (job.status === 'cancelled') {
+      this.updateEmployee(
+        'gemini_translator',
+        {
+          status: 'PAUSED',
+          currentJobId: job.id,
+          currentTask: 'Stopped by user'
+        },
+        'Translation stopped by user'
+      );
+    }
   }
 
   private createInitialEmployee(id: EmployeeId): EmployeeState {
@@ -533,8 +644,15 @@ export class WorkforceService {
     if (!job) {
       throw new NotFoundException('Job not found');
     }
+    if (job.status === 'running' || job.status === 'starting') {
+      throw new ConflictException(
+        'Video subtitle extraction is currently running. Wait for cues to finish extracting before running AI Workforce review.'
+      );
+    }
     if (!Array.isArray(job.cues) || job.cues.length === 0) {
-      throw new BadRequestException('Job has no subtitle cues to process');
+      throw new BadRequestException(
+        'No subtitle cues yet. Run video translation or load an SRT file first so the AI Workforce has dialogue to translate and review.'
+      );
     }
     if (this.activeJobRuns.has(jobId)) {
       throw new ConflictException('Workforce pipeline is already running for this job');

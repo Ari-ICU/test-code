@@ -2495,11 +2495,14 @@ export default function DashboardPage() {
             <StudioWorkforcePanel
               snapshot={workforceSnapshot}
               currentJobId={currentJob?.id || null}
+              cuesCount={cues.length}
+              jobRunning={jobRunning}
               busy={workforceBusy}
               onClose={() => setShowWorkforcePanel(false)}
               onVerifyModels={handleWorkforceVerify}
               onUpdateConfig={handleWorkforceConfig}
               onStartPipeline={() => handleWorkforceAction('start', { batchSize })}
+              onStartVideoTranslate={handleStartTranslate}
               onRunReviewerOnly={() => handleWorkforceAction('review', { batchSize })}
               onRetryFailed={() => handleWorkforceAction('retry', { batchSize })}
               onCancelPipeline={() => handleWorkforceAction('cancel')}
