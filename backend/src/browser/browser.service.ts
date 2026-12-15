@@ -297,10 +297,10 @@ export class BrowserService {
           }
 
           if (eligibleWorkers.length > 1) {
-            const sorted = [...eligibleWorkers].sort(
-              (a, b) => (a.controller.queue?.length || 0) - (b.controller.queue?.length || 0)
-            );
-            if ((sorted[0].controller.queue?.length || 0) === (sorted[1].controller.queue?.length || 0)) {
+            const getWorkerLoad = (w: (typeof allWorkers)[number]) =>
+              (w.controller.queue?.length || 0) + (w.controller.isProcessingQueue ? 1 : 0);
+            const sorted = [...eligibleWorkers].sort((a, b) => getWorkerLoad(a) - getWorkerLoad(b));
+            if (getWorkerLoad(sorted[0]) === getWorkerLoad(sorted[1])) {
               chosenWorker = eligibleWorkers[self.rrIndex % eligibleWorkers.length];
               self.rrIndex++;
             } else {

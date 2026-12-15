@@ -1080,7 +1080,9 @@ class GeminiBrowserController extends EventEmitter {
         this.page.evaluate(() => {
           const url = window.location.href;
           const isBaseApp = url.endsWith('/app') || url.endsWith('/app/') || !/\/app\/[a-zA-Z0-9_-]{4,}/.test(url);
-          const mrCount = document.querySelectorAll('model-response, [data-message-author-role="model"], message-content.model-response-text').length;
+          const mrCount = document.querySelectorAll(
+            'section[data-test-id="model-response"], [data-test-id="model-response"], model-response, [data-model-response-turn-id], [data-message-author-role="model"], message-content.model-response-text'
+          ).length;
           const editor =
             document.querySelector('rich-textarea div[contenteditable="true"]') ||
             document.querySelector('[contenteditable="true"]');
@@ -2400,11 +2402,16 @@ class GeminiBrowserController extends EventEmitter {
 
     const initialResponseCount = await this._getModelResponseCount();
     const preSendLastText = await this.page.evaluate(() => {
-      const mr = Array.from(document.querySelectorAll('model-response'));
-      const containers =
-        mr.length > 0
-          ? mr
-          : Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+      const pickContainers = () => {
+        const newMr = Array.from(document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]'));
+        if (newMr.length > 0) return newMr;
+        const legacyMr = Array.from(document.querySelectorAll('model-response'));
+        if (legacyMr.length > 0) return legacyMr;
+        const turnDivs = Array.from(document.querySelectorAll('[data-model-response-turn-id]'));
+        if (turnDivs.length > 0) return turnDivs;
+        return Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+      };
+      const containers = pickContainers();
       if (containers.length === 0) return '';
       const last = containers[containers.length - 1];
       return (last.innerText || '').trim();
@@ -2478,119 +2485,201 @@ class GeminiBrowserController extends EventEmitter {
 
     await this.page.waitForTimeout(300);
 
-    // Locate the Send button (without clicking twice so we never toggle the replacement Stop button!)
+    // Locate the Send button (waiting briefly for Angular/React to enable it after inserting a large prompt)
     this.setStatus('busy', options.statusLabel || 'Sending prompt & streaming Gemini response...');
-    const sendButtonResult = await this.page.evaluate(() => {
-      const editor =
-        document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
-        document.querySelector('div.ql-editor[contenteditable="true"]') ||
-        document.querySelector('rich-textarea div[contenteditable="true"]') ||
-        document.querySelector('div[role="textbox"][contenteditable="true"]') ||
-        document.querySelector('textarea');
 
-      if (editor) {
-        editor.focus();
-        editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      }
+    const locateSendButton = async () =>
+      this.page.evaluate(() => {
+        const editor =
+          document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('rich-textarea div[contenteditable="true"]') ||
+          document.querySelector('div[role="textbox"][contenteditable="true"]') ||
+          document.querySelector('textarea');
 
-      const isNonSendButton = (btn) => {
-        const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
-        const html = (btn.innerHTML || '').toLowerCase();
-        const icon = (
-          btn.querySelector('mat-icon, span.google-symbols')?.getAttribute('fonticon') ||
-          btn.querySelector('mat-icon, span.google-symbols')?.innerText ||
-          ''
-        ).toLowerCase();
-        return (
-          aria.includes('stop') ||
-          aria.includes('mic') ||
-          aria.includes('dictate') ||
-          aria.includes('add') ||
-          aria.includes('upload') ||
-          aria.includes('menu') ||
-          aria.includes('more') ||
-          aria.includes('mode') ||
-          aria.includes('tool') ||
-          icon.includes('stop') ||
-          icon.includes('mic') ||
-          html.includes('stop_circle')
-        );
-      };
-
-      const sendSelectors = [
-        'button.send-button:not([disabled])',
-        'button[aria-label*="Send message"]:not([disabled])',
-        'button[aria-label*="Send prompt"]:not([disabled])',
-        'button[aria-label*="Send"]:not([disabled])',
-        'button[aria-label*="Submit"]:not([disabled])',
-        'button[data-test-id*="send"]:not([disabled])',
-        '.send-button-container button:not([disabled])',
-        'button:has(mat-icon[fonticon*="arrow_upward"])',
-        'button:has(mat-icon[fonticon*="send"])',
-        'button:has(span.google-symbols)'
-      ];
-
-      for (const sel of sendSelectors) {
-        try {
-          const btn = document.querySelector(sel);
-          if (btn && btn.offsetParent !== null && !isNonSendButton(btn)) {
-            btn.removeAttribute('disabled');
-            const rect = btn.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              return {
-                found: true,
-                x: rect.left + rect.width / 2,
-                y: rect.top + rect.height / 2
-              };
-            }
-          }
-        } catch (_) {}
-      }
-
-      const inputArea =
-        document.querySelector('input-area-v2') ||
-        document.querySelector('.input-area') ||
-        document.querySelector('rich-textarea')?.closest('.input-area-container') ||
-        document.body;
-
-      const candidateButtons = Array.from(inputArea.querySelectorAll('button')).filter(
-        (btn) => btn && btn.offsetParent !== null && !isNonSendButton(btn)
-      );
-      candidateButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
-
-      if (candidateButtons.length > 0) {
-        const btn = candidateButtons[0];
-        btn.removeAttribute('disabled');
-        const rect = btn.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          return {
-            found: true,
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2
-          };
+        if (editor) {
+          editor.focus();
+          editor.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         }
-      }
 
-      return { found: false };
-    });
+        const isNonSendButton = (btn) => {
+          const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+          const html = (btn.innerHTML || '').toLowerCase();
+          const icon = (
+            btn.querySelector('mat-icon, span.google-symbols')?.getAttribute('fonticon') ||
+            btn.querySelector('mat-icon, span.google-symbols')?.innerText ||
+            ''
+          ).toLowerCase();
+          return (
+            aria.includes('stop') ||
+            aria.includes('mic') ||
+            aria.includes('dictate') ||
+            aria.includes('add') ||
+            aria.includes('upload') ||
+            aria.includes('menu') ||
+            aria.includes('more') ||
+            aria.includes('mode') ||
+            aria.includes('tool') ||
+            icon.includes('stop') ||
+            icon.includes('mic') ||
+            html.includes('stop_circle')
+          );
+        };
 
-    // Click once via real mouse event, then fallback to Enter only if text remained unsent
-    if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
-      await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
-      await this.page.waitForTimeout(350);
-      const stillUnsent = await this.page.evaluate(() => {
+        const isBtnEnabled = (btn) =>
+          !btn.disabled &&
+          !btn.hasAttribute('disabled') &&
+          btn.getAttribute('aria-disabled') !== 'true';
+
+        const inputArea =
+          document.querySelector('input-area-v2') ||
+          document.querySelector('.input-area') ||
+          document.querySelector('rich-textarea')?.closest('.input-area-container') ||
+          document.body;
+
+        const sendSelectors = [
+          'button.send-button',
+          'button[aria-label*="Send message"]',
+          'button[aria-label*="Send prompt"]',
+          'button[aria-label*="Send"]',
+          'button[aria-label*="Submit"]',
+          'button[data-test-id*="send"]',
+          '.send-button-container button',
+          'button:has(mat-icon[fonticon*="arrow_upward"])',
+          'button:has(mat-icon[fonticon*="send"])'
+        ];
+
+        const roots = inputArea !== document.body ? [inputArea, document] : [document];
+        for (const root of roots) {
+          for (const sel of sendSelectors) {
+            try {
+              const btn = root.querySelector(sel);
+              if (btn && btn.offsetParent !== null && !isNonSendButton(btn)) {
+                const enabled = isBtnEnabled(btn);
+                btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                const rect = btn.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) {
+                  return {
+                    found: true,
+                    enabled,
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2
+                  };
+                }
+              }
+            } catch (_) {}
+          }
+        }
+
+        const candidateButtons = Array.from(inputArea.querySelectorAll('button')).filter(
+          (btn) => btn && btn.offsetParent !== null && !isNonSendButton(btn) && isBtnEnabled(btn)
+        );
+        candidateButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+
+        if (candidateButtons.length > 0) {
+          const btn = candidateButtons[0];
+          btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          const rect = btn.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            return {
+              found: true,
+              enabled: true,
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2
+            };
+          }
+        }
+
+        return { found: false, enabled: false };
+      });
+
+    const isStillUnsent = async () =>
+      this.page.evaluate((prevCount) => {
+        const newMr = document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]').length;
+        const legacyMr = document.querySelectorAll('model-response').length;
+        const turnDivs = document.querySelectorAll('[data-model-response-turn-id]').length;
+        const curCount = newMr || legacyMr || turnDivs;
+        if (curCount > prevCount) return false;
+
+        const stopBtn = document.querySelector(
+          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
+        );
+        if (stopBtn && stopBtn.offsetParent !== null) return false;
+
         const ed =
           document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
           document.querySelector('[contenteditable="true"]') ||
           document.querySelector('textarea');
         const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
         return txt.length > 20;
+      }, initialResponseCount);
+
+    // Wait up to 3s for the Send button to become enabled (e.g., while media/large prompt settles)
+    let sendButtonResult = await locateSendButton();
+    for (let waitAttempt = 0; waitAttempt < 10 && sendButtonResult.found && !sendButtonResult.enabled; waitAttempt++) {
+      await this.page.waitForTimeout(300);
+      sendButtonResult = await locateSendButton();
+    }
+
+    // Attempt 1: Real CDP mouse click on the Send button
+    if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
+      await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
+      await this.page.waitForTimeout(600);
+    }
+
+    // Attempt 2: Direct DOM .click() on the Send button if prompt remained unsent
+    if (await isStillUnsent()) {
+      await this.page.evaluate(() => {
+        const sels = [
+          'button.send-button:not([disabled])',
+          'button[aria-label*="Send message"]:not([disabled])',
+          'button[aria-label*="Send prompt"]:not([disabled])',
+          'button[aria-label*="Send"]:not([disabled])',
+          'button[aria-label*="Submit"]:not([disabled])',
+          '.send-button-container button:not([disabled])',
+          'button:has(mat-icon[fonticon*="arrow_upward"]):not([disabled])'
+        ];
+        for (const sel of sels) {
+          try {
+            const btn = document.querySelector(sel);
+            if (btn && btn.offsetParent !== null && btn.getAttribute('aria-disabled') !== 'true') {
+              btn.click();
+              return true;
+            }
+          } catch (_) {}
+        }
+        return false;
       });
-      if (stillUnsent) {
-        await this.page.pressEnter();
-      }
-    } else {
+      await this.page.waitForTimeout(700);
+    }
+
+    // Attempt 3: Refocus the editor explicitly and press Enter
+    if (await isStillUnsent()) {
+      await this.page.evaluate(() => {
+        const ed =
+          document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+          document.querySelector('[contenteditable="true"]') ||
+          document.querySelector('textarea');
+        if (ed) {
+          ed.focus();
+          if (ed.tagName.toLowerCase() !== 'textarea') {
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(ed);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        }
+      });
+      await this.page.waitForTimeout(150);
       await this.page.pressEnter();
+      await this.page.waitForTimeout(800);
+    }
+
+    // Fail fast instead of hanging 240s if the message never left the input box
+    if (await isStillUnsent()) {
+      throw new Error('Failed to submit prompt in Gemini Web (message remained unsent in editor)');
     }
 
     const responseText = await this._waitForResponseComplete(
@@ -2606,8 +2695,12 @@ class GeminiBrowserController extends EventEmitter {
 
   async _getModelResponseCount() {
     return this.page.evaluate(() => {
-      const mr = document.querySelectorAll('model-response');
-      if (mr.length > 0) return mr.length;
+      const newMr = document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]');
+      if (newMr.length > 0) return newMr.length;
+      const legacyMr = document.querySelectorAll('model-response');
+      if (legacyMr.length > 0) return legacyMr.length;
+      const turnDivs = document.querySelectorAll('[data-model-response-turn-id]');
+      if (turnDivs.length > 0) return turnDivs.length;
       return document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text').length;
     });
   }
@@ -2643,11 +2736,16 @@ class GeminiBrowserController extends EventEmitter {
           }
         }
 
-        const mr = Array.from(document.querySelectorAll('model-response'));
-        const containers =
-          mr.length > 0
-            ? mr
-            : Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+        const pickContainers = () => {
+          const newMr = Array.from(document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]'));
+          if (newMr.length > 0) return newMr;
+          const legacyMr = Array.from(document.querySelectorAll('model-response'));
+          if (legacyMr.length > 0) return legacyMr;
+          const turnDivs = Array.from(document.querySelectorAll('[data-model-response-turn-id]'));
+          if (turnDivs.length > 0) return turnDivs;
+          return Array.from(document.querySelectorAll('[data-message-author-role="model"], message-content.model-response-text'));
+        };
+        const containers = pickContainers();
 
         let targetContainer = null;
         if (containers.length > prevCount) {
@@ -2657,7 +2755,7 @@ class GeminiBrowserController extends EventEmitter {
         }
 
         const stopBtn = document.querySelector(
-          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
+          'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button[aria-label="Stop"], button.stop-button'
         );
         let isStopVisible = false;
         if (stopBtn && !stopBtn.disabled && !stopBtn.hasAttribute('disabled')) {
@@ -2671,9 +2769,15 @@ class GeminiBrowserController extends EventEmitter {
             rect.height > 0;
         }
 
+        const turnStatus = (targetContainer?.getAttribute?.('data-turn-status') || '').toLowerCase();
+        if (turnStatus && turnStatus !== 'settled') {
+          isStopVisible = true;
+        }
+
         let extractedText = '';
         if (targetContainer) {
           const contentEl =
+            targetContainer.querySelector('[data-model-response-turn-id]') ||
             targetContainer.querySelector('message-content') ||
             targetContainer.querySelector('.markdown') ||
             targetContainer.querySelector('.model-response-text') ||
@@ -2687,11 +2791,21 @@ class GeminiBrowserController extends EventEmitter {
             '.header-formatted-code',
             'source-footnote',
             'model-thoughts',
-            '.thoughts-container'
+            '.thoughts-container',
+            '[data-testid="thinking-block"]',
+            '[data-test-id="thoughts"]'
           ];
           for (const sel of junkSelectors) {
             clone.querySelectorAll(sel).forEach((n) => n.remove());
           }
+          // Strip new-UI code-block header bars (e.g. "Plaintext / download / copy") so language labels don't glue to line [1]
+          clone.querySelectorAll('[data-testid="code-block"]').forEach((cb) => {
+            Array.from(cb.children).forEach((child) => {
+              if (!child.querySelector('pre, code, [data-testid="code-content"]')) {
+                child.remove();
+              }
+            });
+          });
 
           extractedText = (clone.innerText || '').trim();
         }
