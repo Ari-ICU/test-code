@@ -445,6 +445,7 @@ async function runAccountDetectionTests() {
 
   // 18. No connected accounts -> pool router throws clear error
   const emptyBrowser = new BrowserService(wsHub);
+  emptyBrowser.loadAllAccountsFromDisk = () => {};
   (emptyBrowser as any).controllers.clear();
   let emptyErr = '';
   try {
@@ -457,6 +458,7 @@ async function runAccountDetectionTests() {
 
   // 19. Worker routing restrictions (Free account never receives unverified paid model request)
   const restrictedBrowser = new BrowserService(wsHub);
+  restrictedBrowser.loadAllAccountsFromDisk = () => {};
   (restrictedBrowser as any).controllers.clear();
   const mockFreeCtrl = { queue: [], enqueuePrompt: async () => 'should-not-run' };
   (restrictedBrowser as any).controllers.set('acc_free_only', mockFreeCtrl);
