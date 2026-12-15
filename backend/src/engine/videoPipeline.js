@@ -566,20 +566,35 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
       }
       items.push({ startMs: h.startMs, endMs: cappedEnd, text: h.text, source: 'hardsub' });
     }
-    // Include any VAD-backed Whisper line not genuinely overlapped by an existing hardsub
-    // (use proportional overlap so long speech cues with slight edge overlap aren't dropped,
-    // and skip drifted Whisper homophone duplicates of nearby hardsubs)
+    // When full frame-locked hardsubs are present (>= 20 hardsubs), hardsubs are authoritative:
+    // only inject a VAD-backed Whisper line if it sits in a genuine unsubtitled gap (>= 4s from any hardsub)
+    // and is NOT a drifted homophone duplicate of a hardsub within +-20s (prevents -10s..-15s Whisper drift ghosts).
+    const hasAuthoritativeHardsubs = hardsubList.length >= 20;
     for (const w of whisperValid) {
       const dur = w.endMs - w.startMs;
       if (!w.hasVad || dur < 350) continue;
       const overlapMs = calcOverlapMs(w.startMs, w.endMs, items);
       const covered = overlapMs >= Math.min(1200, Math.max(350, dur * 0.45));
       if (covered) continue;
+
+      if (hasAuthoritativeHardsubs) {
+        // Never inject drifted Whisper fragments into short < 4s pauses between consecutive hardsubs
+        const nearAnyHardsub = items.some(
+          (it) =>
+            it.source === 'hardsub' &&
+            w.startMs >= it.startMs - 4000 &&
+            w.endMs <= it.endMs + 4000
+        );
+        if (nearAnyHardsub) continue;
+      }
+
+      const dupWindowMs = hasAuthoritativeHardsubs ? 20000 : 12000;
+      const dupScoreMin = hasAuthoritativeHardsubs ? 0.25 : 0.45;
       const isNearbyDuplicate = items.some(
         (it) =>
           it.source === 'hardsub' &&
-          (Math.abs(w.startMs - it.startMs) <= 12000 || Math.abs(w.endMs - it.endMs) <= 12000) &&
-          charOverlapScore(w.text, it.text) >= 0.45
+          (Math.abs(w.startMs - it.startMs) <= dupWindowMs || Math.abs(w.endMs - it.endMs) <= dupWindowMs) &&
+          charOverlapScore(w.text, it.text) >= dupScoreMin
       );
       if (!isNearbyDuplicate) {
         items.push({ startMs: w.startMs, endMs: w.endMs, text: w.text, source: 'whisper' });
@@ -751,7 +766,9 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
   const outCues = [];
   for (const anchor of masterAnchors) {
     const rawEntry = byId.get(anchor.id) || '';
-    if (SKIP_MARKER_RE.test(rawEntry)) {
+    const isHardsubAnchor = anchor.source === 'hardsub' || Boolean(anchor.text && anchor.text.trim());
+    // Only allow SKIP for textless VAD-only speech-burst slots; never drop a real on-screen hardsub line!
+    if (SKIP_MARKER_RE.test(rawEntry) && !isHardsubAnchor) {
       continue;
     }
 

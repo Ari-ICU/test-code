@@ -222,14 +222,21 @@ function decodeSubtitleStripSlice(mediaPath, startSec, durSec, width, height) {
     const args = [
       '-skip_loop_filter', 'all',
       '-flags2', 'fast',
-      '-an', '-sn',
-      '-ss', String(startSec),
-      '-t', String(durSec),
-      '-i', mediaPath,
+      '-an', '-sn'
+    ];
+    if (startSec > 0) {
+      // Accurate decode when a slice offset is ever requested (never keyframe-snapped -ss before -i)
+      args.push('-i', mediaPath, '-ss', String(startSec));
+      if (durSec > 0) args.push('-t', String(durSec));
+    } else {
+      args.push('-i', mediaPath);
+      if (durSec > 0) args.push('-t', String(durSec));
+    }
+    args.push(
       '-vf', `fps=8,crop=iw*0.76:ih*0.18:iw*0.12:ih*0.79,scale=${width}:${height},format=gray`,
       '-f', 'rawvideo',
       '-'
-    ];
+    );
     const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks = [];
     p.stdout.on('data', (d) => chunks.push(d));
@@ -337,14 +344,11 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
   const frameSize = stripW * stripH;
   const stepMs = 125; // 8 fps (~+-62ms frame accuracy)
 
-  const workerCount = durationSec >= 240 ? 2 : 1;
-  const sliceSec = Math.ceil(durationSec / workerCount);
-  const slices = Array.from({ length: workerCount }, (_, i) => ({
-    startSec: i * sliceSec,
-    durSec: Math.min(sliceSec, Math.max(1, durationSec - i * sliceSec))
-  }));
+  // Always decode in a single continuous stream from t=0 so there is ZERO mid-video keyframe seek drift
+  const workerCount = 1;
+  const slices = [{ startSec: 0, durSec: 0 }];
 
-  console.log(`[HARDSUB] Scanning ${durationSec.toFixed(1)}s video across ${workerCount} worker(s) at 5fps...`);
+  console.log(`[HARDSUB] Scanning ${durationSec.toFixed(1)}s video continuously at 8fps (zero-drift)...`);
   const tStart = Date.now();
   const bufs = await Promise.all(
     slices.map((s) => decodeSubtitleStripSlice(mediaPath, s.startSec, s.durSec, stripW, stripH))
@@ -400,16 +404,16 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
             pendingSplitCount = 0;
           } else {
             const diffRatio = bitmapChangeRatio(active.refSig, sig);
-            // Split zero-gap hardsub switches only when text strokes change strongly for >= 3 consecutive frames
-            if (diffRatio >= 0.78 && active.frames >= 3) {
+            // Split zero-gap hardsub switches (e.g. "申公兄" -> "姚家" -> "奈何不了尊主") when strokes change clearly for >= 2 frames
+            if (diffRatio >= 0.58 && active.frames >= 2) {
               pendingSplitCount++;
-              if (pendingSplitCount >= 3) {
-                active.endMs = Math.max(active.startMs, tMs - 3 * stepMs);
+              if (pendingSplitCount >= 2) {
+                active.endMs = Math.max(active.startMs, tMs - 2 * stepMs);
                 flushActive();
                 active = {
-                  startMs: Math.max(0, tMs - 2 * stepMs),
+                  startMs: Math.max(0, tMs - stepMs),
                   endMs: tMs,
-                  frames: 3,
+                  frames: 2,
                   peakEdges: edges,
                   midOffset: off,
                   refSig: sig
