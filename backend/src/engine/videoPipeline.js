@@ -491,12 +491,20 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
         return ov >= Math.min(450, (w.endMs - w.startMs) * 0.5);
       });
 
-      // If an on-screen QR/ad watermark or runaway merged hardsub spans multiple spoken Whisper+VAD cues,
-      // expand it into non-duplicate Whisper+VAD cues instead of swallowing 2..6 dialogue lines.
+      // If an on-screen QR/ad watermark or merged hardsub spans multiple distinct spoken Whisper+VAD cues
+      // (e.g. a 2.7s hardsub "申公兄" swallowing "奈何不了尊主" + "申公兄"), expand it into the distinct spoken cues.
+      const hasDistinctUnmatchedWhisper = insideVadWhisper.some(
+        (w) => charOverlapScore(h.text, w.text) < 0.25
+      );
       const isRunawayMerged =
-        (h.hadAdWatermark || hDur > Math.max(7000, maxDur + 2000)) &&
         insideVadWhisper.length >= 2 &&
-        insideVadWhisper[insideVadWhisper.length - 1].endMs - insideVadWhisper[0].startMs >= 3200;
+        (
+          ((h.hadAdWatermark || hDur > Math.max(7000, maxDur + 2000)) &&
+            insideVadWhisper[insideVadWhisper.length - 1].endMs - insideVadWhisper[0].startMs >= 3200) ||
+          (hDur >= 1800 &&
+            hasDistinctUnmatchedWhisper &&
+            insideVadWhisper[insideVadWhisper.length - 1].endMs - insideVadWhisper[0].startMs >= 1500)
+        );
 
       if (isRunawayMerged) {
         const neighbors = [hardsubs[hi - 1], hardsubs[hi + 1], hardsubs[hi + 2]].filter(Boolean);
@@ -567,8 +575,8 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
       items.push({ startMs: h.startMs, endMs: cappedEnd, text: h.text, source: 'hardsub' });
     }
     // When frame-locked hardsubs are present in this chunk (>= 5 hardsubs), hardsubs are authoritative:
-    // only inject a VAD-backed Whisper line if it sits in a genuine unsubtitled gap (>= 4s from any hardsub)
-    // and is NOT a drifted homophone duplicate of a hardsub within +-20s (prevents -10s..-15s Whisper drift ghosts).
+    // allow uncovered VAD-backed Whisper lines (e.g. brief lines like "姚家" missed by OCR on bright VFX),
+    // but strictly reject any drifted homophone duplicate of a hardsub within +-20s (prevents -10s..-15s Whisper drift ghosts).
     const hasAuthoritativeHardsubs = hardsubs.length >= 5;
     for (const w of whisperValid) {
       const dur = w.endMs - w.startMs;
@@ -576,17 +584,6 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
       const overlapMs = calcOverlapMs(w.startMs, w.endMs, items);
       const covered = overlapMs >= Math.min(1200, Math.max(350, dur * 0.45));
       if (covered) continue;
-
-      if (hasAuthoritativeHardsubs) {
-        // Never inject drifted Whisper fragments into short < 4s pauses between consecutive hardsubs
-        const nearAnyHardsub = items.some(
-          (it) =>
-            it.source === 'hardsub' &&
-            w.startMs >= it.startMs - 4000 &&
-            w.endMs <= it.endMs + 4000
-        );
-        if (nearAnyHardsub) continue;
-      }
 
       const dupWindowMs = hasAuthoritativeHardsubs ? 20000 : 12000;
       const dupScoreMin = hasAuthoritativeHardsubs ? 0.25 : 0.45;
@@ -2030,14 +2027,17 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
       .filter((h) => h.text && !isLikelyOcrNoiseSegment(h.text));
     expectedAll.push(...hsAll);
 
-    for (const w of voiceTimeline.cues || []) {
-      const txt = String(w?.text || '').trim();
-      if (!w.hasVad || !txt || (w.endMs - w.startMs) < 350) continue;
-      if (/^\[(?:MUSIC|APPLAUSE|LAUGHTER|BLANK_AUDIO)\]$/i.test(txt) || /♪/.test(txt) || isLikelyOcrNoiseSegment(txt)) continue;
-      const dur = w.endMs - w.startMs;
-      const ov = calcOverlap(w.startMs, w.endMs, expectedAll);
-      if (ov < Math.min(450, dur * 0.4)) {
-        expectedAll.push({ startMs: w.startMs, endMs: w.endMs, text: txt, source: 'whisper' });
+    const hasFullHardsubs = hsAll.length >= 20;
+    if (!hasFullHardsubs) {
+      for (const w of voiceTimeline.cues || []) {
+        const txt = String(w?.text || '').trim();
+        if (!w.hasVad || !txt || (w.endMs - w.startMs) < 350) continue;
+        if (/^\[(?:MUSIC|APPLAUSE|LAUGHTER|BLANK_AUDIO)\]$/i.test(txt) || /♪/.test(txt) || isLikelyOcrNoiseSegment(txt)) continue;
+        const dur = w.endMs - w.startMs;
+        const ov = calcOverlap(w.startMs, w.endMs, expectedAll);
+        if (ov < Math.min(450, dur * 0.4)) {
+          expectedAll.push({ startMs: w.startMs, endMs: w.endMs, text: txt, source: 'whisper' });
+        }
       }
     }
 
