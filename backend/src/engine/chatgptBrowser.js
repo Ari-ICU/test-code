@@ -317,6 +317,8 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 
   async _getAssistantResponseCount() {
     return this.page.evaluate(() => {
+      const newItems = document.querySelectorAll('[data-transcript-key*="assistant"]');
+      if (newItems.length > 0) return newItems.length;
       return document.querySelectorAll('[data-message-author-role="assistant"]').length;
     });
   }
@@ -389,9 +391,11 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 
       const isStillUnsent = async () =>
         this.page.evaluate((prevCount) => {
-          const curCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+          const newItems = document.querySelectorAll('[data-transcript-key*="assistant"]').length;
+          const legacyItems = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+          const curCount = newItems || legacyItems;
           if (curCount > prevCount) return false;
-          const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop streaming" i]');
+          const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]');
           if (stopBtn && stopBtn.offsetParent !== null) return false;
           const ed =
             document.querySelector('#prompt-textarea') ||
@@ -481,19 +485,31 @@ class ChatGPTBrowserController extends GeminiBrowserController {
           return { error: 'ChatGPT Free rate limit reached' };
         }
 
-        const msgs = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
+        const newMsgs = Array.from(document.querySelectorAll('[data-transcript-key*="assistant"]'));
+        const msgs =
+          newMsgs.length > 0
+            ? newMsgs
+            : Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
+
         const stopBtn = document.querySelector(
           'button[data-testid="stop-button"], button[aria-label*="Stop streaming" i], button[aria-label*="Stop generating" i]'
         );
-        const isStopVisible = Boolean(stopBtn && stopBtn.offsetParent !== null && !stopBtn.disabled);
+        let isStopVisible = Boolean(stopBtn && stopBtn.offsetParent !== null && !stopBtn.disabled);
 
         let extractedText = '';
         if (msgs.length > prevCount) {
           const target = msgs[msgs.length - 1];
+          const turnEl = target.closest('[data-talvt-turn-state]');
+          const turnState = (turnEl?.getAttribute('data-talvt-turn-state') || '').toLowerCase();
+          if (turnState && turnState !== 'complete') {
+            isStopVisible = true;
+          }
           const content = target.querySelector('.markdown') || target;
           const clone = content.cloneNode(true);
-          clone.querySelectorAll('button, svg').forEach((n) => n.remove());
-          extractedText = (clone.innerText || '').trim();
+          clone.querySelectorAll('button, svg, .sr-only').forEach((n) => n.remove());
+          extractedText = (clone.innerText || '')
+            .replace(/^\s*ChatGPT\s+said\s*:\s*/i, '')
+            .trim();
         }
 
         return {
