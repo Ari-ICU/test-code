@@ -566,10 +566,10 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
       }
       items.push({ startMs: h.startMs, endMs: cappedEnd, text: h.text, source: 'hardsub' });
     }
-    // When full frame-locked hardsubs are present (>= 20 hardsubs), hardsubs are authoritative:
+    // When frame-locked hardsubs are present in this chunk (>= 5 hardsubs), hardsubs are authoritative:
     // only inject a VAD-backed Whisper line if it sits in a genuine unsubtitled gap (>= 4s from any hardsub)
     // and is NOT a drifted homophone duplicate of a hardsub within +-20s (prevents -10s..-15s Whisper drift ghosts).
-    const hasAuthoritativeHardsubs = hardsubList.length >= 20;
+    const hasAuthoritativeHardsubs = hardsubs.length >= 5;
     for (const w of whisperValid) {
       const dur = w.endMs - w.startMs;
       if (!w.hasVad || dur < 350) continue;
