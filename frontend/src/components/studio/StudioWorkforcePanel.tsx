@@ -102,6 +102,7 @@ export type DetectionOverallStatus =
 export interface DetectionSnapshotData {
   account: {
     accountId: string;
+    debugPort?: number | null;
     signedIn: boolean;
     sessionExpired: boolean;
     emailMasked: string | null;
@@ -117,7 +118,16 @@ export interface DetectionSnapshotData {
       DiscoveredModelOption & {
         visibleBadge?: string;
         availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE';
+        verificationState?:
+          | 'DISCOVERED'
+          | 'LOCKED'
+          | 'AVAILABLE'
+          | 'SELECTABLE'
+          | 'SELECTION_VERIFIED'
+          | 'CURRENTLY_SELECTED'
+          | 'UNAVAILABLE';
         selectionVerified: boolean;
+        reviewerEligible?: boolean;
         lastVerifiedAt?: string | null;
       }
     >;

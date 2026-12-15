@@ -83,6 +83,7 @@ export interface DetectedModelInfo {
 
 export interface AccountDetectionInfo {
   accountId: string;
+  debugPort: number | null;
   signedIn: boolean;
   sessionExpired: boolean;
   emailMasked: string | null;
@@ -306,6 +307,7 @@ export class GeminiAccountDetectionService {
 
     const account: AccountDetectionInfo = {
       accountId: rawAcc.accountId || accountId,
+      debugPort: typeof rawAcc.debugPort === 'number' ? rawAcc.debugPort : null,
       signedIn: Boolean(rawAcc.signedIn),
       sessionExpired: Boolean(rawAcc.sessionExpired),
       emailMasked: rawAcc.emailMasked ?? null,

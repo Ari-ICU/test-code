@@ -40,6 +40,7 @@ export interface AvailableModelsResult {
 
 export interface BrowserAccountSubscriptionResult {
   accountId: string;
+  debugPort?: number | null;
   signedIn: boolean;
   sessionExpired: boolean;
   emailMasked: string | null;
@@ -489,6 +490,7 @@ export class BrowserService {
     if (!ctrl || typeof ctrl.getAccountSubscriptionInfo !== 'function') {
       return {
         accountId,
+        debugPort: ctrl?.debugPort ?? null,
         signedIn: false,
         sessionExpired: false,
         emailMasked: null,
@@ -510,6 +512,7 @@ export class BrowserService {
     if (!ctrl.page || ctrl.page.isClosed()) {
       return {
         accountId,
+        debugPort: ctrl.debugPort ?? null,
         signedIn: false,
         sessionExpired: false,
         emailMasked: null,
@@ -538,6 +541,7 @@ export class BrowserService {
 
     return {
       accountId,
+      debugPort: ctrl.debugPort ?? null,
       signedIn: Boolean(res?.signedIn),
       sessionExpired: Boolean(res?.sessionExpired),
       emailMasked: res?.emailMasked ?? null,

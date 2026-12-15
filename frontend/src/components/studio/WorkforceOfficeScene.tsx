@@ -21,19 +21,104 @@ import {
   getVerificationBadgeClasses
 } from './StudioWorkforcePanel';
 
+export type AccessStatusValue =
+  | 'LOCKED'
+  | 'AVAILABLE'
+  | 'SELECTABLE'
+  | 'SELECTION_VERIFIED'
+  | 'CURRENTLY_SELECTED'
+  | 'UNAVAILABLE'
+  | 'DISCOVERED';
+
+export function formatAccessStatusLabel(access: AccessStatusValue | string | null | undefined): string {
+  switch (access) {
+    case 'LOCKED':
+      return 'LOCKED';
+    case 'CURRENTLY_SELECTED':
+      return 'CURRENTLY SELECTED';
+    case 'SELECTION_VERIFIED':
+      return 'SELECTION VERIFIED';
+    case 'AVAILABLE':
+    case 'SELECTABLE':
+    case 'DISCOVERED':
+      return 'AVAILABLE';
+    case 'UNAVAILABLE':
+    default:
+      return 'UNAVAILABLE';
+  }
+}
+
+export function getAccessBadgeClasses(access: AccessStatusValue | string | null | undefined): string {
+  switch (access) {
+    case 'CURRENTLY_SELECTED':
+    case 'SELECTION_VERIFIED':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    case 'AVAILABLE':
+    case 'SELECTABLE':
+    case 'DISCOVERED':
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+    case 'LOCKED':
+      return 'bg-zinc-700/40 text-zinc-400 border-zinc-600/40';
+    case 'UNAVAILABLE':
+    default:
+      return 'bg-red-500/15 text-red-300 border-red-500/35';
+  }
+}
+
+export function formatDynamicPlanDisplay(planLabel?: string | null, planCode?: string | null): string {
+  const code = (planCode || '').toUpperCase().trim();
+  if (code === 'FREE') return 'Google AI Free';
+  if (code === 'GOOGLE_AI_PLUS') return 'Google AI Plus';
+  if (code === 'GOOGLE_AI_PRO') return 'Google AI Pro';
+  if (code === 'GOOGLE_AI_ULTRA') return 'Google AI Ultra';
+  if (code === 'WORKSPACE_OR_ORGANIZATION') return 'Google Workspace / Org';
+  if (code === 'UNKNOWN') return 'Unknown';
+
+  const raw = (planLabel || '').trim();
+  if (!raw || /^unknown$/i.test(raw)) return 'Unknown';
+  if (/^free$/i.test(raw) || /google ai free/i.test(raw)) return 'Google AI Free';
+  if (/plus/i.test(raw)) return 'Google AI Plus';
+  if (/ultra/i.test(raw)) return 'Google AI Ultra';
+  if (/\bpro\b/i.test(raw)) return 'Google AI Pro';
+  if (/workspace|organization/i.test(raw)) return 'Google Workspace / Org';
+  return raw;
+}
+
+function getPlanBadgeClasses(planDisplay: string): string {
+  if (/ultra/i.test(planDisplay)) {
+    return 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/40';
+  }
+  if (/\bpro\b/i.test(planDisplay)) {
+    return 'bg-purple-500/20 text-purple-200 border-purple-500/40';
+  }
+  if (/plus|workspace/i.test(planDisplay)) {
+    return 'bg-blue-500/15 text-blue-300 border-blue-500/35';
+  }
+  if (/free/i.test(planDisplay)) {
+    return 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30';
+  }
+  return 'bg-zinc-800/70 text-zinc-400 border-zinc-600/40';
+}
+
 interface EmployeeDeskProps {
   employee?: EmployeeCardData;
   variant: 'translator' | 'reviewer';
-  accountSubtitle?: string | null;
+  accountEmail?: string | null;
+  accountDebugPort?: number | null;
   accountPlanLabel?: string | null;
+  accountPlanVerified?: boolean;
+  modelAccessStatus?: AccessStatusValue | null;
   compact?: boolean;
 }
 
 function EmployeeDesk({
   employee,
   variant,
-  accountSubtitle,
+  accountEmail,
+  accountDebugPort,
   accountPlanLabel,
+  accountPlanVerified = false,
+  modelAccessStatus,
   compact = false
 }: EmployeeDeskProps) {
   const isTranslator = variant === 'translator';
@@ -88,6 +173,17 @@ function EmployeeDesk({
   const displayName = employee?.name || (isTranslator ? 'Gemini Translator' : 'Gemini Pro Reviewer');
   const displayRole = employee?.role || (isTranslator ? 'Translator' : 'Senior QA Reviewer');
   const displayModel = employee?.actualModelName || employee?.actualModel || (isTranslator ? 'Not verified' : 'Unavailable');
+  const effectiveAccessStatus: AccessStatusValue =
+    modelAccessStatus ||
+    (!employee?.actualModel || isUnavailableOrError
+      ? 'UNAVAILABLE'
+      : verSource === 'LIVE'
+      ? 'SELECTION_VERIFIED'
+      : employee?.connectionStatus === 'connected'
+      ? 'AVAILABLE'
+      : 'UNAVAILABLE');
+  const formattedPlan = formatDynamicPlanDisplay(accountPlanLabel);
+  const hasValidPort = typeof accountDebugPort === 'number' && Number.isFinite(accountDebugPort) && accountDebugPort > 0;
 
   return (
     <div
@@ -122,10 +218,23 @@ function EmployeeDesk({
               </span>
             )}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
-            {displayRole}
-            {accountSubtitle ? <span className="text-zinc-500 font-mono"> · {accountSubtitle}</span> : null}
-          </p>
+          <p className="text-[11px] text-zinc-400 mt-0.5 truncate">{displayRole}</p>
+          {(accountEmail || hasValidPort) ? (
+            <div className="flex items-center gap-1.5 mt-0.5 min-w-0 text-[10px] font-mono text-zinc-500">
+              {accountEmail && (
+                <span className="truncate max-w-[180px] sm:max-w-[230px]" title={accountEmail}>
+                  {accountEmail}
+                </span>
+              )}
+              {hasValidPort && (
+                <span className="px-1 py-0.2 rounded bg-[#181b23] border border-[#262b36] text-zinc-400 flex-shrink-0">
+                  :{accountDebugPort}
+                </span>
+              )}
+            </div>
+          ) : (
+            <p className="text-[10px] text-zinc-500 mt-0.5">No account connected</p>
+          )}
         </div>
 
         <span
@@ -392,34 +501,35 @@ function EmployeeDesk({
         </svg>
       </div>
 
-      {/* Footer: Verified Model Badges + Independent Account Plan + Metrics */}
+      {/* Footer: Verified Model Badges (Tier, Access, Verification Source) + Independent Account Plan + Metrics */}
       <div className="relative z-10 space-y-2">
         <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
           <span className="text-zinc-500">Model:</span>
-          <span className="font-mono text-zinc-100 bg-[#181b23] px-1.5 py-0.5 rounded border border-[#262b36]">
+          <span className="font-mono text-zinc-100 bg-[#181b23] px-1.5 py-0.5 rounded border border-[#262b36] max-w-[160px] truncate" title={displayModel}>
             {displayModel}
           </span>
-          {tier !== 'UNKNOWN' && (
-            <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}>
-              {tier}
-            </span>
-          )}
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}
+            title="Verified model capability tier (independent of access status and account plan)"
+          >
+            Tier: {tier}
+          </span>
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getAccessBadgeClasses(effectiveAccessStatus)}`}
+            title="Live model access and selection verification status"
+          >
+            Access: {formatAccessStatusLabel(effectiveAccessStatus)}
+          </span>
           <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(verSource)}`}>
             {verSource}
           </span>
-          {accountPlanLabel && (
-            <span
-              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
-                /pro|ultra/i.test(accountPlanLabel)
-                  ? 'bg-purple-500/20 text-purple-200 border-purple-500/40'
-                  : /plus|workspace/i.test(accountPlanLabel)
-                  ? 'bg-blue-500/15 text-blue-300 border-blue-500/35'
-                  : 'bg-zinc-700/40 text-zinc-300 border-zinc-600/40'
-              }`}
-            >
-              Plan: {accountPlanLabel}
-            </span>
-          )}
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${getPlanBadgeClasses(formattedPlan)}`}
+            title="Account subscription plan (independent of model tier)"
+          >
+            Plan: {formattedPlan}
+            {formattedPlan !== 'Unknown' ? (accountPlanVerified ? ' · Verified' : ' · Unverified') : ''}
+          </span>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#161922] rounded-md p-2 border border-[#232734]">
@@ -475,8 +585,11 @@ interface WorkforceOfficeSceneProps {
   translator?: EmployeeCardData;
   translatorWorkers?: TranslatorPoolMemberData[];
   reviewer?: EmployeeCardData;
-  reviewerAccountSubtitle?: string | null;
+  reviewerEmail?: string | null;
+  reviewerDebugPort?: number | null;
   reviewerPlanLabel?: string | null;
+  reviewerPlanVerified?: boolean;
+  reviewerModelAccessStatus?: AccessStatusValue | null;
   activeBatchCount?: number;
   approvedBatchCount?: number;
 }
@@ -485,13 +598,40 @@ export function WorkforceOfficeScene({
   translator,
   translatorWorkers,
   reviewer,
-  reviewerAccountSubtitle,
+  reviewerEmail,
+  reviewerDebugPort,
   reviewerPlanLabel,
+  reviewerPlanVerified = false,
+  reviewerModelAccessStatus,
   activeBatchCount = 0,
   approvedBatchCount = 0
 }: WorkforceOfficeSceneProps) {
   const pool = Array.isArray(translatorWorkers) && translatorWorkers.length > 0 ? translatorWorkers : null;
   const hasMultipleTranslators = Boolean(pool && pool.length > 1);
+
+  const uniqueTranslatorPlans = pool
+    ? Array.from(new Set(pool.map((w) => formatDynamicPlanDisplay(w.planLabel, w.plan))))
+    : [];
+
+  const translatorStepLabel = hasMultipleTranslators
+    ? `${pool!.length} Translators (${uniqueTranslatorPlans.join(' + ')})`
+    : pool && pool.length === 1
+    ? `Translator · ${formatDynamicPlanDisplay(pool[0].planLabel, pool[0].plan)}`
+    : translator?.connectionStatus === 'connected'
+    ? 'Translator · Unknown'
+    : 'Translator · No Account';
+
+  const reviewerIsVerifiedPro =
+    reviewer?.modelTier === 'PRO' &&
+    !reviewer?.isExplicitFallback &&
+    reviewer?.connectionStatus === 'connected' &&
+    (reviewer?.verificationSource === 'LIVE' || reviewer?.verificationSource === 'CACHE');
+
+  const reviewerStepTitle = reviewerIsVerifiedPro
+    ? 'Pro Reviewer'
+    : reviewer?.isExplicitFallback
+    ? 'Reviewer (Standard Fallback)'
+    : 'Reviewer';
 
   const anyTranslatorWorking =
     translator?.status === 'WORKING' ||
@@ -518,20 +658,36 @@ export function WorkforceOfficeScene({
             }`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${anyTranslatorWorking ? 'bg-blue-400 animate-pulse' : 'bg-emerald-400'}`} />
-            1. {hasMultipleTranslators ? `${pool!.length} Translators (Free · Auto)` : 'Translator'}
+            1. {translatorStepLabel}
           </span>
           <span className="text-zinc-500 font-mono">── draft cues ──▶</span>
           <span
             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
               reviewerWorking
                 ? 'bg-purple-500/20 text-purple-200 border-purple-500/45'
-                : reviewer?.actualModel
+                : reviewerIsVerifiedPro
                 ? 'bg-[#181b23] text-purple-300 border-purple-500/30'
+                : reviewer?.isExplicitFallback
+                ? 'bg-[#181b23] text-amber-300 border-amber-500/30'
+                : reviewer?.actualModel
+                ? 'bg-[#181b23] text-zinc-200 border-zinc-600/40'
                 : 'bg-[#181b23] text-red-300 border-red-500/30'
             }`}
           >
-            <span className={`w-1.5 h-1.5 rounded-full ${reviewerWorking ? 'bg-purple-400 animate-pulse' : reviewer?.actualModel ? 'bg-purple-400' : 'bg-red-400'}`} />
-            2. Pro Reviewer ({reviewer?.actualModelName || 'Unavailable'})
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                reviewerWorking
+                  ? 'bg-purple-400 animate-pulse'
+                  : reviewerIsVerifiedPro
+                  ? 'bg-purple-400'
+                  : reviewer?.isExplicitFallback
+                  ? 'bg-amber-400'
+                  : reviewer?.actualModel
+                  ? 'bg-zinc-400'
+                  : 'bg-red-400'
+              }`}
+            />
+            2. {reviewerStepTitle} ({reviewer?.actualModelName || reviewer?.actualModel || 'Unavailable'})
           </span>
           <span className="text-zinc-500 font-mono">── QA &amp; timing ──▶</span>
           <span
@@ -548,21 +704,24 @@ export function WorkforceOfficeScene({
           {anyTranslatorWorking
             ? 'Translators sending Khmer drafts to Reviewer...'
             : reviewerWorking
-            ? 'Pro Reviewer checking Khmer quality & timing...'
-            : 'Ready — parallel Free Translators feed Pro Reviewer'}
+            ? 'Reviewer checking Khmer quality & timing...'
+            : hasMultipleTranslators
+            ? `Ready — ${pool!.length} parallel Translators feed Reviewer`
+            : 'Ready — Translator feeds Reviewer'}
         </span>
       </div>
 
-      {/* Main Office Floor: Translator Desk(s) ──[Animated Communication Lines]──▶ Pro Reviewer Desk */}
+      {/* Main Office Floor: Translator Desk(s) ──[Animated Communication Lines]──▶ Reviewer Desk */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_150px_1fr] gap-3 items-stretch">
-        {/* Left: One Animated Translator Office per Connected Free Account */}
+        {/* Left: One Animated Translator Office per Connected Translator Account */}
         {hasMultipleTranslators && pool ? (
           <div className="grid grid-cols-1 gap-3">
             {pool.map((w) => {
+              const planDisplay = formatDynamicPlanDisplay(w.planLabel, w.plan);
               const cardEmployee: EmployeeCardData = {
                 workerId: 'gemini_translator',
                 name: w.workerName,
-                role: `Translator (${w.planLabel})`,
+                role: `Translator · ${planDisplay}`,
                 configuredModel: w.actualModel || 'auto',
                 actualModel: w.actualModel,
                 actualModelName: w.actualModelName,
@@ -587,13 +746,23 @@ export function WorkforceOfficeScene({
                 lastError: w.lastError,
                 unavailableReason: null
               };
+              const workerAccess: AccessStatusValue = !w.actualModel
+                ? 'UNAVAILABLE'
+                : w.verificationSource === 'LIVE'
+                ? 'SELECTION_VERIFIED'
+                : w.connectionStatus === 'connected'
+                ? 'AVAILABLE'
+                : 'UNAVAILABLE';
               return (
                 <EmployeeDesk
                   key={w.accountId}
                   employee={cardEmployee}
                   variant="translator"
-                  accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
-                  accountPlanLabel={w.planLabel}
+                  accountEmail={w.emailMasked}
+                  accountDebugPort={w.debugPort}
+                  accountPlanLabel={w.planLabel || w.plan}
+                  accountPlanVerified={Boolean(w.planVerified)}
+                  modelAccessStatus={workerAccess}
                   compact
                 />
               );
@@ -601,9 +770,28 @@ export function WorkforceOfficeScene({
           </div>
         ) : (
           <EmployeeDesk
-            employee={translator}
+            employee={
+              pool?.[0]
+                ? {
+                    ...(translator || ({} as EmployeeCardData)),
+                    role: `Translator · ${formatDynamicPlanDisplay(pool[0].planLabel, pool[0].plan)}`
+                  }
+                : translator
+            }
             variant="translator"
-            accountSubtitle={pool?.[0] ? `${pool[0].emailMasked} :${pool[0].debugPort}` : null}
+            accountEmail={pool?.[0]?.emailMasked ?? null}
+            accountDebugPort={pool?.[0]?.debugPort ?? null}
+            accountPlanLabel={pool?.[0]?.planLabel || pool?.[0]?.plan || null}
+            accountPlanVerified={Boolean(pool?.[0]?.planVerified)}
+            modelAccessStatus={
+              !translator?.actualModel
+                ? 'UNAVAILABLE'
+                : translator.verificationSource === 'LIVE'
+                ? 'SELECTION_VERIFIED'
+                : translator.connectionStatus === 'connected'
+                ? 'AVAILABLE'
+                : 'UNAVAILABLE'
+            }
           />
         )}
 
@@ -786,12 +974,15 @@ export function WorkforceOfficeScene({
           <span className="h-px flex-1 bg-purple-500/30" />
         </div>
 
-        {/* Right: Gemini Pro Reviewer Desk */}
+        {/* Right: Reviewer Desk */}
         <EmployeeDesk
           employee={reviewer}
           variant="reviewer"
-          accountSubtitle={reviewerAccountSubtitle}
-          accountPlanLabel={reviewerPlanLabel}
+          accountEmail={reviewerEmail ?? null}
+          accountDebugPort={reviewerDebugPort ?? null}
+          accountPlanLabel={reviewerPlanLabel ?? null}
+          accountPlanVerified={reviewerPlanVerified}
+          modelAccessStatus={reviewerModelAccessStatus ?? null}
         />
       </div>
     </div>

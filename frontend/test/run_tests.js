@@ -36,3 +36,4 @@ require.extensions['.ts'] = compileTs;
 require.extensions['.tsx'] = compileTs;
 
 require('./test_workforce_panel.tsx');
+require('./test_workforce_office_scene.tsx');

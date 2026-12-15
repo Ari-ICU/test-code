@@ -27,7 +27,12 @@ import {
   getTierBadgeClasses,
   getVerificationBadgeClasses
 } from '@/components/studio/StudioWorkforcePanel';
-import { WorkforceOfficeScene } from '@/components/studio/WorkforceOfficeScene';
+import {
+  AccessStatusValue,
+  WorkforceOfficeScene,
+  formatAccessStatusLabel,
+  getAccessBadgeClasses
+} from '@/components/studio/WorkforceOfficeScene';
 
 interface JobSummary {
   id: string;
@@ -276,6 +281,16 @@ export default function WorkforcePage() {
   const selectableModels = detection?.models?.verifiedSelectable || snapshot?.discoveredModels || [];
   const approvedBatches = (jobState?.batches || []).filter((b) => b.stage === 'approved').length;
 
+  const reviewerModelAccessStatus: AccessStatusValue | null = useMemo(() => {
+    if (!reviewer?.actualModel) return 'UNAVAILABLE';
+    const match = allDiscoveredModels.find(
+      (m) => m.value === reviewer.actualModel || m.name === reviewer.actualModelName
+    );
+    if (match?.verificationState) return match.verificationState;
+    if (match?.selectionVerified) return 'SELECTION_VERIFIED';
+    return match?.availability || (reviewer.connectionStatus === 'connected' ? 'AVAILABLE' : 'UNAVAILABLE');
+  }, [reviewer, allDiscoveredModels]);
+
   return (
     <div className="min-h-screen bg-[#0b0d11] text-zinc-100 flex flex-col font-sans">
       {/* Studio Top Bar */}
@@ -424,18 +439,17 @@ export default function WorkforcePage() {
           </div>
         )}
 
-        {/* Animated Multi-Desk AI Office Floor (1 Translator Desk per Free Account + Pro Reviewer Desk) */}
+        {/* Animated Multi-Desk AI Office Floor */}
         <section>
           <WorkforceOfficeScene
             translator={translator}
             translatorWorkers={snapshot?.translatorWorkers}
             reviewer={reviewer}
-            reviewerAccountSubtitle={
-              detection?.account?.emailMasked
-                ? `${detection.account.emailMasked} :9223`
-                : null
-            }
+            reviewerEmail={detection?.account?.emailMasked || null}
+            reviewerDebugPort={detection?.account?.debugPort ?? null}
             reviewerPlanLabel={detection?.account?.planLabel || null}
+            reviewerPlanVerified={Boolean(detection?.account?.planVerified)}
+            reviewerModelAccessStatus={reviewerModelAccessStatus}
             activeBatchCount={jobState?.batches?.length || 0}
             approvedBatchCount={approvedBatches}
           />
@@ -742,31 +756,36 @@ export default function WorkforcePage() {
                             <div className="text-[10px] text-zinc-500 truncate">{m.description}</div>
                           )}
                         </div>
-                        <div className="flex items-center gap-1 flex-shrink-0">
-                          {isLocked ? (
-                            <span className="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-800/60 text-zinc-400 text-[9px] font-semibold uppercase">
-                              LOCKED
-                            </span>
-                          ) : (
-                            <>
-                              {m.tier && m.tier !== 'UNKNOWN' ? (
-                                <span
-                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
-                                >
-                                  {m.tier}
-                                </span>
-                              ) : (
-                                <span className="px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[9px] font-semibold uppercase">
-                                  UNLOCKED
-                                </span>
-                              )}
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
-                              >
-                                {m.verificationSource || 'UNVERIFIED'}
-                              </span>
-                            </>
-                          )}
+                        <div className="flex items-center gap-1 flex-wrap justify-end flex-shrink-0">
+                          <span
+                            title="Model capability tier (independent of access status and subscription)"
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${
+                              !m.tier || m.tier === 'UNKNOWN'
+                                ? 'bg-zinc-800/80 text-amber-300 border-amber-500/35'
+                                : getTierBadgeClasses(m.tier)
+                            }`}
+                          >
+                            {m.tier || 'UNKNOWN'}
+                          </span>
+                          <span
+                            title="Live model access / selection verification status"
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getAccessBadgeClasses(
+                              isLocked
+                                ? 'LOCKED'
+                                : m.verificationState || (m.selectionVerified ? 'SELECTION_VERIFIED' : m.availability)
+                            )}`}
+                          >
+                            {formatAccessStatusLabel(
+                              isLocked
+                                ? 'LOCKED'
+                                : m.verificationState || (m.selectionVerified ? 'SELECTION_VERIFIED' : m.availability)
+                            )}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
+                          >
+                            {m.verificationSource || 'UNVERIFIED'}
+                          </span>
                         </div>
                       </div>
                     );
