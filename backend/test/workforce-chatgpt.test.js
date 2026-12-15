@@ -1,3 +1,5 @@
+const fs = require('fs');
+const os = require('os');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -7,7 +9,11 @@ require('ts-node').register({
 });
 
 const { ChatGPTBrowserController, classifyChatGptDomSignals } = require('../src/engine/chatgptBrowser');
-const { isLikelyOcrNoiseSegment, detectTranslationIssues } = require('../src/engine/khmerUtils');
+const {
+  isLikelyOcrNoiseSegment,
+  detectTranslationIssues,
+  extractGlossaryAllowedTerms
+} = require('../src/engine/khmerUtils');
 const {
   extractJsonPayload,
   validateStructuredReviewOutput,
@@ -352,4 +358,797 @@ test('WorkforceService separates Stage 2 (gemini_pro_reviewer) and Stage 3 (chat
   assert.equal(snap.employees.gemini_pro_reviewer.workerId, 'gemini_pro_reviewer');
   assert.equal(snap.employees.chatgpt_reviewer.workerId, 'chatgpt_reviewer');
   assert.notEqual(snap.employees.chatgpt_reviewer.name, snap.employees.gemini_pro_reviewer.name);
+});
+
+// ============================================================================
+// Helper: Create an isolated WorkforceService harness for 3-stage pipeline tests
+// ============================================================================
+function createWorkforceHarness({
+  cues,
+  episodeGlossary = '',
+  allowedEnglishTerms = [],
+  chatgptWorkers = [{ id: 'acc_chatgpt_1', provider: 'chatgpt', debugPort: 9226, controller: { observedModel: 'GPT-4o' } }],
+  chatgptController = { observedModel: 'GPT-4o', sessionHealth: 'healthy' }
+}) {
+  process.env.STUDIO_DISABLE_AUTO_MONITOR = 'true';
+  const jobId = `cg_test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const job = {
+    id: jobId,
+    fileName: `${jobId}.mp4`,
+    status: 'completed',
+    episodeGlossary,
+    allowedEnglishTerms,
+    cues: cues.map((c, idx) => ({
+      index: idx + 1,
+      startMs: c.startMs ?? (idx + 1) * 1000,
+      endMs: c.endMs ?? (idx + 1) * 1000 + 800,
+      text: c.text,
+      translatedText: c.translatedText ?? '',
+      ...c
+    }))
+  };
+
+  const mockBrowser = {
+    onBrowserReadyListeners: [],
+    isAccountBusy: () => false,
+    getController: (id) => (id === 'acc_chatgpt_1' ? chatgptController : null),
+    getReadyWorkers: () => chatgptWorkers
+  };
+  const events = [];
+  const mockWs = {
+    broadcast: (type, payload) => events.push({ type, payload })
+  };
+  const mockTranslation = {
+    onJobProgressListeners: [],
+    onJobsClearedListeners: [],
+    getJob: (id) => (id === jobId ? job : null),
+    updateCues: (id, updated) => {
+      if (id === jobId) job.cues = updated;
+    }
+  };
+  const mockDetection = {};
+
+  const svc = new WorkforceService(mockBrowser, mockWs, mockTranslation, mockDetection);
+  // Prevent test runs from writing temp workforce_state.json into backend/data/jobs
+  const tmpJobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-cg-test-'));
+  svc.jobsDataDir = tmpJobsDir;
+  svc.updateModelConfig({
+    translatorModel: '4-hydrogen',
+    reviewerModel: 'gemini-pro-live',
+    explicitFallbackModel: null
+  });
+
+  const cleanup = () => {
+    try {
+      fs.rmSync(tmpJobsDir, { recursive: true, force: true });
+    } catch (_) {}
+  };
+
+  return { svc, job, jobId, events, cleanup };
+}
+
+function createThreeStageExecutor({ translatorReply, proReply, chatgptHandler }) {
+  let currentModel = '4-hydrogen';
+  const calls = [];
+  return {
+    calls,
+    executor: {
+      getAvailableModels: async () => ({
+        models: [
+          { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', badge: 'STANDARD' },
+          { value: 'gemini-pro-live', name: 'Gemini Pro Live', label: 'Gemini Pro Live', badge: 'PRO' }
+        ],
+        currentModel,
+        source: 'live'
+      }),
+      switchModel: async (m) => {
+        currentModel = m;
+        return { success: true, verified: true, model: m, requestedModel: m, observedModel: m, observedLabel: m };
+      },
+      getSelectedModel: async () => ({
+        found: true,
+        rawText: currentModel,
+        normalizedValue: currentModel
+      }),
+      enqueuePrompt: async (prompt, opts = {}) => {
+        calls.push({ prompt, opts });
+        if (opts.accountId === 'acc_chatgpt_1') {
+          return await chatgptHandler(prompt, opts);
+        }
+        if (opts.model === 'gemini-pro-live') {
+          return typeof proReply === 'function' ? await proReply(prompt, opts) : proReply;
+        }
+        return typeof translatorReply === 'function' ? await translatorReply(prompt, opts) : translatorReply;
+      }
+    }
+  };
+}
+
+test('Priority 1 (1): ChatGPT approved: true counts as approved ONLY when no correction is required', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: true },
+          { id: 2, approved: true }
+        ]
+      }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            { id: 1, approved: true },
+            {
+              id: 2,
+              approved: true,
+              correctedKhmer: 'ប្រញាប់ចាកចេញទៅ!',
+              reason: 'More dramatic Donghua phrasing'
+            }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    // Cue 1 had approved: true with NO correction -> approvedLines = 1
+    // Cue 2 had approved: true WITH correction -> correctedLines = 1, NOT counted in approvedLines!
+    assert.equal(snap.employees.chatgpt_reviewer.approvedLines, 1);
+    assert.equal(snap.employees.chatgpt_reviewer.correctedLines, 1);
+    assert.equal(snap.employees.chatgpt_reviewer.rejectedLines, 0);
+    assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!');
+    assert.equal(job.cues[1].originalTranslation, 'ឆាប់ទៅ!');
+    assert.equal(job.cues[1].translatedText, 'ប្រញាប់ចាកចេញទៅ!');
+    assert.equal(job.cues[1].chatgptSuggestion, 'ប្រញាប់ចាកចេញទៅ!');
+    assert.ok(job.cues[1].revisionHistory.some((r) => r.agent === 'chatgpt_reviewer'));
+    assert.equal(job.cues[1].startMs, 2000);
+    assert.equal(job.cues[1].endMs, 2800);
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'COMPLETED');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 1 (2): ChatGPT approved: false creates QA finding, preserves rejection reason, and counts as rejected', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '受死吧', translatedText: 'ស្លាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: true },
+          { id: 2, approved: true }
+        ]
+      }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            { id: 1, approved: true },
+            { id: 2, approved: false, reason: 'Too blunt — loses archaic cultivation tone' }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(snap.employees.chatgpt_reviewer.approvedLines, 1);
+    assert.equal(snap.employees.chatgpt_reviewer.rejectedLines, 1);
+    const rejFinding = state.translationFindings.find(
+      (f) => f.agent === 'chatgpt_reviewer' && f.cueIndex === 1
+    );
+    assert.ok(rejFinding, 'approved: false MUST create a QA finding');
+    assert.equal(rejFinding.category, 'reviewer_rejected');
+    assert.equal(rejFinding.applied, false);
+    assert.match(rejFinding.message, /Too blunt — loses archaic cultivation tone/);
+    assert.equal(state.batches[0].stage, 'changes_requested');
+    assert.equal(state.stageStates.human_approval.status, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.workflowStage, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.approvalStatus, 'changes_requested');
+    assert.equal(job.cues[1].translatedText, 'ស្លាប់ទៅ!');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 1 (3): Missing ChatGPT review IDs are NOT auto-approved and set ChatGPT stage PARTIAL + WAITING_FOR_APPROVAL', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: true },
+          { id: 2, approved: true }
+        ]
+      }),
+      // Intentionally omit ID 2!
+      chatgptHandler: async () => JSON.stringify({ reviews: [{ id: 1, approved: true }] })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(snap.employees.chatgpt_reviewer.approvedLines, 1, 'Omitted cue MUST NOT count as approved');
+    assert.equal(snap.employees.chatgpt_reviewer.missingLines, 1);
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'PARTIAL');
+    assert.equal(snap.employees.chatgpt_reviewer.status, 'PARTIAL');
+    const missingFinding = state.translationFindings.find(
+      (f) => f.agent === 'chatgpt_reviewer' && f.category === 'missing_review' && f.cueIndex === 1
+    );
+    assert.ok(missingFinding, 'Missing review ID must create a missing_review QA finding');
+    assert.equal(state.stageStates.human_approval.status, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.workflowStage, 'WAITING_FOR_APPROVAL');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 1 (4): Duplicate, unknown IDs, and malformed JSON from ChatGPT are rejected safely without mutating cues', async () => {
+  for (const [label, badPayload] of [
+    ['duplicate_id', JSON.stringify({ reviews: [{ id: 1, approved: true }, { id: 1, approved: false }] })],
+    ['unknown_id', JSON.stringify({ reviews: [{ id: 1, approved: true }, { id: 999, approved: false, correctedKhmer: 'ខុស' }] })],
+    ['malformed_json', '{ "reviews": [ { "id": 1, broken']
+  ]) {
+    const { svc, job, jobId, cleanup } = createWorkforceHarness({
+      cues: [{ text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }]
+    });
+
+    try {
+      const { executor } = createThreeStageExecutor({
+        proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+        chatgptHandler: async () => badPayload
+      });
+
+      const state = await svc.runWorkforcePipeline(jobId, {
+        skipTranslationIfPresent: true,
+        enableChatGptQa: true,
+        executorOverride: executor
+      });
+
+      const snap = svc.getSnapshot();
+      assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!', `${label}: cue must remain untouched`);
+      assert.equal(state.stageStates.chatgpt_reviewer.status, 'FAILED', `${label}: ChatGPT stage must be FAILED`);
+      assert.equal(snap.employees.chatgpt_reviewer.status, 'ERROR', `${label}: employee must NOT claim COMPLETED`);
+      assert.equal(state.workflowStage, 'PARTIAL', `${label}: Gemini-only completion must report PARTIAL`);
+      assert.ok(state.warnings.length > 0, `${label}: must record warning`);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test('Priority 1 (5): Invalid Khmer correction from ChatGPT is blocked by deterministic validation and recorded in revisionHistory', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [{ text: '李兄近来可好', translatedText: 'បងលីសុខសប្បាយជាទេ?' }]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            {
+              id: 1,
+              approved: false,
+              correctedKhmer: 'បងលី 近来可好 สวัสดี',
+              reason: 'Broken mixed-script suggestion'
+            }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(job.cues[0].translatedText, 'បងលីសុខសប្បាយជាទេ?', 'Invalid Khmer MUST NOT overwrite translation');
+    assert.equal(job.cues[0].originalTranslation, 'បងលីសុខសប្បាយជាទេ?');
+    assert.ok(job.cues[0].revisionHistory.some((r) => r.agent === 'chatgpt_reviewer'));
+    assert.equal(snap.employees.chatgpt_reviewer.correctedLines, 0);
+    assert.equal(snap.employees.chatgpt_reviewer.rejectedLines, 1);
+    const finding = state.translationFindings.find((f) => f.agent === 'chatgpt_reviewer');
+    assert.ok(finding);
+    assert.equal(finding.applied, false);
+    assert.equal(finding.severity, 'error');
+    assert.equal(finding.category, 'invalid_correction');
+    assert.equal(state.workflowStage, 'WAITING_FOR_APPROVAL');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 4 (6): Glossary allowlist flows into deterministic QA in khmerUtils and WorkforceService while flagging mixed-script typos', async () => {
+  const glossary = 'SERIES: Star Cultivation\n超光速引擎 -> HyperDrive\n灵核 -> QiCore\n王林 -> វ៉ាង លីន';
+  const extracted = extractGlossaryAllowedTerms(glossary);
+  assert.ok(extracted.allowedEnglishTerms.includes('HyperDrive'));
+  assert.ok(extracted.allowedEnglishTerms.includes('QiCore'));
+
+  // Configured glossary English term passes deterministic QA directly
+  const okGlossary = detectTranslationIssues(
+    '王林启动了超光速引擎和灵核',
+    'វ៉ាង លីន បានបើកHyperDrive និងQiCore ភ្លាម!',
+    'km',
+    { episodeGlossary: glossary }
+  );
+  assert.equal(okGlossary.ok, true);
+
+  // Genuine mixed-script typo (including lowercase 2-char "ai"!) MUST still be flagged
+  const badTypo = detectTranslationIssues('王林快走', 'វ៉ាង លីន បានaiទៅហើយ', 'km', { episodeGlossary: glossary });
+  assert.equal(badTypo.ok, false);
+  assert.ok(badTypo.reasons.includes('mixed_latin_typo'));
+
+  // End-to-end inside WorkforceService: ChatGPT correction containing glossary term HyperDrive is accepted!
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    episodeGlossary: glossary,
+    allowedEnglishTerms: ['StarGate'],
+    cues: [{ text: '王林启动超光速引擎', translatedText: 'វ៉ាង លីន បើកម៉ាស៊ីនលឿន' }]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            {
+              id: 1,
+              approved: false,
+              correctedKhmer: 'វ៉ាង លីន បានបើកHyperDrive ឆ្លងកាត់StarGate!',
+              reason: 'Use approved glossary terms HyperDrive and StarGate'
+            }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(job.cues[0].translatedText, 'វ៉ាង លីន បានបើកHyperDrive ឆ្លងកាត់StarGate!');
+    assert.equal(state.stageStates.deterministic_qa.status, 'COMPLETED');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 1 (7): Human-approved subtitles are NEVER overwritten by Gemini Pro or ChatGPT Final QA', async () => {
+  const cue = { text: '李兄近来可好', translatedText: 'បងលីសុខសប្បាយជាទេ?' };
+  applyHumanApproval(cue, 'បងលី តើសុខសប្បាយជាទេ?', 'Human locked preferred Khmer line');
+
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [cue]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: false, correctedKhmer: 'តើបងលីសុខសប្បាយទេ?', reason: 'Pro alt phrasing' }
+        ]
+      }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            { id: 1, approved: false, correctedKhmer: 'បងលីសុខសប្បាយឬទេ?', reason: 'ChatGPT alt phrasing' }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(job.cues[0].translatedText, 'បងលី តើសុខសប្បាយជាទេ?');
+    assert.equal(job.cues[0].finalTranslation, 'បងលី តើសុខសប្បាយជាទេ?');
+    assert.equal(job.cues[0].chatgptSuggestion, 'បងលីសុខសប្បាយឬទេ?');
+    assert.ok(job.cues[0].revisionHistory.some((r) => r.agent === 'chatgpt_reviewer'));
+    const cgFinding = state.translationFindings.find((f) => f.agent === 'chatgpt_reviewer');
+    assert.ok(cgFinding);
+    assert.equal(cgFinding.applied, false);
+    assert.match(cgFinding.message, /human-approved line preserved/i);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 2 (8): ChatGPT unavailable sets UNAVAILABLE/SKIPPED and reports PARTIAL Gemini-only completion with warning', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    chatgptWorkers: [],
+    cues: [{ text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () => {
+        throw new Error('Should never be called when ChatGPT is unavailable');
+      }
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(snap.employees.chatgpt_reviewer.status, 'UNAVAILABLE');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'SKIPPED');
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'COMPLETED');
+    assert.equal(state.stageStates.deterministic_qa.status, 'COMPLETED');
+    assert.equal(state.workflowStage, 'PARTIAL');
+    assert.ok(state.warnings.some((w) => /ChatGPT Final QA/i.test(w)));
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 5 (9): ChatGPT browser disconnection & partial streaming responses are reported accurately and never treated as completed', async () => {
+  // Part A: ChatGPTBrowserController._waitForChatGptResponse rejects mid-wait disconnect
+  const ctrl = new ChatGPTBrowserController({ debugPort: 9998 });
+  let evalCall = 0;
+  ctrl.page = {
+    isClosed: () => evalCall >= 1,
+    waitForTimeout: async () => {},
+    evaluate: async () => {
+      evalCall++;
+      throw new Error('WebSocket is not open: target closed');
+    }
+  };
+  await assert.rejects(
+    () => ctrl._waitForChatGptResponse(0, 5000, { initialDelayMs: 0, pollIntervalMs: 1 }),
+    /ChatGPT Chrome browser disconnected/i
+  );
+  assert.equal(ctrl.sessionHealth, 'disconnected');
+  assert.equal(ctrl.status, 'disconnected');
+
+  // Part B: Partial streaming response (stop button still visible) MUST NEVER be treated as complete on timeout
+  const ctrlPartial = new ChatGPTBrowserController({ debugPort: 9997 });
+  ctrlPartial.page = {
+    isClosed: () => false,
+    waitForTimeout: async () => new Promise((r) => setTimeout(r, 5)),
+    evaluate: async () => ({
+      totalMessages: 1,
+      isStopVisible: true,
+      extractedText: '{"reviews":[{"id":1,"approved":tr'
+    })
+  };
+  await assert.rejects(
+    () =>
+      ctrlPartial._waitForChatGptResponse(0, 30, {
+        initialDelayMs: 0,
+        pollIntervalMs: 5,
+        maxStalledStreamingTicks: 3
+      }),
+    /partial\/incomplete/i
+  );
+
+  // Part C: WorkforceService handles browser disconnection without retrying or falsely marking COMPLETED
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [{ text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }]
+  });
+
+  try {
+    let chatGptCalls = 0;
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () => {
+        chatGptCalls++;
+        throw new Error('ChatGPT Chrome browser disconnected while waiting for response');
+      }
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(chatGptCalls, 1, 'Disconnected browser must NOT trigger duplicate retries');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'FAILED');
+    assert.equal(snap.employees.chatgpt_reviewer.status, 'ERROR');
+    assert.equal(snap.employees.chatgpt_reviewer.connectionStatus, 'disconnected');
+    assert.equal(snap.employees.chatgpt_reviewer.sessionHealth, 'disconnected');
+    assert.equal(state.workflowStage, 'PARTIAL');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 3 (10): Legacy account migration isolates ChatGPT from primary & secondary Gemini profiles, preserves valid paths, and never deletes dirs', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-iso-test-'));
+  const existingValidDir = path.join(tmpRoot, 'custom_valid_gpt_profile');
+  const secondaryGeminiDir = path.join(tmpRoot, 'acc_gemini_secondary');
+  fs.mkdirSync(existingValidDir, { recursive: true });
+  fs.mkdirSync(secondaryGeminiDir, { recursive: true });
+  const sentinelFile = path.join(existingValidDir, 'Cookies');
+  fs.writeFileSync(sentinelFile, 'session-data', 'utf8');
+
+  try {
+    const legacy = [
+      {
+        id: 'acc_primary',
+        provider: 'gemini',
+        email: 'primary@gmail.com',
+        isPrimary: true,
+        debugPort: 9223,
+        profileDir: path.join(tmpRoot, 'acc_primary')
+      },
+      {
+        id: 'acc_gemini_2',
+        provider: 'gemini',
+        email: 'second@gmail.com',
+        debugPort: 9224,
+        profileDir: secondaryGeminiDir
+      },
+      // Collides with SECONDARY Gemini profile (even with trailing slash!) and port 9224
+      {
+        id: 'acc_chatgpt_collide_secondary',
+        provider: 'chatgpt',
+        email: 'gpt-sec@gmail.com',
+        debugPort: 9224,
+        profileDir: `${secondaryGeminiDir}${path.sep}`,
+        sharedChrome: true,
+        googleAccountIndex: 2
+      },
+      // Already has valid, non-colliding custom profile & unique port -> MUST be preserved!
+      {
+        id: 'acc_chatgpt_valid',
+        provider: 'chatgpt',
+        email: 'gpt-valid@gmail.com',
+        debugPort: 9240,
+        profileDir: existingValidDir,
+        sharedChrome: false
+      },
+      // Collides with acc_chatgpt_valid profile & port
+      {
+        id: 'acc_chatgpt_collide_other_gpt',
+        provider: 'chatgpt',
+        email: 'gpt-dup@gmail.com',
+        debugPort: 9240,
+        profileDir: path.join(tmpRoot, '.', 'custom_valid_gpt_profile')
+      }
+    ];
+
+    const { accounts, changed } = normalizePoolAccounts(legacy, tmpRoot);
+    assert.equal(changed, true);
+
+    const g1 = accounts.find((a) => a.id === 'acc_primary');
+    const g2 = accounts.find((a) => a.id === 'acc_gemini_2');
+    const cg1 = accounts.find((a) => a.id === 'acc_chatgpt_collide_secondary');
+    const cgValid = accounts.find((a) => a.id === 'acc_chatgpt_valid');
+    const cgDup = accounts.find((a) => a.id === 'acc_chatgpt_collide_other_gpt');
+
+    // Valid existing path & port preserved untouched
+    assert.equal(cgValid.profileDir, existingValidDir);
+    assert.equal(cgValid.debugPort, 9240);
+    assert.equal(fs.existsSync(sentinelFile), true, 'Never delete profile directories or session data');
+
+    // No profile collision with primary Gemini, secondary Gemini, or another ChatGPT account
+    const geminiProfiles = new Set([path.resolve(g1.profileDir), path.resolve(g2.profileDir)]);
+    const chatgptProfiles = [cg1, cgValid, cgDup].map((a) => path.resolve(a.profileDir));
+    for (const p of chatgptProfiles) {
+      assert.equal(geminiProfiles.has(p), false, `ChatGPT profile ${p} must not collide with any Gemini profile`);
+    }
+    assert.equal(new Set(chatgptProfiles).size, 3, 'Every ChatGPT account must have a unique persistent profile');
+
+    // Unique CDP ports across all ChatGPT & Gemini accounts
+    const allPorts = [g1.debugPort, g2.debugPort, cg1.debugPort, cgValid.debugPort, cgDup.debugPort];
+    assert.equal(new Set(allPorts).size, allPorts.length, 'Every ChatGPT port must be unique and non-colliding');
+    assert.equal(cg1.sharedChrome, false);
+    assert.equal(cg1.googleAccountIndex, undefined);
+
+    // Re-running normalization on already-clean accounts reports changed: false
+    const secondPass = normalizePoolAccounts(accounts, tmpRoot);
+    assert.equal(secondPass.changed, false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Priority 5 (11): Retry and duplicate prompt prevention in ChatGPTBrowserController and WorkforceService', async () => {
+  // Part A: enqueuePrompt blocks concurrent queued/in-flight duplicate prompts & reused idempotencyKey
+  const ctrl = new ChatGPTBrowserController({ debugPort: 9996 });
+  let releaseFirst;
+  const firstGate = new Promise((r) => {
+    releaseFirst = r;
+  });
+  let execCalls = 0;
+  ctrl._executePromptInternal = async (_prompt, opts) => {
+    execCalls++;
+    await firstGate;
+    if (opts?.idempotencyKey) {
+      ctrl.completedIdempotencyKeys.add(`key:${opts.idempotencyKey}`);
+    }
+    return '{"reviews":[]}';
+  };
+  ctrl.refreshAuthStatus = async () => true;
+
+  const p1 = ctrl.enqueuePrompt('Review batch #1', { idempotencyKey: 'job1:batch:0' });
+  await assert.rejects(
+    () => ctrl.enqueuePrompt('Review batch #1', { idempotencyKey: 'job1:batch:0' }),
+    /Duplicate ChatGPT prompt submission blocked/i
+  );
+  releaseFirst();
+  await p1;
+  assert.equal(execCalls, 1);
+
+  // Re-submitting same idempotencyKey without allowRetry is also blocked
+  await assert.rejects(
+    () => ctrl.enqueuePrompt('Review batch #1', { idempotencyKey: 'job1:batch:0' }),
+    /Duplicate ChatGPT prompt submission blocked/i
+  );
+
+  // Part B: WorkforceService retries pre-submission transient errors once, but NEVER retries post-submission errors
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    let batch0Calls = 0;
+    let batch1Calls = 0;
+    const { executor } = createThreeStageExecutor({
+      proReply: async (_p, opts) => {
+        const isFirst = String(opts.statusLabel).includes('1/2');
+        return JSON.stringify({ reviews: [{ id: isFirst ? 1 : 2, approved: true }] });
+      },
+      chatgptHandler: async (_p, opts) => {
+        if (String(opts.idempotencyKey).endsWith(':0')) {
+          batch0Calls++;
+          if (batch0Calls === 1) {
+            // Pre-submission transient error (promptSubmitted NOT set) -> safe to retry once
+            throw new Error('Failed to submit Reviewer QA prompt in ChatGPT Web (message remained unsent)');
+          }
+          return JSON.stringify({ reviews: [{ id: 1, approved: true }] });
+        }
+        batch1Calls++;
+        // Post-submission timeout (promptSubmitted = true) -> MUST NOT retry / duplicate submission!
+        const err = new Error('Timed out with partial/incomplete ChatGPT Web response (rejected)');
+        err.promptSubmitted = true;
+        throw err;
+      }
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      batchSize: 1,
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(batch0Calls, 2, 'Pre-submission failure should retry once cleanly');
+    assert.equal(batch1Calls, 1, 'Post-submission failure MUST NOT re-submit duplicate prompt');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'PARTIAL');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Priority 2 (12): End-to-end 3-stage workflow statuses (COMPLETED, WAITING_FOR_APPROVAL -> COMPLETED, and FAILED when Gemini-only disallowed)', async () => {
+  // Scenario A: Clean 3-stage completion -> COMPLETED across all AI + deterministic stages
+  const h1 = createWorkforceHarness({
+    cues: [{ text: '前辈小心', translatedText: '' }]
+  });
+  try {
+    const { executor } = createThreeStageExecutor({
+      translatorReply: '[1] ព្រឹទ្ធាចារ្យប្រយ័ត្ន!',
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () => JSON.stringify({ reviews: [{ id: 1, approved: true }] })
+    });
+
+    const state = await h1.svc.runWorkforcePipeline(h1.jobId, {
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(state.stageStates.gemini_translator.status, 'COMPLETED');
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'COMPLETED');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'COMPLETED');
+    assert.equal(state.stageStates.deterministic_qa.status, 'COMPLETED');
+    assert.equal(state.stageStates.human_approval.status, 'SKIPPED');
+    assert.equal(state.workflowStage, 'COMPLETED');
+    assert.equal(state.approvalStatus, 'approved');
+  } finally {
+    h1.cleanup();
+  }
+
+  // Scenario B: ChatGPT rejects without fix -> WAITING_FOR_APPROVAL, then human approves -> COMPLETED
+  const h2 = createWorkforceHarness({
+    cues: [{ text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }]
+  });
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () =>
+        JSON.stringify({ reviews: [{ id: 1, approved: false, reason: 'Check pronoun register' }] })
+    });
+
+    const state = await h2.svc.runWorkforcePipeline(h2.jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(state.stageStates.gemini_translator.status, 'SKIPPED');
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'COMPLETED');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'COMPLETED');
+    assert.equal(state.stageStates.human_approval.status, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.workflowStage, 'WAITING_FOR_APPROVAL');
+
+    const finding = state.translationFindings[0];
+    h2.svc.approveTranslationFinding(h2.jobId, finding.id);
+    const updated = h2.svc.getSnapshot().jobs[h2.jobId];
+    assert.equal(updated.stageStates.human_approval.status, 'COMPLETED');
+    assert.equal(updated.workflowStage, 'COMPLETED');
+    assert.equal(updated.approvalStatus, 'approved');
+  } finally {
+    h2.cleanup();
+  }
+
+  // Scenario C: ChatGPT fails when allowGeminiOnlyCompletion is false -> FAILED (never silently COMPLETED)
+  const h3 = createWorkforceHarness({
+    cues: [{ text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }]
+  });
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () => {
+        throw new Error('Human verification / Cloudflare challenge required in ChatGPT Chrome window');
+      }
+    });
+
+    const state = await h3.svc.runWorkforcePipeline(h3.jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      allowGeminiOnlyCompletion: false,
+      executorOverride: executor
+    });
+
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'FAILED');
+    assert.equal(state.workflowStage, 'FAILED');
+    assert.equal(state.approvalStatus, 'failed');
+  } finally {
+    h3.cleanup();
+  }
 });
