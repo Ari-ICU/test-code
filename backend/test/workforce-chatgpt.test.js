@@ -20,11 +20,13 @@ const {
   ensureCueProtectionFields,
   recordAgentSuggestion,
   applyHumanApproval,
-  revertCueToOriginal
+  revertCueToOriginal,
+  evaluateExportSafety
 } = require('../src/workforce/review-validator');
 const { validateTimestampProposal } = require('../src/workforce/timestamp-validator');
 const { normalizePoolAccounts } = require('../src/accounts/accounts.service');
 const { WorkforceService } = require('../src/workforce/workforce.service');
+const { TranslationService } = require('../src/translation/translation.service');
 
 test('ChatGPT DOM detection: never fabricates plan or verified=true when signals are absent', () => {
   const unknownRes = classifyChatGptDomSignals({
@@ -1150,5 +1152,391 @@ test('Priority 2 (12): End-to-end 3-stage workflow statuses (COMPLETED, WAITING_
     assert.equal(state.approvalStatus, 'failed');
   } finally {
     h3.cleanup();
+  }
+});
+
+// ============================================================================
+// Hardening Tests: Gemini Pro Strict JSON Validation, ChatGPT Rejection Semantics,
+// Partial Batch Failures, and Pre-Export Safety Gate
+// ============================================================================
+
+test('Hardening (1): Gemini Pro malformed JSON fails batch cleanly without modifying original translations', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    let chatGptCalled = false;
+    const { executor } = createThreeStageExecutor({
+      proReply: '{"reviews":[{"id":1,"approved":true,"correctedKhmer":"កែខុស"',
+      chatgptHandler: async () => {
+        chatGptCalled = true;
+        return JSON.stringify({ reviews: [] });
+      }
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(chatGptCalled, false, 'ChatGPT Pass 2 must NOT run on a failed Gemini Pro batch');
+    assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!');
+    assert.equal(job.cues[1].translatedText, 'ឆាប់ទៅ!');
+    assert.equal(state.batches[0].stage, 'failed');
+    assert.match(state.batches[0].lastError || '', /malformed_json/i);
+    assert.ok(state.warnings.some((w) => /malformed_json/i.test(w)));
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'FAILED');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'SKIPPED');
+    assert.equal(state.workflowStage, 'FAILED');
+    assert.equal(state.approvalStatus, 'failed');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening (2): Gemini Pro duplicate subtitle IDs reject entire batch and leave original translations unchanged', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'ការកែទី១' },
+          { id: 1, approved: false, correctedKhmer: 'ការកែទី២' },
+          { id: 2, approved: true }
+        ]
+      }),
+      chatgptHandler: async () => JSON.stringify({ reviews: [] })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!', 'Must NOT apply partial changes on duplicate IDs');
+    assert.equal(job.cues[1].translatedText, 'ឆាប់ទៅ!');
+    assert.equal(state.batches[0].stage, 'failed');
+    assert.match(state.batches[0].lastError || '', /duplicate_id/i);
+    assert.ok(state.warnings.some((w) => /duplicate_id/i.test(w)));
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'FAILED');
+    assert.equal(state.workflowStage, 'FAILED');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening (3): Gemini Pro unknown subtitle IDs reject entire batch without applying valid sibling items', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'មិនគួរត្រូវបានអនុវត្តទេ!' },
+          { id: 2, approved: true },
+          { id: 999, approved: false, correctedKhmer: 'INVENTED' }
+        ]
+      }),
+      chatgptHandler: async () => JSON.stringify({ reviews: [] })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!', 'Must NOT apply sibling cue #1 when batch has unknown ID 999');
+    assert.equal(job.cues[1].translatedText, 'ឆាប់ទៅ!');
+    assert.equal(state.batches[0].stage, 'failed');
+    assert.match(state.batches[0].lastError || '', /unknown_id/i);
+    assert.ok(state.warnings.some((w) => /unknown_id/i.test(w)));
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'FAILED');
+    assert.equal(state.workflowStage, 'FAILED');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening (4): Gemini Pro missing subtitle IDs are NOT auto-approved and require human review', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      // Intentionally omits ID 2
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            { id: 1, approved: true },
+            { id: 2, approved: true }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: false,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(snap.employees.gemini_pro_reviewer.approvedLines, 1, 'Missing cue #2 must NOT count as approved');
+    assert.equal(snap.employees.gemini_pro_reviewer.missingLines, 1);
+    assert.equal(state.batches[0].stage, 'changes_requested');
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'PARTIAL');
+    assert.equal(state.stageStates.human_approval.status, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.workflowStage, 'WAITING_FOR_APPROVAL');
+    const missingFinding = state.translationFindings.find(
+      (f) => f.agent === 'gemini_pro_reviewer' && f.category === 'missing_review' && f.cueIndex === 1
+    );
+    assert.ok(missingFinding);
+    assert.equal(missingFinding.applied, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening (6): ChatGPT approved: false WITH a valid correction remains rejected/revision-required and NOT human-approved', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [{ text: '李兄近来可好', translatedText: 'បងលីសុខសប្បាយជាទេ?' }]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            {
+              id: 1,
+              approved: false,
+              correctedKhmer: 'មិនដឹងថាបងលីសុខសប្បាយជាទេ?',
+              reason: 'Needs polite Donghua greeting'
+            }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    // Valid suggestion applied as candidate & recorded in history, original preserved, NOT humanApproved!
+    assert.equal(job.cues[0].originalTranslation, 'បងលីសុខសប្បាយជាទេ?');
+    assert.equal(job.cues[0].translatedText, 'មិនដឹងថាបងលីសុខសប្បាយជាទេ?');
+    assert.equal(job.cues[0].chatgptSuggestion, 'មិនដឹងថាបងលីសុខសប្បាយជាទេ?');
+    assert.notEqual(job.cues[0].humanApproved, true, 'Valid AI correction MUST NOT silently become human-approved');
+    assert.ok(job.cues[0].revisionHistory.some((r) => r.agent === 'chatgpt_reviewer'));
+
+    // Remains rejected / revision-required awaiting human approval
+    assert.equal(snap.employees.chatgpt_reviewer.approvedLines, 0);
+    assert.equal(snap.employees.chatgpt_reviewer.rejectedLines, 1);
+    assert.equal(snap.employees.chatgpt_reviewer.correctedLines, 1);
+    assert.equal(state.batches[0].stage, 'changes_requested');
+    assert.equal(state.stageStates.human_approval.status, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.workflowStage, 'WAITING_FOR_APPROVAL');
+    assert.equal(state.approvalStatus, 'changes_requested');
+
+    // Export MUST be blocked until human approves or reverts!
+    const gateBefore = evaluateExportSafety({ workforceState: state });
+    assert.equal(gateBefore.allowed, false);
+    assert.ok(gateBefore.pendingHumanApprovalCount >= 1);
+
+    // Once human explicitly approves the finding, cue becomes humanApproved & export is allowed
+    const finding = state.translationFindings.find((f) => f.agent === 'chatgpt_reviewer');
+    assert.ok(finding);
+    svc.approveTranslationFinding(jobId, finding.id);
+    assert.equal(job.cues[0].humanApproved, true);
+    const updatedState = svc.getSnapshot().jobs[jobId];
+    assert.equal(updatedState.stageStates.human_approval.status, 'COMPLETED');
+    assert.equal(updatedState.workflowStage, 'COMPLETED');
+    assert.equal(updatedState.approvalStatus, 'approved');
+    const gateAfter = evaluateExportSafety({ workforceState: updatedState });
+    assert.equal(gateAfter.allowed, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening (9): Partial ChatGPT batch failure reports PARTIAL cleanly and distinguishes non-blocking warning from blocking errors', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: async (_p, opts) => {
+        const isFirst = String(opts.statusLabel).includes('1/2');
+        return JSON.stringify({ reviews: [{ id: isFirst ? 1 : 2, approved: true }] });
+      },
+      chatgptHandler: async (_p, opts) => {
+        if (String(opts.idempotencyKey).endsWith(':0')) {
+          return JSON.stringify({ reviews: [{ id: 1, approved: true }] });
+        }
+        // Batch 2 returns malformed JSON -> fails Batch 2 while Batch 1 succeeded
+        return '{ broken json';
+      }
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      batchSize: 1,
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    const snap = svc.getSnapshot();
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'COMPLETED');
+    assert.equal(state.stageStates.chatgpt_reviewer.status, 'PARTIAL');
+    assert.equal(snap.employees.chatgpt_reviewer.status, 'PARTIAL');
+    assert.equal(snap.employees.chatgpt_reviewer.completedCount, 1);
+    assert.equal(snap.employees.chatgpt_reviewer.failedCount, 1);
+    assert.equal(state.workflowStage, 'PARTIAL');
+    assert.ok(state.warnings.length > 0);
+
+    // Because Gemini-only completion was permitted and 0 blocking errors / 0 pending approvals exist,
+    // exportGate allows export while preserving warnings distinctly from blocking errors.
+    const gate = evaluateExportSafety({
+      qualityReport: { passed: true, errorCount: 0, warningCount: 0, issues: [] },
+      workforceState: state
+    });
+    assert.equal(gate.allowed, true);
+    assert.equal(gate.blockingErrorCount, 0);
+    assert.ok(gate.warningCount >= 1);
+    assert.ok(gate.warnings.length >= 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Hardening (10): Export is blocked by unresolved critical QA findings, failed batches, or pending human approval, and unblocked once resolved', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'export-gate-test-'));
+  const dummyVideo = path.join(tmpDir, 'ep1.mp4');
+  fs.writeFileSync(dummyVideo, Buffer.alloc(2048));
+
+  const mockBrowser = { getPoolRouter: () => ({}) };
+  const mockWs = { broadcast: () => {}, addLog: () => {} };
+  const ts = new TranslationService(mockBrowser, mockWs);
+  const jobId = `exp_gate_${Date.now()}`;
+
+  try {
+    // 1. Deterministic QC blocking error (untranslated CJK) blocks muxVideo!
+    ts.activeJobs.set(jobId, {
+      id: jobId,
+      inputType: 'video',
+      fileName: 'ep1.mp4',
+      filePath: dummyVideo,
+      status: 'completed',
+      targetLanguage: 'km',
+      cues: [{ index: 1, startMs: 500, endMs: 2500, text: '王林出手了', translatedText: 'វ៉ាង លីន 出手了' }]
+    });
+
+    await assert.rejects(
+      () => ts.muxVideo(jobId, 'mp4', { burnSubtitles: true }),
+      /Export blocked by unresolved QA\/approval gate/i
+    );
+
+    // 2. Clean cues, but Workforce has an unresolved blocking rejection finding -> MUST block export!
+    ts.activeJobs.set(jobId, {
+      id: jobId,
+      inputType: 'video',
+      fileName: 'ep1.mp4',
+      filePath: dummyVideo,
+      status: 'completed',
+      targetLanguage: 'km',
+      cues: [{ index: 1, startMs: 500, endMs: 2500, text: '王林出手了', translatedText: 'វ៉ាង លីន បានចេញដៃហើយ!' }]
+    });
+    let activeWfState = {
+      jobId,
+      workflowStage: 'WAITING_FOR_APPROVAL',
+      approvalStatus: 'changes_requested',
+      stageStates: {
+        gemini_pro_reviewer: { status: 'COMPLETED' },
+        chatgpt_reviewer: { status: 'COMPLETED' },
+        deterministic_qa: { status: 'COMPLETED' },
+        human_approval: { status: 'WAITING_FOR_APPROVAL', reason: '1 unresolved QA finding' }
+      },
+      batches: [{ batchIndex: 0, stage: 'changes_requested', lastError: null }],
+      translationFindings: [
+        {
+          id: 'f1',
+          cueIndex: 0,
+          severity: 'error',
+          category: 'reviewer_rejected',
+          agent: 'chatgpt_reviewer',
+          message: '[ChatGPT Final QA] Tone needs adjustment',
+          applied: false,
+          humanApproved: false
+        }
+      ],
+      timestampProposals: [],
+      warnings: []
+    };
+    ts.workforceStateProvider = (id) => (id === jobId ? activeWfState : null);
+
+    const qcCheckBlocked = ts.runJobQualityCheck(jobId, false);
+    assert.equal(qcCheckBlocked.report.passed, true, 'Deterministic QC alone passed');
+    assert.equal(qcCheckBlocked.exportGate.allowed, false, 'Export gate MUST still block on unresolved workforce rejection');
+    assert.ok(qcCheckBlocked.exportGate.blockingReasons.length > 0);
+
+    await assert.rejects(
+      () => ts.muxVideo(jobId, 'mkv', { burnSubtitles: false }),
+      /Export blocked by unresolved QA\/approval gate/i
+    );
+    await assert.rejects(
+      () => ts.exportReel(jobId, { startTime: 0, durationSec: 30 }),
+      /Export blocked by unresolved QA\/approval gate/i
+    );
+
+    // 3. Once human approves the finding & only a non-blocking warning remains -> exportGate.allowed === true!
+    activeWfState = {
+      ...activeWfState,
+      workflowStage: 'PARTIAL',
+      approvalStatus: 'approved',
+      stageStates: {
+        ...activeWfState.stageStates,
+        chatgpt_reviewer: { status: 'SKIPPED', reason: 'ChatGPT unavailable' },
+        human_approval: { status: 'COMPLETED', reason: 'Approved by human' }
+      },
+      batches: [{ batchIndex: 0, stage: 'approved', lastError: null }],
+      translationFindings: [{ ...activeWfState.translationFindings[0], applied: true, humanApproved: true }],
+      warnings: ['ChatGPT Final QA was unavailable; workflow proceeded with Gemini-only review.']
+    };
+
+    const qcCheckAllowed = ts.runJobQualityCheck(jobId, false);
+    assert.equal(qcCheckAllowed.exportGate.allowed, true, 'Resolved findings with only non-blocking warnings should allow export');
+    assert.equal(qcCheckAllowed.exportGate.blockingErrorCount, 0);
+    assert.ok(qcCheckAllowed.exportGate.warningCount >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -7,6 +7,10 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { BrowserService } from '../browser/browser.service';
 import {
+  evaluateExportSafety,
+  ExportSafetyEvaluation
+} from '../workforce/review-validator';
+import {
   assertSafePath,
   getApprovedMediaRoots,
   getApprovedOutputRoots,
@@ -70,6 +74,7 @@ export class TranslationService {
   public readonly activeJobs = new Map<string, any>();
   public readonly onJobProgressListeners: Array<(job: any) => void> = [];
   public readonly onJobsClearedListeners: Array<() => void> = [];
+  public workforceStateProvider: ((jobId: string) => any | null) | null = null;
   private readonly ttsMemCache = new Map<string, Buffer>();
   private readonly ttsInFlight = new Map<string, Promise<Buffer>>();
   private readonly muxInFlight = new Map<string, Promise<any>>();
@@ -726,6 +731,61 @@ export class TranslationService {
     };
   }
 
+  private getWorkforceStateForJob(jobId: string): any | null {
+    if (typeof this.workforceStateProvider === 'function') {
+      try {
+        const live = this.workforceStateProvider(jobId);
+        if (live) return live;
+      } catch (_) {}
+    }
+    try {
+      const safeId = String(jobId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const statePath = path.join(this.rootDir, 'backend', 'data', 'jobs', safeId, 'workforce_state.json');
+      if (fs.existsSync(statePath)) {
+        return JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  public evaluateJobExportSafety(jobId: string): { report: any; exportGate: ExportSafetyEvaluation } {
+    const job = this.activeJobs.get(jobId);
+    if (!job || !Array.isArray(job.cues)) {
+      throw new Error('Translation job not found');
+    }
+    const targetLang = job.targetLanguage || 'km';
+    const report = runFullQualityControl(job.cues, {
+      targetLanguage: targetLang,
+      episodeGlossary: job.episodeGlossary || '',
+      allowedEnglishTerms: Array.isArray(job.allowedEnglishTerms) ? job.allowedEnglishTerms : [],
+      allowedChineseTerms: Array.isArray(job.allowedChineseTerms) ? job.allowedChineseTerms : []
+    });
+    const workforceState = this.getWorkforceStateForJob(jobId);
+    const exportGate = evaluateExportSafety({ qualityReport: report, workforceState });
+    return { report, exportGate };
+  }
+
+  private assertExportAllowed(jobId: string): ExportSafetyEvaluation {
+    const job = this.activeJobs.get(jobId);
+    const { report, exportGate } = this.evaluateJobExportSafety(jobId);
+    if (job) {
+      job.qualityReport = report;
+    }
+    if (!exportGate.allowed) {
+      const msg = `Export blocked by unresolved QA/approval gate: ${exportGate.blockingReasons.join(' | ')}`;
+      this.wsHub.addLog('system', 'error', msg);
+      throw new ConflictException(msg);
+    }
+    if (exportGate.warnings.length > 0) {
+      this.wsHub.addLog(
+        'system',
+        'warn',
+        `Export proceeding with ${exportGate.warningCount} non-blocking warning(s): ${exportGate.warnings.join(' | ')}`
+      );
+    }
+    return exportGate;
+  }
+
   runJobQualityCheck(jobId: string, autoFix = false) {
     const job = this.activeJobs.get(jobId);
     if (!job || !Array.isArray(job.cues)) {
@@ -754,19 +814,26 @@ export class TranslationService {
     const report = runFullQualityControl(job.cues, {
       targetLanguage: targetLang,
       episodeGlossary: job.episodeGlossary || '',
+      allowedEnglishTerms: Array.isArray(job.allowedEnglishTerms) ? job.allowedEnglishTerms : [],
+      allowedChineseTerms: Array.isArray(job.allowedChineseTerms) ? job.allowedChineseTerms : [],
       voiceTimeline
+    });
+    const exportGate = evaluateExportSafety({
+      qualityReport: report,
+      workforceState: this.getWorkforceStateForJob(jobId)
     });
     job.qualityReport = report;
     this.wsHub.addLog(
       'system',
-      report.passed ? 'success' : 'warn',
+      report.passed && exportGate.allowed ? 'success' : 'warn',
       `Quality Control: ${report.score}/100 (${report.errorCount} error(s), ${report.warningCount} warning(s))`
     );
     this.broadcastJob(job);
     return {
       ok: true,
       fixesApplied,
-      report
+      report,
+      exportGate
     };
   }
 
@@ -1216,6 +1283,10 @@ export class TranslationService {
       throw new Error('Original source video file was not found on disk');
     }
 
+    // Pre-export safety gate: block export when deterministic QC errors, failed review batches,
+    // unresolved blocking QA findings, or pending human approvals remain.
+    this.assertExportAllowed(jobId);
+
     // Flush latest inline edits/modernizations to SRT before embedding into video
     if (job.outputs?.srtPath) {
       fs.writeFileSync(
@@ -1491,6 +1562,7 @@ export class TranslationService {
     if (job.status === 'running') {
       throw new ConflictException('Wait until subtitle translation finishes before exporting a 9:16 Reel.');
     }
+    this.assertExportAllowed(jobId);
 
     // Prefer already burned-in Khmer subtitled MP4 if present; otherwise burn ONLY this clip's Khmer cues automatically!
     const hasAlreadyBurned = Boolean(job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath));
@@ -1624,6 +1696,7 @@ export class TranslationService {
     if (job.status === 'running') {
       throw new ConflictException('Wait until subtitle translation finishes before splitting the episode.');
     }
+    this.assertExportAllowed(jobId);
 
     const hasAlreadyBurned = Boolean(job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath));
     const sourceVideoPath = hasAlreadyBurned ? job.outputs.muxedVideoPath : job.filePath;

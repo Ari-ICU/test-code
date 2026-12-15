@@ -52,34 +52,62 @@ export class WorkforceController {
   @HttpCode(200)
   async startPipeline(
     @Param('jobId') jobId: string,
-    @Body() body?: { batchSize?: number; skipTranslationIfPresent?: boolean }
+    @Body()
+    body?: {
+      batchSize?: number;
+      skipTranslationIfPresent?: boolean;
+      enableChatGptQa?: boolean;
+      allowGeminiOnlyCompletion?: boolean;
+    }
   ) {
     const safeId = validateJobId(jobId);
     const state = await this.workforceService.runWorkforcePipeline(safeId, {
       batchSize: body?.batchSize,
-      skipTranslationIfPresent: Boolean(body?.skipTranslationIfPresent)
+      skipTranslationIfPresent: Boolean(body?.skipTranslationIfPresent),
+      enableChatGptQa: body?.enableChatGptQa,
+      allowGeminiOnlyCompletion: body?.allowGeminiOnlyCompletion
     });
     return { ok: true, state };
   }
 
   @Post('jobs/:jobId/review')
   @HttpCode(200)
-  async reviewOnly(@Param('jobId') jobId: string, @Body() body?: { batchSize?: number }) {
+  async reviewOnly(
+    @Param('jobId') jobId: string,
+    @Body()
+    body?: {
+      batchSize?: number;
+      enableChatGptQa?: boolean;
+      allowGeminiOnlyCompletion?: boolean;
+    }
+  ) {
     const safeId = validateJobId(jobId);
     const state = await this.workforceService.runWorkforcePipeline(safeId, {
       batchSize: body?.batchSize,
-      skipTranslationIfPresent: true
+      skipTranslationIfPresent: true,
+      enableChatGptQa: body?.enableChatGptQa,
+      allowGeminiOnlyCompletion: body?.allowGeminiOnlyCompletion
     });
     return { ok: true, state };
   }
 
   @Post('jobs/:jobId/retry')
   @HttpCode(200)
-  async retryFailed(@Param('jobId') jobId: string, @Body() body?: { batchSize?: number }) {
+  async retryFailed(
+    @Param('jobId') jobId: string,
+    @Body()
+    body?: {
+      batchSize?: number;
+      enableChatGptQa?: boolean;
+      allowGeminiOnlyCompletion?: boolean;
+    }
+  ) {
     const safeId = validateJobId(jobId);
     const state = await this.workforceService.runWorkforcePipeline(safeId, {
       batchSize: body?.batchSize,
-      retryOnlyFailed: true
+      retryOnlyFailed: true,
+      enableChatGptQa: body?.enableChatGptQa,
+      allowGeminiOnlyCompletion: body?.allowGeminiOnlyCompletion
     });
     return { ok: true, state };
   }

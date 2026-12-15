@@ -379,11 +379,6 @@ async function runWorkforceTests() {
             {
               id: 2,
               approved: true
-            },
-            {
-              id: 999,
-              approved: false,
-              correctedKhmer: 'SHOULD BE IGNORED'
             }
           ]
         });

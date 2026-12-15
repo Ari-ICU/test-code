@@ -270,6 +270,220 @@ export function applyHumanApproval(cue: any, approvedText: string, reason = 'Hum
   });
 }
 
+export interface ExportSafetyEvaluation {
+  allowed: boolean;
+  blockingReasons: string[];
+  warnings: string[];
+  blockingErrorCount: number;
+  warningCount: number;
+  pendingHumanApprovalCount: number;
+  failedBatchCount: number;
+}
+
+/**
+ * Returns true if a QA finding still requires explicit human review/approval
+ * (either unapplied, or an explicit rejection even when an AI correction candidate was proposed/applied).
+ */
+export function isFindingPendingHumanApproval(finding: {
+  applied?: boolean;
+  humanApproved?: boolean;
+  reverted?: boolean;
+  category?: string;
+}): boolean {
+  if (!finding) return false;
+  if (finding.humanApproved || finding.reverted) return false;
+  if (!finding.applied) return true;
+  if (finding.category === 'reviewer_rejected') return true;
+  return false;
+}
+
+/**
+ * Returns true if a QA finding is an unresolved blocking error that must prevent export.
+ */
+export function isBlockingQaFinding(finding: {
+  severity?: string;
+  applied?: boolean;
+  humanApproved?: boolean;
+  reverted?: boolean;
+  category?: string;
+}): boolean {
+  if (!finding) return false;
+  if (finding.humanApproved || finding.reverted) return false;
+  if (!finding.applied) {
+    return (
+      finding.severity === 'error' ||
+      finding.category === 'reviewer_rejected' ||
+      finding.category === 'invalid_correction' ||
+      finding.category === 'deterministic_guard' ||
+      finding.category === 'missing_review'
+    );
+  }
+  // An explicit rejection (approved: false) remains unresolved until human approves or reverts it
+  if (finding.category === 'reviewer_rejected') return true;
+  return false;
+}
+
+/**
+ * Evaluate whether a job is safe to export based on deterministic Quality Control
+ * and AI Workforce QA / human-approval state.
+ * Separates blocking errors & pending human approvals from non-blocking warnings.
+ */
+export function evaluateExportSafety(params: {
+  qualityReport?: {
+    passed?: boolean;
+    errorCount?: number;
+    warningCount?: number;
+    issues?: Array<{ severity?: string; category?: string; message?: string }>;
+  } | null;
+  workforceState?: {
+    workflowStage?: string;
+    approvalStatus?: string;
+    warnings?: string[];
+    stageStates?: {
+      gemini_pro_reviewer?: { status?: string; reason?: string | null };
+      chatgpt_reviewer?: { status?: string; reason?: string | null };
+      deterministic_qa?: { status?: string; reason?: string | null };
+      human_approval?: { status?: string; reason?: string | null };
+    };
+    batches?: Array<{ stage?: string; batchIndex?: number; lastError?: string | null }>;
+    translationFindings?: Array<{
+      severity?: string;
+      category?: string;
+      applied?: boolean;
+      humanApproved?: boolean;
+      reverted?: boolean;
+      message?: string;
+    }>;
+    timestampProposals?: Array<{ status?: string }>;
+  } | null;
+}): ExportSafetyEvaluation {
+  const blockingReasons: string[] = [];
+  const warnings: string[] = [];
+  let blockingErrorCount = 0;
+  let warningCount = 0;
+  let pendingHumanApprovalCount = 0;
+  let failedBatchCount = 0;
+
+  const qc = params.qualityReport;
+  if (qc) {
+    const qcErrors = Array.isArray(qc.issues)
+      ? qc.issues.filter((it) => it?.severity === 'error')
+      : [];
+    const qcWarnings = Array.isArray(qc.issues)
+      ? qc.issues.filter((it) => it?.severity === 'warning')
+      : [];
+    const errCount = Math.max(Number(qc.errorCount || 0), qcErrors.length);
+    const warnCount = Math.max(Number(qc.warningCount || 0), qcWarnings.length);
+
+    if (errCount > 0 || qc.passed === false) {
+      blockingErrorCount += Math.max(1, errCount);
+      const preview = qcErrors
+        .slice(0, 3)
+        .map((e) => e.message)
+        .filter(Boolean)
+        .join('; ');
+      blockingReasons.push(
+        `Deterministic QC found ${Math.max(1, errCount)} blocking error(s)${preview ? `: ${preview}` : ''}`
+      );
+    }
+    if (warnCount > 0) {
+      warningCount += warnCount;
+      warnings.push(`Deterministic QC reported ${warnCount} non-blocking warning(s)`);
+    }
+  }
+
+  const wf = params.workforceState;
+  if (wf) {
+    const batches = Array.isArray(wf.batches) ? wf.batches : [];
+    const failedBatches = batches.filter((b) => b?.stage === 'failed');
+    const changesRequestedBatches = batches.filter((b) => b?.stage === 'changes_requested');
+    failedBatchCount = failedBatches.length;
+
+    if (failedBatches.length > 0) {
+      blockingErrorCount += failedBatches.length;
+      const errDetail = failedBatches
+        .slice(0, 2)
+        .map((b) => b.lastError || `Batch #${(b.batchIndex ?? 0) + 1} failed`)
+        .join('; ');
+      blockingReasons.push(`${failedBatches.length} review batch(es) failed: ${errDetail}`);
+    }
+
+    const findings = Array.isArray(wf.translationFindings) ? wf.translationFindings : [];
+    const blockingFindings = findings.filter((f) => isBlockingQaFinding(f));
+    const pendingFindings = findings.filter((f) => isFindingPendingHumanApproval(f));
+    const nonBlockingAppliedWarnings = findings.filter(
+      (f) => f && f.severity === 'warning' && f.applied && !isBlockingQaFinding(f)
+    );
+
+    if (blockingFindings.length > 0) {
+      blockingErrorCount += blockingFindings.length;
+      blockingReasons.push(
+        `${blockingFindings.length} unresolved blocking QA finding(s) must be approved, fixed, or reverted before export`
+      );
+    }
+
+    const pendingProposals = (Array.isArray(wf.timestampProposals) ? wf.timestampProposals : []).filter(
+      (p) => p?.status === 'proposed'
+    );
+
+    pendingHumanApprovalCount = pendingFindings.length + pendingProposals.length;
+    if (pendingProposals.length > 0) {
+      blockingReasons.push(`${pendingProposals.length} pending timestamp proposal(s) awaiting human decision`);
+    }
+    if (changesRequestedBatches.length > 0 && blockingFindings.length === 0) {
+      pendingHumanApprovalCount += changesRequestedBatches.length;
+      blockingReasons.push(
+        `${changesRequestedBatches.length} batch(es) still require human review (changes_requested)`
+      );
+    }
+
+    if (wf.stageStates?.deterministic_qa?.status === 'FAILED' && blockingReasons.length === 0) {
+      blockingErrorCount++;
+      blockingReasons.push(
+        wf.stageStates.deterministic_qa.reason || 'Deterministic QA stage failed'
+      );
+    }
+    if (wf.workflowStage === 'FAILED' && blockingReasons.length === 0) {
+      blockingErrorCount++;
+      blockingReasons.push('Workflow failed — resolve failed stages before exporting');
+    }
+    if (
+      (wf.stageStates?.human_approval?.status === 'WAITING_FOR_APPROVAL' ||
+        wf.workflowStage === 'WAITING_FOR_APPROVAL') &&
+      pendingHumanApprovalCount === 0 &&
+      blockingReasons.length === 0
+    ) {
+      pendingHumanApprovalCount++;
+      blockingReasons.push(
+        wf.stageStates?.human_approval?.reason || 'Workflow is waiting for human approval before export'
+      );
+    }
+
+    if (nonBlockingAppliedWarnings.length > 0) {
+      warningCount += nonBlockingAppliedWarnings.length;
+      warnings.push(`${nonBlockingAppliedWarnings.length} non-blocking AI phrasing polish note(s)`);
+    }
+    if (Array.isArray(wf.warnings) && wf.warnings.length > 0) {
+      for (const w of wf.warnings) {
+        if (w && !warnings.includes(w)) {
+          warningCount++;
+          warnings.push(w);
+        }
+      }
+    }
+  }
+
+  return {
+    allowed: blockingReasons.length === 0,
+    blockingReasons,
+    warnings,
+    blockingErrorCount,
+    warningCount,
+    pendingHumanApprovalCount,
+    failedBatchCount
+  };
+}
+
 /**
  * Revert a cue back to its original draft translation (supports undo / human override).
  */
