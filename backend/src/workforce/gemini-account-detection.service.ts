@@ -28,10 +28,39 @@ export type DetectionOverallStatus =
   | 'UNAVAILABLE'
   | 'ERROR';
 
+export type ModelVerificationState =
+  | 'DISCOVERED'
+  | 'LOCKED'
+  | 'AVAILABLE'
+  | 'SELECTABLE'
+  | 'SELECTION_VERIFIED'
+  | 'CURRENTLY_SELECTED'
+  | 'UNAVAILABLE';
+
 export type ReviewerMode =
   | 'VERIFIED_ADVANCED'
   | 'STANDARD_REVIEW_FALLBACK'
   | 'UNAVAILABLE';
+
+export type DiagnosticEventType =
+  | 'ACCOUNT_DETECTED'
+  | 'SUBSCRIPTION_VERIFIED'
+  | 'SUBSCRIPTION_UNKNOWN'
+  | 'MODEL_DISCOVERY_STARTED'
+  | 'MODEL_DISCOVERY_COMPLETED'
+  | 'MODEL_SELECTION_STARTED'
+  | 'MODEL_SELECTION_VERIFIED'
+  | 'MODEL_SELECTION_FAILED'
+  | 'WORKER_ASSIGNED'
+  | 'WORKER_UNAVAILABLE'
+  | 'ACCOUNT_SESSION_EXPIRED';
+
+export interface DiagnosticEventRecord {
+  type: DiagnosticEventType;
+  accountId: string;
+  timestamp: string;
+  details: Record<string, any>;
+}
 
 export interface DetectedModelInfo {
   value: string;
@@ -41,8 +70,10 @@ export interface DetectedModelInfo {
   visibleBadge?: string;
   badge?: string;
   availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE';
+  verificationState: ModelVerificationState;
   selectionVerified: boolean;
   tier: ModelTier;
+  reviewerEligible: boolean;
   isPro: boolean;
   verificationSource: VerificationSource;
   lastVerifiedAt: string | null;
@@ -90,9 +121,16 @@ export interface GeminiDetectionResult {
   error?: string | null;
 }
 
+/**
+ * Every probe method is strictly account-scoped so Account A's browser session
+ * can NEVER leak into Account B's detection or model selection.
+ */
 export interface DetectionProbe {
-  getAccountSubscriptionInfo: (accountId?: string) => Promise<BrowserAccountSubscriptionResult>;
-  getAvailableModels: (refresh?: boolean) => Promise<{
+  getAccountSubscriptionInfo: (accountId: string) => Promise<BrowserAccountSubscriptionResult>;
+  getAvailableModels: (
+    accountId: string,
+    refresh?: boolean
+  ) => Promise<{
     models: any[];
     allModels?: any[];
     currentModel: string | null;
@@ -100,8 +138,8 @@ export interface DetectionProbe {
     verifiedAt?: string | null;
   }>;
   switchModel?: (
-    model: string,
-    accountId?: string
+    accountId: string,
+    model: string
   ) => Promise<{
     success: boolean;
     verified?: boolean;
@@ -110,14 +148,14 @@ export interface DetectionProbe {
     observedLabel?: string | null;
     error?: string | null;
   }>;
+  getSelectedModel?: (
+    accountId: string
+  ) => Promise<{
+    found: boolean;
+    rawText: string | null;
+    normalizedValue: string | null;
+  }>;
 }
-
-const PAID_SUBSCRIPTION_PLANS = new Set<GoogleSubscriptionPlan>([
-  'GOOGLE_AI_PLUS',
-  'GOOGLE_AI_PRO',
-  'GOOGLE_AI_ULTRA',
-  'WORKSPACE_OR_ORGANIZATION'
-]);
 
 export function formatSubscriptionPlanLabel(plan: GoogleSubscriptionPlan): string {
   switch (plan) {
@@ -139,35 +177,75 @@ export function formatSubscriptionPlanLabel(plan: GoogleSubscriptionPlan): strin
 
 @Injectable()
 export class GeminiAccountDetectionService {
-  private lastResult: GeminiDetectionResult | null = null;
-  private isDetecting = false;
+  private readonly lastResultsByAccount = new Map<string, GeminiDetectionResult>();
+  private readonly inFlightByAccount = new Map<string, Promise<GeminiDetectionResult>>();
+  private readonly diagnosticLog: DiagnosticEventRecord[] = [];
+  private lastPrimaryAccountId = 'acc_primary';
 
   constructor(
     private readonly browserService: BrowserService,
     private readonly wsHub: WsHubService
   ) {}
 
-  public getLastResult(): GeminiDetectionResult | null {
-    return this.lastResult;
+  public getLastResult(accountId?: string): GeminiDetectionResult | null {
+    const id = accountId || this.lastPrimaryAccountId;
+    return this.lastResultsByAccount.get(id) || null;
   }
 
-  public isCurrentlyDetecting(): boolean {
-    return this.isDetecting;
+  public getAllAccountResults(): Record<string, GeminiDetectionResult> {
+    const out: Record<string, GeminiDetectionResult> = {};
+    for (const [k, v] of this.lastResultsByAccount.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  public getDiagnosticEvents(limit = 100): DiagnosticEventRecord[] {
+    return this.diagnosticLog.slice(-limit);
+  }
+
+  public isCurrentlyDetecting(accountId?: string): boolean {
+    if (accountId) return this.inFlightByAccount.has(accountId);
+    return this.inFlightByAccount.size > 0;
+  }
+
+  private emitDiagnostic(
+    type: DiagnosticEventType,
+    accountId: string,
+    details: Record<string, any> = {},
+    publish = true
+  ) {
+    const record: DiagnosticEventRecord = {
+      type,
+      accountId,
+      timestamp: new Date().toISOString(),
+      details
+    };
+    this.diagnosticLog.push(record);
+    if (this.diagnosticLog.length > 250) {
+      this.diagnosticLog.shift();
+    }
+    if (publish) {
+      this.wsHub.broadcast('workforce_diagnostic', record);
+    }
   }
 
   private getDefaultProbe(): DetectionProbe {
     return {
-      getAccountSubscriptionInfo: (accountId = 'acc_primary') =>
+      getAccountSubscriptionInfo: (accountId: string) =>
         this.browserService.getAccountSubscriptionInfo(accountId),
-      getAvailableModels: (refresh = true) => this.browserService.getAvailableModels(refresh),
-      switchModel: (model: string, accountId = 'acc_primary') =>
-        this.browserService.switchModel(model, accountId)
+      getAvailableModels: (accountId: string, refresh = true) =>
+        this.browserService.getAvailableModelsForAccount(accountId, refresh),
+      switchModel: (accountId: string, model: string) =>
+        this.browserService.switchModel(model, accountId),
+      getSelectedModel: (accountId: string) =>
+        this.browserService.getSelectedModel(accountId)
     };
   }
 
   /**
-   * Perform independent account subscription detection and live model discovery,
-   * then classify capabilities and automatically recommend Translator & Reviewer models.
+   * Perform independent, account-isolated subscription detection and live model discovery.
+   * Prevents concurrent detection jobs for the same accountId.
    */
   public async detect(options: {
     refresh?: boolean;
@@ -177,326 +255,422 @@ export class GeminiAccountDetectionService {
     probeOverride?: DetectionProbe;
     publishEvent?: boolean;
   } = {}): Promise<GeminiDetectionResult> {
-    const probe = options.probeOverride || this.getDefaultProbe();
     const accountId = options.accountId || 'acc_primary';
-    const nowIso = new Date().toISOString();
-    this.isDetecting = true;
+    // Deduplicate concurrent detection calls for the same account
+    const existing = this.inFlightByAccount.get(accountId);
+    if (existing && !options.probeOverride) {
+      return existing;
+    }
 
+    const promise = this._detectInternal(accountId, options);
+    this.inFlightByAccount.set(accountId, promise);
     try {
-      // PROCESS 1: Independent Google Account & Subscription Detection
-      let rawAcc: BrowserAccountSubscriptionResult;
-      try {
-        rawAcc = await probe.getAccountSubscriptionInfo(accountId);
-      } catch (err: any) {
-        rawAcc = {
-          accountId,
-          signedIn: false,
-          sessionExpired: false,
-          emailMasked: null,
-          accountKey: null,
-          plan: 'UNKNOWN',
-          planVerified: false,
-          verificationSource: 'none',
-          visibleEvidence: err?.message || 'Account inspection failed',
-          lastCheckedAt: nowIso
-        };
-      }
+      return await promise;
+    } finally {
+      this.inFlightByAccount.delete(accountId);
+    }
+  }
 
-      const account: AccountDetectionInfo = {
-        accountId: rawAcc.accountId || accountId,
-        signedIn: Boolean(rawAcc.signedIn),
-        sessionExpired: Boolean(rawAcc.sessionExpired),
-        emailMasked: rawAcc.emailMasked ?? null,
-        accountKey: rawAcc.accountKey ?? null,
-        plan: rawAcc.plan || 'UNKNOWN',
-        planLabel: formatSubscriptionPlanLabel(rawAcc.plan || 'UNKNOWN'),
-        planVerified: Boolean(rawAcc.planVerified),
-        verificationSource:
-          rawAcc.verificationSource === 'visible_account_subscription'
-            ? 'visible_account_subscription'
-            : 'none',
-        visibleEvidence: rawAcc.visibleEvidence ?? null,
-        lastCheckedAt: rawAcc.lastCheckedAt || nowIso
+  private async _detectInternal(
+    accountId: string,
+    options: {
+      refresh?: boolean;
+      verifySelection?: boolean;
+      autoStandardFallback?: boolean;
+      probeOverride?: DetectionProbe;
+      publishEvent?: boolean;
+    }
+  ): Promise<GeminiDetectionResult> {
+    const probe = options.probeOverride || this.getDefaultProbe();
+    const publish = options.publishEvent !== false;
+    const nowIso = new Date().toISOString();
+
+    // PROCESS 1: Independent Google Account & Subscription Detection
+    let rawAcc: BrowserAccountSubscriptionResult;
+    try {
+      rawAcc = await probe.getAccountSubscriptionInfo(accountId);
+    } catch (err: any) {
+      rawAcc = {
+        accountId,
+        signedIn: false,
+        sessionExpired: false,
+        emailMasked: null,
+        accountKey: null,
+        plan: 'UNKNOWN',
+        planVerified: false,
+        verificationSource: 'none',
+        visibleEvidence: err?.message || 'Account inspection failed',
+        lastCheckedAt: nowIso
       };
+    }
 
-      // If session expired or not signed in, return UNAVAILABLE without fabricating models
-      if (account.sessionExpired || !account.signedIn) {
-        const reason = account.sessionExpired
-          ? 'Gemini browser session expired — please sign in to Google again.'
-          : account.visibleEvidence || 'No signed-in Gemini browser session detected.';
-        const unavailableRes: GeminiDetectionResult = {
-          account,
-          models: { discovered: [], verifiedSelectable: [], proReviewerCandidates: [] },
-          capabilities: {
-            standardTranslation: false,
-            advancedReview: false,
-            standardReviewFallbackAvailable: false
-          },
-          recommended: {
-            translatorModel: null,
-            translatorModelName: null,
-            reviewerModel: null,
-            reviewerModelName: null,
-            reviewerMode: 'UNAVAILABLE',
-            reviewerReason: reason
-          },
-          source: 'none',
-          status: 'UNAVAILABLE',
-          lastCheckedAt: nowIso,
-          error: account.sessionExpired ? reason : null
-        };
-        this.lastResult = unavailableRes;
-        if (options.publishEvent !== false) {
-          this.wsHub.broadcast('workforce_detection_updated', unavailableRes);
-        }
-        return unavailableRes;
-      }
+    const account: AccountDetectionInfo = {
+      accountId: rawAcc.accountId || accountId,
+      signedIn: Boolean(rawAcc.signedIn),
+      sessionExpired: Boolean(rawAcc.sessionExpired),
+      emailMasked: rawAcc.emailMasked ?? null,
+      accountKey: rawAcc.accountKey ?? null,
+      plan: rawAcc.plan || 'UNKNOWN',
+      planLabel: formatSubscriptionPlanLabel(rawAcc.plan || 'UNKNOWN'),
+      planVerified: Boolean(rawAcc.planVerified),
+      verificationSource:
+        rawAcc.verificationSource === 'visible_account_subscription'
+          ? 'visible_account_subscription'
+          : 'none',
+      visibleEvidence: rawAcc.visibleEvidence ?? null,
+      lastCheckedAt: rawAcc.lastCheckedAt || nowIso
+    };
 
-      // PROCESS 2: Independent Live Model Picker Discovery
-      let rawModelsRes: {
-        models: any[];
-        allModels?: any[];
-        currentModel: string | null;
-        source: string;
-        verifiedAt?: string | null;
-      };
-      try {
-        rawModelsRes = await probe.getAvailableModels(options.refresh !== false);
-      } catch (err: any) {
-        const errMsg = err?.message || 'Failed to read live Gemini model picker';
-        const errRes: GeminiDetectionResult = {
-          account,
-          models: { discovered: [], verifiedSelectable: [], proReviewerCandidates: [] },
-          capabilities: {
-            standardTranslation: false,
-            advancedReview: false,
-            standardReviewFallbackAvailable: false
-          },
-          recommended: {
-            translatorModel: null,
-            translatorModelName: null,
-            reviewerModel: null,
-            reviewerModelName: null,
-            reviewerMode: 'UNAVAILABLE',
-            reviewerReason: errMsg
-          },
-          source: 'none',
-          status: 'ERROR',
-          lastCheckedAt: nowIso,
-          error: errMsg
-        };
-        this.lastResult = errRes;
-        if (options.publishEvent !== false) {
-          this.wsHub.broadcast('workforce_detection_updated', errRes);
-        }
-        return errRes;
-      }
-
-      const rawSource = String(rawModelsRes?.source || 'none').toLowerCase();
-      const source: ModelDiscoverySource =
-        rawSource === 'live' || rawSource === 'cache' || rawSource === 'fallback'
-          ? (rawSource as ModelDiscoverySource)
-          : 'none';
-      const isLiveOrCache = source === 'live' || source === 'cache';
-      const verifiedAt = isLiveOrCache ? (rawModelsRes.verifiedAt || nowIso) : null;
-      const verSource: VerificationSource = mapDiscoverySourceToVerificationSource(source);
-
-      const sourceList =
-        Array.isArray(rawModelsRes?.allModels) && rawModelsRes.allModels.length > 0
-          ? rawModelsRes.allModels
-          : Array.isArray(rawModelsRes?.models)
-          ? rawModelsRes.models
-          : [];
-
-      const seen = new Set<string>();
-      const discovered: DetectedModelInfo[] = [];
-
-      if (isLiveOrCache) {
-        for (const item of sourceList) {
-          const base = classifyModel(item, { source, verifiedAt });
-          if (!base.value || seen.has(base.value)) continue;
-          seen.add(base.value);
-
-          const isLocked =
-            Boolean(item.locked) ||
-            String(item.availability || '').toUpperCase() === 'LOCKED';
-          const isExplicitUnavailable =
-            String(item.availability || '').toUpperCase() === 'UNAVAILABLE';
-          const availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE' = isLocked
-            ? 'LOCKED'
-            : isExplicitUnavailable
-            ? 'UNAVAILABLE'
-            : 'AVAILABLE';
-
-          const isCurrent = Boolean(
-            item.selected ||
-              (rawModelsRes.currentModel &&
-                modelsMatch(rawModelsRes.currentModel, base.value, base.name))
-          );
-
-          discovered.push({
-            value: base.value,
-            name: base.name,
-            label: base.label,
-            description: base.description,
-            visibleBadge: item.visibleBadge || base.badge,
-            badge: base.badge,
-            availability,
-            selectionVerified: availability === 'AVAILABLE' && Boolean(item.selectionVerified || isCurrent),
-            tier: base.tier,
-            isPro: base.isPro,
-            verificationSource: verSource,
-            lastVerifiedAt: verifiedAt,
-            verifiedAt,
-            selected: isCurrent
-          });
-        }
-      }
-
-      // Build selectable list (only unlocked AVAILABLE models)
-      let verifiedSelectable = discovered.filter((m) => m.availability === 'AVAILABLE');
-
-      // Identify advanced reviewer candidates independently from model name guesses:
-      // 1. Any selectable model with an explicit live PRO badge (tier === 'PRO')
-      // 2. OR when account plan is independently verified as a paid tier (Pro/Ultra/Plus/Workspace)
-      //    AND the live picker unlocks non-auto models beyond Auto -> highest unlocked non-auto model
-      const explicitProSelectable = verifiedSelectable.filter((m) => m.tier === 'PRO');
-      const nonAutoSelectable = verifiedSelectable.filter((m) => m.value !== 'auto');
-
-      let proReviewerCandidates: DetectedModelInfo[] = [...explicitProSelectable];
-      if (
-        proReviewerCandidates.length === 0 &&
-        account.planVerified &&
-        PAID_SUBSCRIPTION_PLANS.has(account.plan) &&
-        nonAutoSelectable.length > 0
-      ) {
-        // Highest-capability unlocked model on the verified paid account (no hardcoded model name!)
-        const topUnlocked = nonAutoSelectable[nonAutoSelectable.length - 1];
-        // Mark its tier as PRO only because both account plan AND unlocked picker access are verified
-        // (never classify an account as Ultra from this!)
-        topUnlocked.tier = 'PRO';
-        topUnlocked.isPro = true;
-        proReviewerCandidates = [topUnlocked];
-      }
-
-      // Optional safe selection probe for reviewer candidate when requested
-      if (options.verifySelection && probe.switchModel && proReviewerCandidates.length > 0) {
-        const candidate = proReviewerCandidates[0];
-        if (!candidate.selectionVerified) {
-          try {
-            const sw = await probe.switchModel(candidate.value, account.accountId);
-            const swOk = Boolean(
-              sw &&
-                sw.success &&
-                (sw.verified !== false) &&
-                modelsMatch(candidate.value, sw.observedModel || sw.model, sw.observedLabel)
-            );
-            if (swOk) {
-              candidate.selectionVerified = true;
-            } else {
-              candidate.selectionVerified = false;
-              candidate.availability = 'UNAVAILABLE';
-              proReviewerCandidates = proReviewerCandidates.filter((m) => m.value !== candidate.value);
-              verifiedSelectable = verifiedSelectable.filter((m) => m.value !== candidate.value);
-            }
-          } catch (_) {
-            candidate.selectionVerified = false;
-            candidate.availability = 'UNAVAILABLE';
-            proReviewerCandidates = proReviewerCandidates.filter((m) => m.value !== candidate.value);
-            verifiedSelectable = verifiedSelectable.filter((m) => m.value !== candidate.value);
-          }
-        }
-      }
-
-      // Automatically select the best fast/stable model for Translator
-      // Never block translation just because account.plan === 'UNKNOWN'!
-      const reviewerValues = new Set(proReviewerCandidates.map((m) => m.value));
-      const translatorModelObj =
-        verifiedSelectable.find((m) => m.value === 'auto') ||
-        verifiedSelectable.find((m) => !reviewerValues.has(m.value) && m.tier === 'STANDARD') ||
-        verifiedSelectable.find((m) => !reviewerValues.has(m.value)) ||
-        verifiedSelectable[0] ||
-        null;
-
-      if (translatorModelObj && translatorModelObj.value === 'auto' && translatorModelObj.tier === 'UNKNOWN') {
-        translatorModelObj.tier = 'STANDARD';
-      }
-
-      // Automatically configure Reviewer
-      let reviewerModelObj: DetectedModelInfo | null = null;
-      let reviewerMode: ReviewerMode = 'UNAVAILABLE';
-      let reviewerReason: string | null = null;
-
-      if (proReviewerCandidates.length > 0) {
-        reviewerModelObj = proReviewerCandidates[0];
-        reviewerMode = 'VERIFIED_ADVANCED';
-      } else if (options.autoStandardFallback && verifiedSelectable.length > 0) {
-        // Prefer a different selectable model than translator if available, otherwise translator's model
-        reviewerModelObj =
-          verifiedSelectable.find((m) => !translatorModelObj || m.value !== translatorModelObj.value) ||
-          verifiedSelectable[0];
-        reviewerMode = 'STANDARD_REVIEW_FALLBACK';
-        reviewerReason = `No verified advanced Pro reviewer model available for ${account.planLabel} account; using STANDARD REVIEW FALLBACK (${reviewerModelObj.name}).`;
+    if (account.sessionExpired) {
+      this.emitDiagnostic('ACCOUNT_SESSION_EXPIRED', account.accountId, {
+        evidence: account.visibleEvidence
+      }, publish);
+    } else if (account.signedIn) {
+      this.emitDiagnostic('ACCOUNT_DETECTED', account.accountId, {
+        emailMasked: account.emailMasked,
+        plan: account.plan
+      }, publish);
+      if (account.planVerified && account.plan !== 'UNKNOWN') {
+        this.emitDiagnostic('SUBSCRIPTION_VERIFIED', account.accountId, {
+          plan: account.plan,
+          planLabel: account.planLabel
+        }, publish);
       } else {
-        reviewerModelObj = null;
-        reviewerMode = 'UNAVAILABLE';
-        reviewerReason =
-          verifiedSelectable.length === 0
-            ? 'No selectable Gemini models found in the connected browser.'
-            : `No verified advanced reviewer model available (Account plan: ${account.planLabel}${
-                account.planVerified ? ', verified' : ', unverified'
-              }; selectable models: ${verifiedSelectable.map((m) => m.name).join(', ')}).`;
+        this.emitDiagnostic('SUBSCRIPTION_UNKNOWN', account.accountId, {
+          evidence: account.visibleEvidence
+        }, publish);
       }
+    }
 
-      const standardTranslation = Boolean(translatorModelObj);
-      const advancedReview = reviewerMode === 'VERIFIED_ADVANCED';
-      const standardReviewFallbackAvailable = !advancedReview && verifiedSelectable.length > 0;
-
-      const status: DetectionOverallStatus =
-        standardTranslation && advancedReview
-          ? 'READY'
-          : standardTranslation
-          ? 'PARTIALLY_READY'
-          : 'UNAVAILABLE';
-
-      const result: GeminiDetectionResult = {
+    if (account.sessionExpired || !account.signedIn) {
+      const reason = account.sessionExpired
+        ? 'Gemini browser session expired — please sign in to Google again.'
+        : account.visibleEvidence || 'No signed-in Gemini browser session detected.';
+      const unavailableRes: GeminiDetectionResult = {
         account,
-        models: {
-          discovered,
-          verifiedSelectable,
-          proReviewerCandidates
-        },
+        models: { discovered: [], verifiedSelectable: [], proReviewerCandidates: [] },
         capabilities: {
-          standardTranslation,
-          advancedReview,
-          standardReviewFallbackAvailable
+          standardTranslation: false,
+          advancedReview: false,
+          standardReviewFallbackAvailable: false
         },
         recommended: {
-          translatorModel: translatorModelObj ? translatorModelObj.value : null,
-          translatorModelName: translatorModelObj ? translatorModelObj.name : null,
-          reviewerModel: reviewerModelObj ? reviewerModelObj.value : null,
-          reviewerModelName: reviewerModelObj ? reviewerModelObj.name : null,
-          reviewerMode,
-          reviewerReason
+          translatorModel: null,
+          translatorModelName: null,
+          reviewerModel: null,
+          reviewerModelName: null,
+          reviewerMode: 'UNAVAILABLE',
+          reviewerReason: reason
         },
-        source,
-        status,
+        source: 'none',
+        status: 'UNAVAILABLE',
         lastCheckedAt: nowIso,
-        error: null
+        error: account.sessionExpired ? reason : null
       };
-
-      this.lastResult = result;
-      if (options.publishEvent !== false) {
-        this.wsHub.broadcast('workforce_detection_updated', result);
+      this.lastResultsByAccount.set(account.accountId, unavailableRes);
+      this.emitDiagnostic('WORKER_UNAVAILABLE', account.accountId, { reason }, publish);
+      if (publish) {
+        this.wsHub.broadcast('workforce_detection_updated', unavailableRes);
       }
-      return result;
-    } finally {
-      this.isDetecting = false;
+      return unavailableRes;
     }
+
+    // PROCESS 2: Independent Live Model Picker Discovery (strictly for this accountId)
+    this.emitDiagnostic('MODEL_DISCOVERY_STARTED', account.accountId, {
+      refresh: options.refresh !== false
+    }, publish);
+
+    let rawModelsRes: {
+      models: any[];
+      allModels?: any[];
+      currentModel: string | null;
+      source: string;
+      verifiedAt?: string | null;
+    };
+    try {
+      rawModelsRes = await probe.getAvailableModels(account.accountId, options.refresh !== false);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to read live Gemini model picker';
+      const errRes: GeminiDetectionResult = {
+        account,
+        models: { discovered: [], verifiedSelectable: [], proReviewerCandidates: [] },
+        capabilities: {
+          standardTranslation: false,
+          advancedReview: false,
+          standardReviewFallbackAvailable: false
+        },
+        recommended: {
+          translatorModel: null,
+          translatorModelName: null,
+          reviewerModel: null,
+          reviewerModelName: null,
+          reviewerMode: 'UNAVAILABLE',
+          reviewerReason: errMsg
+        },
+        source: 'none',
+        status: 'ERROR',
+        lastCheckedAt: nowIso,
+        error: errMsg
+      };
+      this.lastResultsByAccount.set(account.accountId, errRes);
+      this.emitDiagnostic('WORKER_UNAVAILABLE', account.accountId, { reason: errMsg }, publish);
+      if (publish) {
+        this.wsHub.broadcast('workforce_detection_updated', errRes);
+      }
+      return errRes;
+    }
+
+    const rawSource = String(rawModelsRes?.source || 'none').toLowerCase();
+    const source: ModelDiscoverySource =
+      rawSource === 'live' || rawSource === 'cache' || rawSource === 'fallback'
+        ? (rawSource as ModelDiscoverySource)
+        : 'none';
+    const isLiveOrCache = source === 'live' || source === 'cache';
+    const verifiedAt = isLiveOrCache ? (rawModelsRes.verifiedAt || nowIso) : null;
+    const verSource: VerificationSource = mapDiscoverySourceToVerificationSource(source);
+
+    const sourceList =
+      Array.isArray(rawModelsRes?.allModels) && rawModelsRes.allModels.length > 0
+        ? rawModelsRes.allModels
+        : Array.isArray(rawModelsRes?.models)
+        ? rawModelsRes.models
+        : [];
+
+    const seen = new Set<string>();
+    const discovered: DetectedModelInfo[] = [];
+
+    if (isLiveOrCache) {
+      for (const item of sourceList) {
+        // Strictly classify model capability from explicit live badge/metadata ONLY.
+        // Never promote to PRO based on account plan or model name!
+        const base = classifyModel(item, { source, verifiedAt });
+        if (!base.value || seen.has(base.value)) continue;
+        seen.add(base.value);
+
+        const isLocked =
+          Boolean(item.locked) ||
+          String(item.availability || '').toUpperCase() === 'LOCKED';
+        const isExplicitUnavailable =
+          String(item.availability || '').toUpperCase() === 'UNAVAILABLE';
+        const availability: 'AVAILABLE' | 'LOCKED' | 'UNAVAILABLE' = isLocked
+          ? 'LOCKED'
+          : isExplicitUnavailable
+          ? 'UNAVAILABLE'
+          : 'AVAILABLE';
+
+        const isCurrent = Boolean(
+          !isLocked &&
+            (item.selected ||
+              (rawModelsRes.currentModel &&
+                modelsMatch(rawModelsRes.currentModel, base.value, base.name)))
+        );
+
+        const isSelectionVerified = availability === 'AVAILABLE' && Boolean(item.selectionVerified || isCurrent);
+        const verificationState: ModelVerificationState = isLocked
+          ? 'LOCKED'
+          : isExplicitUnavailable
+          ? 'UNAVAILABLE'
+          : isCurrent
+          ? 'CURRENTLY_SELECTED'
+          : isSelectionVerified
+          ? 'SELECTION_VERIFIED'
+          : 'AVAILABLE';
+
+        // Subscription tier, model capability, model access, and reviewer eligibility are separate:
+        // Only classify a model as advanced reviewer eligible when explicit live evidence establishes
+        // PRO/advanced capability (tier === 'PRO') AND the model is unlocked/available.
+        const reviewerEligible = availability === 'AVAILABLE' && base.tier === 'PRO';
+
+        discovered.push({
+          value: base.value,
+          name: base.name,
+          label: base.label,
+          description: base.description,
+          visibleBadge: item.visibleBadge || base.badge,
+          badge: base.badge,
+          availability,
+          verificationState,
+          selectionVerified: isSelectionVerified,
+          tier: base.value === 'auto' && base.tier === 'UNKNOWN' ? 'STANDARD' : base.tier,
+          reviewerEligible,
+          isPro: base.tier === 'PRO',
+          verificationSource: verSource,
+          lastVerifiedAt: verifiedAt,
+          verifiedAt,
+          selected: isCurrent
+        });
+      }
+    }
+
+    this.emitDiagnostic('MODEL_DISCOVERY_COMPLETED', account.accountId, {
+      source,
+      discoveredCount: discovered.length,
+      availableCount: discovered.filter((m) => m.availability === 'AVAILABLE').length,
+      lockedCount: discovered.filter((m) => m.availability === 'LOCKED').length
+    }, publish);
+
+    let verifiedSelectable = discovered.filter((m) => m.availability === 'AVAILABLE');
+    let proReviewerCandidates = verifiedSelectable.filter((m) => m.reviewerEligible);
+
+    // Optional safe selection verification: switch -> read back -> compare exact match
+    if (options.verifySelection && probe.switchModel && proReviewerCandidates.length > 0) {
+      const candidate = proReviewerCandidates[0];
+      if (!candidate.selectionVerified) {
+        this.emitDiagnostic('MODEL_SELECTION_STARTED', account.accountId, {
+          requestedModel: candidate.value
+        }, publish);
+        try {
+          const sw = await probe.switchModel(account.accountId, candidate.value);
+          let observedModel = sw?.observedModel || sw?.model || null;
+          let observedLabel = sw?.observedLabel || null;
+          let readBackOk = Boolean(
+            sw && sw.success && sw.verified === true && modelsMatch(candidate.value, observedModel, observedLabel)
+          );
+
+          if (sw?.success && typeof probe.getSelectedModel === 'function') {
+            const after = await probe.getSelectedModel(account.accountId);
+            observedModel = after?.normalizedValue || observedModel;
+            observedLabel = after?.rawText || observedLabel;
+            readBackOk = Boolean(after?.found && modelsMatch(candidate.value, after.normalizedValue, after.rawText));
+          }
+
+          if (readBackOk) {
+            candidate.selectionVerified = true;
+            candidate.verificationState = 'SELECTION_VERIFIED';
+            this.emitDiagnostic('MODEL_SELECTION_VERIFIED', account.accountId, {
+              requestedModel: candidate.value,
+              observedModel
+            }, publish);
+          } else {
+            candidate.selectionVerified = false;
+            candidate.availability = 'UNAVAILABLE';
+            candidate.verificationState = 'UNAVAILABLE';
+            candidate.reviewerEligible = false;
+            proReviewerCandidates = proReviewerCandidates.filter((m) => m.value !== candidate.value);
+            verifiedSelectable = verifiedSelectable.filter((m) => m.value !== candidate.value);
+            this.emitDiagnostic('MODEL_SELECTION_FAILED', account.accountId, {
+              requestedModel: candidate.value,
+              observedModel,
+              error: sw?.error || 'Observed model did not match requested model'
+            }, publish);
+          }
+        } catch (err: any) {
+          candidate.selectionVerified = false;
+          candidate.availability = 'UNAVAILABLE';
+          candidate.verificationState = 'UNAVAILABLE';
+          candidate.reviewerEligible = false;
+          proReviewerCandidates = proReviewerCandidates.filter((m) => m.value !== candidate.value);
+          verifiedSelectable = verifiedSelectable.filter((m) => m.value !== candidate.value);
+          this.emitDiagnostic('MODEL_SELECTION_FAILED', account.accountId, {
+            requestedModel: candidate.value,
+            error: err?.message || 'Switch threw an error'
+          }, publish);
+        }
+      }
+    }
+
+    // Automatic Translator assignment (never blocked by UNKNOWN subscription)
+    const reviewerValues = new Set(proReviewerCandidates.map((m) => m.value));
+    const translatorModelObj =
+      verifiedSelectable.find((m) => m.value === 'auto') ||
+      verifiedSelectable.find((m) => !reviewerValues.has(m.value) && m.tier === 'STANDARD') ||
+      verifiedSelectable.find((m) => !reviewerValues.has(m.value)) ||
+      verifiedSelectable[0] ||
+      null;
+
+    // Automatic Reviewer assignment (strictly requires verified reviewerEligible candidate)
+    let reviewerModelObj: DetectedModelInfo | null = null;
+    let reviewerMode: ReviewerMode = 'UNAVAILABLE';
+    let reviewerReason: string | null = null;
+
+    if (proReviewerCandidates.length > 0) {
+      reviewerModelObj = proReviewerCandidates[0];
+      reviewerMode = 'VERIFIED_ADVANCED';
+      this.emitDiagnostic('WORKER_ASSIGNED', account.accountId, {
+        worker: 'gemini_pro_reviewer',
+        model: reviewerModelObj.value,
+        mode: reviewerMode
+      }, publish);
+    } else if (options.autoStandardFallback && verifiedSelectable.length > 0) {
+      reviewerModelObj =
+        verifiedSelectable.find((m) => !translatorModelObj || m.value !== translatorModelObj.value) ||
+        verifiedSelectable[0];
+      reviewerMode = 'STANDARD_REVIEW_FALLBACK';
+      reviewerReason = `No verified advanced reviewer model available for ${account.planLabel} account; using STANDARD REVIEW FALLBACK (${reviewerModelObj.name}).`;
+      this.emitDiagnostic('WORKER_ASSIGNED', account.accountId, {
+        worker: 'gemini_pro_reviewer',
+        model: reviewerModelObj.value,
+        mode: reviewerMode
+      }, publish);
+    } else {
+      reviewerModelObj = null;
+      reviewerMode = 'UNAVAILABLE';
+      reviewerReason =
+        verifiedSelectable.length === 0
+          ? 'No selectable Gemini models found in the connected browser.'
+          : `No independently verified advanced reviewer model available (Account plan: ${account.planLabel}${
+              account.planVerified ? ', verified' : ', unverified'
+            }; selectable models: ${verifiedSelectable.map((m) => `${m.name} [${m.tier}]`).join(', ')}).`;
+      this.emitDiagnostic('WORKER_UNAVAILABLE', account.accountId, {
+        worker: 'gemini_pro_reviewer',
+        reason: reviewerReason
+      }, publish);
+    }
+
+    if (translatorModelObj) {
+      this.emitDiagnostic('WORKER_ASSIGNED', account.accountId, {
+        worker: 'gemini_translator',
+        model: translatorModelObj.value
+      }, publish);
+    }
+
+    const standardTranslation = Boolean(translatorModelObj);
+    const advancedReview = reviewerMode === 'VERIFIED_ADVANCED';
+    const standardReviewFallbackAvailable = !advancedReview && verifiedSelectable.length > 0;
+
+    const status: DetectionOverallStatus =
+      standardTranslation && advancedReview
+        ? 'READY'
+        : standardTranslation
+        ? 'PARTIALLY_READY'
+        : 'UNAVAILABLE';
+
+    const result: GeminiDetectionResult = {
+      account,
+      models: {
+        discovered,
+        verifiedSelectable,
+        proReviewerCandidates
+      },
+      capabilities: {
+        standardTranslation,
+        advancedReview,
+        standardReviewFallbackAvailable
+      },
+      recommended: {
+        translatorModel: translatorModelObj ? translatorModelObj.value : null,
+        translatorModelName: translatorModelObj ? translatorModelObj.name : null,
+        reviewerModel: reviewerModelObj ? reviewerModelObj.value : null,
+        reviewerModelName: reviewerModelObj ? reviewerModelObj.name : null,
+        reviewerMode,
+        reviewerReason
+      },
+      source,
+      status,
+      lastCheckedAt: nowIso,
+      error: null
+    };
+
+    this.lastResultsByAccount.set(account.accountId, result);
+    if (publish) {
+      this.wsHub.broadcast('workforce_detection_updated', result);
+    }
+    return result;
   }
 
   public hasStateChanged(prev: GeminiDetectionResult | null, next: GeminiDetectionResult): boolean {
     if (!prev) return true;
+    if (prev.account.accountId !== next.account.accountId) return true;
     if (prev.account.accountKey !== next.account.accountKey) return true;
     if (prev.account.plan !== next.account.plan) return true;
     if (prev.account.signedIn !== next.account.signedIn) return true;

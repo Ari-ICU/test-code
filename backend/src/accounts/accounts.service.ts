@@ -16,7 +16,7 @@ export interface PoolAccount {
   requestsServed: number;
   inFlight: number;
   model: string;
-  tier: 'PRO' | 'FLASH' | 'ULTRA' | 'FREE' | 'UNKNOWN';
+  tier: 'FREE' | 'PLUS' | 'PRO' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
   plan?: GoogleSubscriptionPlan;
   planLabel?: string;
   planVerified?: boolean;
@@ -50,39 +50,45 @@ export interface PoolSummary {
 export class AccountsService {
   private readonly storagePath = path.join(process.cwd(), 'data', 'accounts.json');
 
-  // Real primary Google account detected from Chrome browser
-  private readonly defaultRealAccount: PoolAccount = {
+  // Unverified placeholder used only when no accounts.json exists yet — never fabricates a real email or Pro plan.
+  private readonly defaultUnverifiedPrimary: PoolAccount = {
     id: 'acc_primary',
-    email: 'thoeurn.ratha.kh@gmail.com',
-    name: 'thoeurn ratha',
-    maskedEmail: 'thoeurn.ratha.kh@gmail.com',
-    status: 'ready',
-    requestsServed: 1,
+    email: 'Primary Account (Not connected)',
+    name: '',
+    maskedEmail: 'Not connected',
+    status: 'disconnected',
+    requestsServed: 0,
     inFlight: 0,
-    model: 'Detecting...',
+    model: 'Unavailable',
     tier: 'UNKNOWN',
     plan: 'UNKNOWN',
     planLabel: 'Unknown',
     planVerified: false,
     availableModels: [],
-    latencyMs: 720,
+    latencyMs: 0,
     successRate: 100,
-    lastActive: 'Active now',
+    lastActive: 'Never',
     isPrimary: true,
     debugPort: 9223,
     profileDir: path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary')
   };
 
-  private mapPlanToShortTier(plan: GoogleSubscriptionPlan): PoolAccount['tier'] {
+  /**
+   * Preserve every subscription category strictly — never map Plus or Workspace to Pro.
+   */
+  public mapPlanToShortTier(plan: GoogleSubscriptionPlan): PoolAccount['tier'] {
     switch (plan) {
       case 'GOOGLE_AI_ULTRA':
         return 'ULTRA';
       case 'GOOGLE_AI_PRO':
-      case 'GOOGLE_AI_PLUS':
-      case 'WORKSPACE_OR_ORGANIZATION':
         return 'PRO';
+      case 'GOOGLE_AI_PLUS':
+        return 'PLUS';
+      case 'WORKSPACE_OR_ORGANIZATION':
+        return 'WORKSPACE';
       case 'FREE':
         return 'FREE';
+      case 'UNKNOWN':
       default:
         return 'UNKNOWN';
     }
@@ -97,9 +103,8 @@ export class AccountsService {
       const dir = path.dirname(this.storagePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       if (!fs.existsSync(this.storagePath)) {
-        fs.writeFileSync(this.storagePath, JSON.stringify([this.defaultRealAccount], null, 2), 'utf8');
+        fs.writeFileSync(this.storagePath, JSON.stringify([], null, 2), 'utf8');
       } else {
-        // Clean out any leftover sample/dummy accounts from previous runs
         let existing: PoolAccount[] = [];
         try {
           existing = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
@@ -112,27 +117,22 @@ export class AccountsService {
             !a.maskedEmail.includes('@***')
         );
 
-        if (realAccounts.length === 0) {
-          fs.writeFileSync(this.storagePath, JSON.stringify([this.defaultRealAccount], null, 2), 'utf8');
-        } else {
-          // Ensure all accounts have debugPort and profileDir
-          let updated = false;
-          realAccounts.forEach((acc, idx) => {
-            if (!acc.debugPort) {
-              acc.debugPort = 9222 + idx;
-              updated = true;
-            }
-            if (!acc.profileDir) {
-              acc.profileDir =
-                acc.id === 'acc_primary'
-                  ? path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary')
-                  : path.resolve(process.cwd(), 'data', 'chrome-profiles', acc.id);
-              updated = true;
-            }
-          });
-          if (updated) {
-            fs.writeFileSync(this.storagePath, JSON.stringify(realAccounts, null, 2), 'utf8');
+        let updated = false;
+        realAccounts.forEach((acc, idx) => {
+          if (!acc.debugPort) {
+            acc.debugPort = 9223 + idx;
+            updated = true;
           }
+          if (!acc.profileDir) {
+            acc.profileDir =
+              acc.id === 'acc_primary'
+                ? path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary')
+                : path.resolve(process.cwd(), 'data', 'chrome-profiles', acc.id);
+            updated = true;
+          }
+        });
+        if (updated || realAccounts.length !== existing.length) {
+          fs.writeFileSync(this.storagePath, JSON.stringify(realAccounts, null, 2), 'utf8');
         }
       }
     } catch (_) {}
@@ -154,8 +154,8 @@ export class AccountsService {
         !a.maskedEmail.includes('@***')
     );
 
-    // Try to dynamically detect the live active Google account from primary Chrome CDP
-    let activeDetectedEmail = this.defaultRealAccount.email;
+    // Try to dynamically detect the live active Google account from primary Chrome CDP (never fabricate!)
+    let activeDetectedEmail: string | null = null;
     if (this.browserService) {
       try {
         const info = await this.browserService.getActiveAccountInfo('acc_primary');
@@ -165,28 +165,19 @@ export class AccountsService {
       } catch (_) {}
     }
 
-    // Ensure the real connected account exists as primary
     let primaryAcc = accounts.find((a) => a.isPrimary);
-    if (!primaryAcc) {
+    if (!primaryAcc && activeDetectedEmail) {
       primaryAcc = {
-        id: 'acc_primary',
+        ...this.defaultUnverifiedPrimary,
         email: activeDetectedEmail,
         maskedEmail: activeDetectedEmail,
         status: 'ready',
-        requestsServed: 1,
-        inFlight: 0,
-        model: '3.8 Flash',
-        tier: 'PRO',
-        latencyMs: 720,
-        successRate: 100,
-        lastActive: 'Active now',
-        isPrimary: true,
-        debugPort: 9222,
-        profileDir: path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary')
+        model: 'Detecting...',
+        lastActive: 'Active now'
       };
       accounts.unshift(primaryAcc);
       this.saveAccounts(accounts);
-    } else if (activeDetectedEmail && primaryAcc.email !== activeDetectedEmail) {
+    } else if (primaryAcc && activeDetectedEmail && primaryAcc.email !== activeDetectedEmail) {
       primaryAcc.email = activeDetectedEmail;
       primaryAcc.maskedEmail = activeDetectedEmail;
       this.saveAccounts(accounts);
@@ -201,21 +192,21 @@ export class AccountsService {
     return {
       core: {
         name: 'Core',
-        status: 'ready',
-        message: 'all real accounts ready',
+        status: readyCount > 0 ? 'ready' : 'disconnected',
+        message: readyCount > 0 ? `${readyCount} verified session(s) ready` : 'No connected accounts',
         activeRequests,
         totalServed,
         readyCount,
         poolCount: accounts.length,
         cooldownCount,
         errorCount,
-        mode: 'Auto-RoundRobin (PRO)'
+        mode: 'Verified Model-Aware Routing'
       },
       accounts
     };
   }
 
-  async launchNewAccount(params?: { email?: string; tier?: 'PRO' | 'FLASH' | 'ULTRA'; model?: string }) {
+  async launchNewAccount(params?: { email?: string; tier?: PoolAccount['tier']; model?: string }) {
     const summary = await this.getPoolSummary();
     const existingPorts = summary.accounts.map((a) => a.debugPort || 9222);
     const maxPort = existingPorts.length > 0 ? Math.max(...existingPorts) : 9222;
@@ -236,8 +227,8 @@ export class AccountsService {
       status: 'login_required',
       requestsServed: 0,
       inFlight: 0,
-      model: params?.model || 'Detecting...',
-      tier: params?.tier || 'UNKNOWN',
+      model: params?.model || 'Unavailable',
+      tier: 'UNKNOWN',
       plan: 'UNKNOWN',
       planLabel: 'Unknown',
       planVerified: false,

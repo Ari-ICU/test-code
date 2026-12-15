@@ -17,7 +17,9 @@ export class AccountsController {
   }
 
   @Post('launch-new')
-  async launchNewAccount(@Body() body: { email?: string; tier?: 'PRO' | 'FLASH' | 'ULTRA'; model?: string }) {
+  async launchNewAccount(
+    @Body() body: { email?: string; tier?: 'FREE' | 'PLUS' | 'PRO' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN'; model?: string }
+  ) {
     return await this.accountsService.launchNewAccount(body);
   }
 

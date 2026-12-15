@@ -51,6 +51,17 @@ export interface BrowserAccountSubscriptionResult {
   lastCheckedAt: string;
 }
 
+export interface AccountModelCacheEntry {
+  accountId: string;
+  accountKey: string | null;
+  plan: string | null;
+  models: ClassifiedModel[];
+  allModels: NonNullable<AvailableModelsResult['allModels']>;
+  selectedModel: string | null;
+  source: ModelDiscoverySource;
+  lastVerifiedAt: string | null;
+}
+
 const STATIC_FALLBACK_SUGGESTIONS: ClassifiedModel[] = classifyModels(
   [
     { value: 'auto', name: 'Auto', label: 'Auto (Unverified suggestion)', description: 'Unverified static suggestion' }
@@ -64,10 +75,9 @@ export class BrowserService {
   private readonly controllers = new Map<string, any>();
   private readonly rootDir = path.resolve(__dirname, '..', '..');
   private rrIndex = 0;
-  private cachedModels: ClassifiedModel[] = [];
-  private cachedAllModels: AvailableModelsResult['allModels'] = [];
-  private cachedCurrentModel: string | null = null;
-  private cachedVerifiedAt: string | null = null;
+  private readonly accountModelCaches = new Map<string, AccountModelCacheEntry>();
+  private readonly inFlightSwitches = new Map<string, Promise<ModelSwitchResult>>();
+  private readonly failedAccounts = new Set<string>();
   public readonly onBrowserReadyListeners: Array<(accountId: string) => void> = [];
 
   constructor(private readonly wsHub: WsHubService) {
@@ -137,9 +147,46 @@ export class BrowserService {
     } catch (_) {}
   }
 
-  public getReadyWorkers(): { id: string; email?: string; tier?: string; debugPort?: number; controller: any }[] {
+  public getAccountCache(accountId: string): AccountModelCacheEntry | null {
+    return this.accountModelCaches.get(accountId) || null;
+  }
+
+  public invalidateAccountCache(accountId: string, reason?: string) {
+    if (this.accountModelCaches.has(accountId)) {
+      this.accountModelCaches.delete(accountId);
+      if (reason) {
+        this.wsHub.addLog('browser', 'info', `[${accountId}] Invalidated account model cache: ${reason}`);
+      }
+    }
+  }
+
+  public markAccountFailed(accountId: string) {
+    this.failedAccounts.add(accountId);
+  }
+
+  public clearAccountFailed(accountId: string) {
+    this.failedAccounts.delete(accountId);
+  }
+
+  public getReadyWorkers(): {
+    id: string;
+    email?: string;
+    tier?: string;
+    plan?: string;
+    availableModels?: string[];
+    debugPort?: number;
+    controller: any;
+  }[] {
     this.loadAllAccountsFromDisk();
-    const workers: { id: string; email?: string; tier?: string; debugPort?: number; controller: any }[] = [];
+    const workers: {
+      id: string;
+      email?: string;
+      tier?: string;
+      plan?: string;
+      availableModels?: string[];
+      debugPort?: number;
+      controller: any;
+    }[] = [];
     const storagePath = path.join(this.rootDir, 'data', 'accounts.json');
     let accountsList: any[] = [];
     try {
@@ -148,18 +195,34 @@ export class BrowserService {
 
     for (const [id, ctrl] of this.controllers.entries()) {
       const accMeta = accountsList.find((a) => a.id === id);
-      const isPaused = accMeta?.status === 'cooldown';
+      const isPaused =
+        accMeta?.status === 'cooldown' ||
+        accMeta?.status === 'error' ||
+        accMeta?.status === 'login_required' ||
+        this.failedAccounts.has(id);
       if (isPaused) continue;
+
+      const cache = this.accountModelCaches.get(id);
+      const verifiedModels = cache
+        ? cache.models.map((m) => m.value)
+        : Array.isArray(accMeta?.availableModels)
+        ? accMeta.availableModels.map((m: string) =>
+            String(m).trim().toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-+|-+$/g, '')
+          )
+        : [];
+
       workers.push({
         id,
         email: accMeta?.email || id,
-        tier: accMeta?.tier || (id === 'acc_primary' ? 'PRO' : 'FREE'),
+        tier: accMeta?.tier || 'UNKNOWN',
+        plan: accMeta?.plan || 'UNKNOWN',
+        availableModels: verifiedModels,
         debugPort: accMeta?.debugPort || (id === 'acc_primary' ? 9223 : undefined),
         controller: ctrl
       });
     }
 
-    return workers.length > 0 ? workers : [{ id: 'acc_primary', tier: 'PRO', controller: this.controller }];
+    return workers;
   }
 
   public getPoolRouter() {
@@ -174,29 +237,63 @@ export class BrowserService {
       },
       enqueuePrompt: async (promptText: string, options: any = {}) => {
         const allWorkers = self.getReadyWorkers();
-        const requestedModel = String(options.model || '').trim().toLowerCase();
-        // Free accounts only have "auto" unlocked (Hydrogen/Neon/Carbon are locked with padlock).
-        // Route explicit non-auto model requests to PRO/subscribed accounts only!
-        const eligibleWorkers =
-          !options.accountId && requestedModel && requestedModel !== 'auto' && requestedModel !== 'default'
-            ? allWorkers.filter((w) => String(w.tier || '').toUpperCase() === 'PRO' || w.id === 'acc_primary')
-            : allWorkers;
-        const workers = eligibleWorkers.length > 0 ? eligibleWorkers : allWorkers;
-        let chosenWorker = workers[0];
+        if (allWorkers.length === 0) {
+          throw new Error('No ready Google accounts available to execute prompt');
+        }
+
+        const requestedModel = String(options.model || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9.]+/g, '-')
+          .replace(/^-+|-+$/g, '');
+
+        const hasVerifiedAccess = (w: (typeof allWorkers)[number], modelSlug: string) => {
+          if (!modelSlug || modelSlug === 'default') return true;
+          const avail = Array.isArray(w.availableModels) ? w.availableModels : [];
+          if (avail.length > 0) {
+            return avail.includes(modelSlug);
+          }
+          // If no model list has been verified yet for this account, only allow 'auto'
+          return modelSlug === 'auto';
+        };
+
+        let chosenWorker: (typeof allWorkers)[number] | undefined;
 
         if (options.accountId) {
           const found = allWorkers.find((w) => w.id === options.accountId);
-          if (found) chosenWorker = found;
-        } else if (workers.length > 1) {
-          // Round robin with queue balancing
-          const sorted = [...workers].sort(
-            (a, b) => (a.controller.queue?.length || 0) - (b.controller.queue?.length || 0)
-          );
-          if ((sorted[0].controller.queue?.length || 0) === (sorted[1].controller.queue?.length || 0)) {
-            chosenWorker = workers[self.rrIndex % workers.length];
-            self.rrIndex++;
+          if (!found) {
+            throw new Error(`Requested account "${options.accountId}" is unavailable or in cooldown`);
+          }
+          if (requestedModel && requestedModel !== 'auto' && requestedModel !== 'default' && !hasVerifiedAccess(found, requestedModel)) {
+            throw new Error(
+              `Account "${found.id}" does not have verified access to model "${requestedModel}"`
+            );
+          }
+          chosenWorker = found;
+        } else {
+          const eligibleWorkers =
+            requestedModel && requestedModel !== 'default'
+              ? allWorkers.filter((w) => hasVerifiedAccess(w, requestedModel))
+              : allWorkers;
+
+          if (eligibleWorkers.length === 0) {
+            throw new Error(
+              `No connected Google account has verified access to requested model "${requestedModel}"`
+            );
+          }
+
+          if (eligibleWorkers.length > 1) {
+            const sorted = [...eligibleWorkers].sort(
+              (a, b) => (a.controller.queue?.length || 0) - (b.controller.queue?.length || 0)
+            );
+            if ((sorted[0].controller.queue?.length || 0) === (sorted[1].controller.queue?.length || 0)) {
+              chosenWorker = eligibleWorkers[self.rrIndex % eligibleWorkers.length];
+              self.rrIndex++;
+            } else {
+              chosenWorker = sorted[0];
+            }
           } else {
-            chosenWorker = sorted[0];
+            chosenWorker = eligibleWorkers[0];
           }
         }
 
@@ -208,20 +305,21 @@ export class BrowserService {
         self.wsHub.addLog(
           'gemini',
           'info',
-          `[Router] Dispatched task to Account [${accountId}] (${chosenWorker.email || ''} Port ${port})`
+          `[Router] Dispatched task to Account [${accountId}] (Port ${port})`
         );
 
         try {
           const res = await chosenWorker.controller.enqueuePrompt(promptText, {
             ...options,
-            statusLabel: `[${chosenWorker.email || accountId}] ${options.statusLabel || 'Translating...'}`
+            statusLabel: `[${accountId}] ${options.statusLabel || 'Translating...'}`
           });
           const latency = Date.now() - startTime;
+          self.clearAccountFailed(accountId);
           self.recordAccountServed(accountId, latency);
           self.wsHub.addLog(
             'gemini',
             'success',
-            `[Router] Account [${accountId}] (${chosenWorker.email || ''}) finished in ${latency}ms`
+            `[Router] Account [${accountId}] finished in ${latency}ms`
           );
           return res;
         } catch (err: any) {
@@ -425,6 +523,19 @@ export class BrowserService {
     }
 
     const res = await ctrl.getAccountSubscriptionInfo();
+    const prevCache = this.accountModelCaches.get(accountId);
+    if (
+      prevCache &&
+      (res?.sessionExpired ||
+        (res?.accountKey && prevCache.accountKey && prevCache.accountKey !== res.accountKey) ||
+        (res?.plan && prevCache.plan && prevCache.plan !== res.plan))
+    ) {
+      this.invalidateAccountCache(
+        accountId,
+        res?.sessionExpired ? 'session expired' : 'account identity or subscription changed'
+      );
+    }
+
     return {
       accountId,
       signedIn: Boolean(res?.signedIn),
@@ -439,85 +550,102 @@ export class BrowserService {
     };
   }
 
-  async getAvailableModels(refresh = false): Promise<AvailableModelsResult> {
-    if (!refresh && this.cachedModels.length > 0) {
-      const cached = this.cachedModels.map((m) => ({
-        ...m,
-        verificationSource: 'CACHE' as const
-      }));
+  /**
+   * Account-isolated model discovery with account-specific caching.
+   * NEVER uses models discovered from Account A to configure Account B.
+   */
+  async getAvailableModelsForAccount(accountId: string, refresh = false): Promise<AvailableModelsResult> {
+    const existingCache = this.accountModelCaches.get(accountId);
+    if (!refresh && existingCache && existingCache.models.length > 0) {
       return {
-        models: cached,
-        allModels: (this.cachedAllModels || []).map((m) => ({
+        models: existingCache.models.map((m) => ({
           ...m,
           verificationSource: 'CACHE' as const
         })),
-        currentModel: this.cachedCurrentModel,
+        allModels: existingCache.allModels.map((m) => ({
+          ...m,
+          verificationSource: 'CACHE' as const
+        })),
+        currentModel: existingCache.selectedModel,
         source: 'cache',
-        verifiedAt: this.cachedVerifiedAt
+        verifiedAt: existingCache.lastVerifiedAt
       };
     }
 
-    const readyWorkers = this.getReadyWorkers();
-    for (const w of readyWorkers) {
-      const ctrl = w.controller;
-      if (!ctrl || typeof ctrl.getAvailableModels !== 'function') continue;
+    const ctrl = this.controllers.get(accountId);
+    if (!ctrl || typeof ctrl.getAvailableModels !== 'function') {
+      return {
+        models: [],
+        allModels: [],
+        currentModel: null,
+        source: 'none',
+        verifiedAt: null,
+        fallbackSuggestions: STATIC_FALLBACK_SUGGESTIONS
+      };
+    }
 
-      // Auto-attach to an already-running Chrome CDP session if page is not attached yet
-      if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
-        try {
-          await ctrl.refreshAuthStatus();
-        } catch (_) {}
-      }
+    if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
+      try {
+        await ctrl.refreshAuthStatus();
+      } catch (_) {}
+    }
 
-      if (ctrl.page && !ctrl.page.isClosed()) {
-        try {
-          const result = await ctrl.getAvailableModels();
-          if (result && Array.isArray(result.models) && result.models.length > 0) {
-            const verifiedAt = result.verifiedAt || new Date().toISOString();
-            const classified = classifyModels(result.models, {
+    if (ctrl.page && !ctrl.page.isClosed()) {
+      try {
+        const result = await ctrl.getAvailableModels();
+        if (result && Array.isArray(result.models) && result.models.length > 0) {
+          const verifiedAt = result.verifiedAt || new Date().toISOString();
+          const classified = classifyModels(result.models, {
+            source: 'live',
+            verifiedAt
+          });
+          const rawAll =
+            Array.isArray(result.allModels) && result.allModels.length > 0
+              ? result.allModels
+              : result.models;
+          const classifiedAll = rawAll.map((rawItem: any) => {
+            const base = classifyModels([rawItem], { source: 'live', verifiedAt })[0];
+            return {
+              ...base,
+              visibleBadge: rawItem.visibleBadge || rawItem.badge || undefined,
+              availability: rawItem.locked ? ('LOCKED' as const) : ('AVAILABLE' as const),
+              selectionVerified: Boolean(rawItem.selectionVerified || rawItem.selected),
+              locked: Boolean(rawItem.locked)
+            };
+          });
+
+          if (classified.length > 0) {
+            const selectedModel = result.currentModel || classified[0].value;
+            this.accountModelCaches.set(accountId, {
+              accountId,
+              accountKey: existingCache?.accountKey ?? null,
+              plan: existingCache?.plan ?? null,
+              models: classified,
+              allModels: classifiedAll,
+              selectedModel,
+              source: 'live',
+              lastVerifiedAt: verifiedAt
+            });
+            this.wsHub.broadcast('models_updated', {
+              accountId,
+              models: classified,
+              allModels: classifiedAll,
+              currentModel: selectedModel,
               source: 'live',
               verifiedAt
             });
-            const rawAll = Array.isArray(result.allModels) && result.allModels.length > 0
-              ? result.allModels
-              : result.models;
-            const classifiedAll = rawAll.map((rawItem: any) => {
-              const base = classifyModels([rawItem], { source: 'live', verifiedAt })[0];
-              return {
-                ...base,
-                visibleBadge: rawItem.visibleBadge || rawItem.badge || undefined,
-                availability: rawItem.locked ? ('LOCKED' as const) : ('AVAILABLE' as const),
-                selectionVerified: Boolean(rawItem.selectionVerified || rawItem.selected),
-                locked: Boolean(rawItem.locked)
-              };
-            });
-
-            if (classified.length > 0) {
-              this.cachedModels = classified;
-              this.cachedAllModels = classifiedAll;
-              this.cachedCurrentModel = result.currentModel || classified[0].value;
-              this.cachedVerifiedAt = verifiedAt;
-              this.wsHub.broadcast('models_updated', {
-                models: this.cachedModels,
-                allModels: this.cachedAllModels,
-                currentModel: this.cachedCurrentModel,
-                source: 'live',
-                verifiedAt
-              });
-              return {
-                models: this.cachedModels,
-                allModels: this.cachedAllModels,
-                currentModel: this.cachedCurrentModel,
-                source: 'live',
-                verifiedAt
-              };
-            }
+            return {
+              models: classified,
+              allModels: classifiedAll,
+              currentModel: selectedModel,
+              source: 'live',
+              verifiedAt
+            };
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
     }
 
-    // Never return hardcoded fallback models as proof of live availability.
     return {
       models: [],
       allModels: [],
@@ -526,6 +654,10 @@ export class BrowserService {
       verifiedAt: null,
       fallbackSuggestions: STATIC_FALLBACK_SUGGESTIONS
     };
+  }
+
+  async getAvailableModels(refresh = false, accountId = 'acc_primary'): Promise<AvailableModelsResult> {
+    return this.getAvailableModelsForAccount(accountId, refresh);
   }
 
   async getSelectedModel(accountId = 'acc_primary'): Promise<{
@@ -545,48 +677,79 @@ export class BrowserService {
   }
 
   async switchModel(model: string, accountId = 'acc_primary'): Promise<ModelSwitchResult> {
-    const ctrl = this.getController(accountId);
-    this.wsHub.addLog('browser', 'info', `Switching Gemini model in browser to: ${model}...`);
-    const rawResult = await ctrl.switchModel(model);
-
-    // Support both structured switch result and legacy boolean return
-    const result: ModelSwitchResult =
-      rawResult && typeof rawResult === 'object'
-        ? {
-            success: Boolean(rawResult.success && rawResult.verified),
-            verified: Boolean(rawResult.verified),
-            model: rawResult.observedModel || model,
-            requestedModel: rawResult.requestedModel || model,
-            observedModel: rawResult.observedModel ?? null,
-            observedLabel: rawResult.observedLabel ?? null,
-            error: rawResult.error ?? null
-          }
-        : {
-            success: Boolean(rawResult),
-            verified: false,
-            model,
-            requestedModel: model,
-            observedModel: null,
-            observedLabel: null,
-            error: rawResult ? 'Switch returned without post-selection verification' : `Failed to switch to ${model}`
-          };
-
-    if (result.success && result.verified) {
-      this.cachedCurrentModel = result.observedModel || model;
-      this.wsHub.addLog(
-        'browser',
-        'success',
-        `Gemini model switched & verified: requested=${result.requestedModel}, observed=${result.observedLabel || result.observedModel}`
-      );
-    } else {
-      this.wsHub.addLog(
-        'browser',
-        'error',
-        `Gemini model switch/verification failed: requested=${result.requestedModel}, observed=${result.observedLabel || result.observedModel || 'none'} (${result.error || 'unverified'})`
-      );
+    // Prevent concurrent model switches on the same account
+    const existing = this.inFlightSwitches.get(accountId);
+    if (existing) {
+      await existing.catch(() => {});
     }
 
-    return result;
+    const switchPromise = (async (): Promise<ModelSwitchResult> => {
+      const ctrl = this.controllers.get(accountId);
+      if (!ctrl) {
+        return {
+          success: false,
+          verified: false,
+          model,
+          requestedModel: model,
+          observedModel: null,
+          observedLabel: null,
+          error: `No browser controller registered for account "${accountId}"`
+        };
+      }
+
+      this.wsHub.addLog('browser', 'info', `[${accountId}] Switching Gemini model in browser to: ${model}...`);
+      const rawResult = await ctrl.switchModel(model);
+
+      const result: ModelSwitchResult =
+        rawResult && typeof rawResult === 'object'
+          ? {
+              success: Boolean(rawResult.success && rawResult.verified),
+              verified: Boolean(rawResult.verified),
+              model: rawResult.observedModel || model,
+              requestedModel: rawResult.requestedModel || model,
+              observedModel: rawResult.observedModel ?? null,
+              observedLabel: rawResult.observedLabel ?? null,
+              error: rawResult.error ?? null
+            }
+          : {
+              success: Boolean(rawResult),
+              verified: false,
+              model,
+              requestedModel: model,
+              observedModel: null,
+              observedLabel: null,
+              error: rawResult ? 'Switch returned without post-selection verification' : `Failed to switch to ${model}`
+            };
+
+      if (result.success && result.verified) {
+        const cache = this.accountModelCaches.get(accountId);
+        if (cache) {
+          cache.selectedModel = result.observedModel || model;
+          cache.lastVerifiedAt = new Date().toISOString();
+        }
+        this.wsHub.addLog(
+          'browser',
+          'success',
+          `[${accountId}] Gemini model switched & verified: requested=${result.requestedModel}, observed=${result.observedLabel || result.observedModel}`
+        );
+      } else {
+        this.invalidateAccountCache(accountId, `model selection failed for "${model}"`);
+        this.wsHub.addLog(
+          'browser',
+          'error',
+          `[${accountId}] Gemini model switch/verification failed: requested=${result.requestedModel}, observed=${result.observedLabel || result.observedModel || 'none'} (${result.error || 'unverified'})`
+        );
+      }
+
+      return result;
+    })();
+
+    this.inFlightSwitches.set(accountId, switchPromise);
+    try {
+      return await switchPromise;
+    } finally {
+      this.inFlightSwitches.delete(accountId);
+    }
   }
 
   async captureScreenshotBase64(accountId = 'acc_primary') {

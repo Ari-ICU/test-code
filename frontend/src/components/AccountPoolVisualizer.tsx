@@ -25,7 +25,7 @@ export interface PoolAccount {
   requestsServed: number;
   inFlight: number;
   model: string;
-  tier: 'PRO' | 'FLASH' | 'ULTRA' | 'FREE' | 'UNKNOWN';
+  tier: 'FREE' | 'PLUS' | 'PRO' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
   plan?: 'FREE' | 'GOOGLE_AI_PLUS' | 'GOOGLE_AI_PRO' | 'GOOGLE_AI_ULTRA' | 'WORKSPACE_OR_ORGANIZATION' | 'UNKNOWN';
   planLabel?: string;
   planVerified?: boolean;
@@ -97,7 +97,7 @@ export default function AccountPoolVisualizer() {
         const needsDetect =
           !autoDetectedRef.current &&
           Array.isArray(json?.accounts) &&
-          json.accounts.some((a) => !a.lastDetectedAt || a.model === '3.8 Flash');
+          json.accounts.some((a) => !a.lastDetectedAt || a.model === 'Detecting...' || a.model === 'Unavailable');
         if (needsDetect) {
           autoDetectedRef.current = true;
           setDetectingAll(true);
@@ -129,7 +129,7 @@ export default function AccountPoolVisualizer() {
       const res = await fetch('/api/accounts/launch-new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tier: 'PRO' })
+        body: JSON.stringify({})
       });
       if (res.ok) {
         const acc = await res.json();
@@ -374,7 +374,7 @@ export default function AccountPoolVisualizer() {
                       <span>{acc.requestsServed || 0} tasks</span>
                       <span>·</span>
                       <span>{formatLatency(acc.latencyMs)}</span>
-                      {acc.model && acc.model !== '3.8 Flash' && (
+                      {acc.model && acc.model !== 'Unavailable' && acc.model !== 'Detecting...' && (
                         <>
                           <span>·</span>
                           <span className="font-sans text-zinc-300">Active: {acc.model}</span>

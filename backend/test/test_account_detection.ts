@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import * as assert from 'assert';
 import { WsHubService } from '../src/events/ws-hub.service';
+import { BrowserService } from '../src/browser/browser.service';
+import { AccountsService } from '../src/accounts/accounts.service';
 import {
   DetectionProbe,
   GeminiAccountDetectionService
@@ -11,31 +13,36 @@ const { classifyAccountPlanFromDom, maskEmailAddress } = require('../src/engine/
 
 function makeProbe(overrides: Partial<DetectionProbe>): DetectionProbe {
   return {
-    getAccountSubscriptionInfo: async (accountId = 'acc_primary') => ({
+    getAccountSubscriptionInfo: async (accountId: string) => ({
       accountId,
       signedIn: true,
       sessionExpired: false,
       emailMasked: 'u***@gmail.com',
-      accountKey: 'user@gmail.com',
+      accountKey: 'hash_default',
       plan: 'UNKNOWN',
       planVerified: false,
       verificationSource: 'none',
       visibleEvidence: 'No visible subscription indicator',
       lastCheckedAt: new Date().toISOString()
     }),
-    getAvailableModels: async () => ({
+    getAvailableModels: async (_accountId: string) => ({
       models: [{ value: 'auto', name: 'Auto', label: 'Auto', availability: 'AVAILABLE', locked: false }],
       allModels: [{ value: 'auto', name: 'Auto', label: 'Auto', availability: 'AVAILABLE', locked: false }],
       currentModel: 'auto',
       source: 'live',
       verifiedAt: new Date().toISOString()
     }),
-    switchModel: async (m) => ({
+    switchModel: async (_accountId: string, model: string) => ({
       success: true,
       verified: true,
-      model: m,
-      observedModel: m,
-      observedLabel: m
+      model,
+      observedModel: model,
+      observedLabel: model
+    }),
+    getSelectedModel: async (_accountId: string) => ({
+      found: true,
+      rawText: 'Auto',
+      normalizedValue: 'auto'
     }),
     ...overrides
   };
@@ -50,18 +57,19 @@ async function runAccountDetectionTests() {
     origBroadcast(type, payload);
   };
 
-  // Pass a dummy BrowserService since every test injects a mocked DetectionProbe
-  const service = new GeminiAccountDetectionService({} as any, wsHub);
+  const browser = new BrowserService(wsHub);
+  const accountsService = new AccountsService(browser);
+  const service = new GeminiAccountDetectionService(browser, wsHub);
 
   let passed = 0;
   const pass = (msg: string) => {
     passed++;
-    console.log(`  ✔ [${passed}/17] ${msg}`);
+    console.log(`  ✔ [${passed}/20] ${msg}`);
   };
 
-  console.log('\n[Account Detection QA] Running 17 Automatic Gemini Account & Model Detection Tests...');
+  console.log('\n[Production Hardening QA] Running 20 Account Isolation, Classification & Routing Tests...');
 
-  // 1. Free account detection
+  // 1. Free account
   const freeDom = classifyAccountPlanFromDom({
     signedIn: true,
     hasUpgradeBtn: true,
@@ -70,10 +78,11 @@ async function runAccountDetectionTests() {
   });
   assert.strictEqual(freeDom.plan, 'FREE');
   assert.strictEqual(freeDom.planVerified, true);
-  assert.strictEqual(maskEmailAddress('thoeurn.ratha@gmail.com'), 'th***@gmail.com');
-  pass('Free account detection from visible Upgrade prompt');
+  assert.strictEqual(accountsService.mapPlanToShortTier('FREE'), 'FREE');
+  assert.strictEqual(maskEmailAddress('user.one@gmail.com'), 'us***@gmail.com');
+  pass('Free account remains FREE');
 
-  // 2. Google AI Plus detection
+  // 2. Plus account (NEVER mapped to PRO)
   const plusDom = classifyAccountPlanFromDom({
     signedIn: true,
     hasUpgradeBtn: false,
@@ -81,9 +90,11 @@ async function runAccountDetectionTests() {
   });
   assert.strictEqual(plusDom.plan, 'GOOGLE_AI_PLUS');
   assert.strictEqual(plusDom.planVerified, true);
-  pass('Google AI Plus detection from visible tier badge');
+  assert.strictEqual(accountsService.mapPlanToShortTier('GOOGLE_AI_PLUS'), 'PLUS');
+  assert.notStrictEqual(accountsService.mapPlanToShortTier('GOOGLE_AI_PLUS'), 'PRO');
+  pass('Plus account remains GOOGLE_AI_PLUS / PLUS and is never mapped to PRO');
 
-  // 3. Google AI Pro detection
+  // 3. Pro account
   const proDom = classifyAccountPlanFromDom({
     signedIn: true,
     hasUpgradeBtn: false,
@@ -91,9 +102,10 @@ async function runAccountDetectionTests() {
   });
   assert.strictEqual(proDom.plan, 'GOOGLE_AI_PRO');
   assert.strictEqual(proDom.planVerified, true);
-  pass('Google AI Pro detection from visible Pro tier label');
+  assert.strictEqual(accountsService.mapPlanToShortTier('GOOGLE_AI_PRO'), 'PRO');
+  pass('Pro account remains GOOGLE_AI_PRO / PRO');
 
-  // 4. Google AI Ultra detection
+  // 4. Ultra account
   const ultraDom = classifyAccountPlanFromDom({
     signedIn: true,
     hasUpgradeBtn: false,
@@ -101,9 +113,23 @@ async function runAccountDetectionTests() {
   });
   assert.strictEqual(ultraDom.plan, 'GOOGLE_AI_ULTRA');
   assert.strictEqual(ultraDom.planVerified, true);
-  pass('Google AI Ultra detection from visible Ultra tier label');
+  assert.strictEqual(accountsService.mapPlanToShortTier('GOOGLE_AI_ULTRA'), 'ULTRA');
+  pass('Ultra account remains GOOGLE_AI_ULTRA / ULTRA');
 
-  // 5. Unknown subscription (no visible evidence)
+  // 5. Workspace account (NEVER mapped to PRO)
+  const wsDom = classifyAccountPlanFromDom({
+    signedIn: true,
+    hasUpgradeBtn: false,
+    tierLabel: 'Workspace',
+    workspaceLabel: 'Google Workspace'
+  });
+  assert.strictEqual(wsDom.plan, 'WORKSPACE_OR_ORGANIZATION');
+  assert.strictEqual(wsDom.planVerified, true);
+  assert.strictEqual(accountsService.mapPlanToShortTier('WORKSPACE_OR_ORGANIZATION'), 'WORKSPACE');
+  assert.notStrictEqual(accountsService.mapPlanToShortTier('WORKSPACE_OR_ORGANIZATION'), 'PRO');
+  pass('Workspace account remains WORKSPACE_OR_ORGANIZATION / WORKSPACE and is never mapped to PRO');
+
+  // 6. Unknown account
   const unknownDom = classifyAccountPlanFromDom({
     signedIn: true,
     hasUpgradeBtn: false,
@@ -111,53 +137,51 @@ async function runAccountDetectionTests() {
   });
   assert.strictEqual(unknownDom.plan, 'UNKNOWN');
   assert.strictEqual(unknownDom.planVerified, false);
-  pass('Unknown subscription when visible plan evidence is missing');
+  assert.strictEqual(accountsService.mapPlanToShortTier('UNKNOWN'), 'UNKNOWN');
+  pass('Unknown account remains UNKNOWN when evidence is insufficient');
 
-  // 6. Multiple signed-in Google accounts distinguished cleanly
-  const accA = await service.detect({
+  // 7. Plus account with an advanced-looking model (must NOT auto-promote to PRO!)
+  const plusWithNeon = await service.detect({
+    accountId: 'acc_plus',
     probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_primary',
+      getAccountSubscriptionInfo: async (accountId) => ({
+        accountId,
+        signedIn: true,
+        sessionExpired: false,
+        emailMasked: 'pl***@gmail.com',
+        accountKey: 'hash_plus',
+        plan: 'GOOGLE_AI_PLUS',
+        planVerified: true,
+        verificationSource: 'visible_account_subscription',
+        lastCheckedAt: new Date().toISOString()
+      }),
+      getAvailableModels: async () => ({
+        models: [
+          { value: 'auto', name: 'Auto', locked: false },
+          { value: '4-neon', name: '4 Neon', description: 'Deeper analysis', locked: false }
+        ],
+        currentModel: 'auto',
+        source: 'live'
+      })
+    })
+  });
+  assert.strictEqual(plusWithNeon.account.plan, 'GOOGLE_AI_PLUS');
+  assert.strictEqual(plusWithNeon.models.proReviewerCandidates.length, 0);
+  assert.strictEqual(plusWithNeon.recommended.reviewerMode, 'UNAVAILABLE');
+  assert.strictEqual(plusWithNeon.models.discovered.find((m) => m.value === '4-neon')?.tier, 'UNKNOWN');
+  assert.strictEqual(plusWithNeon.models.discovered.find((m) => m.value === '4-neon')?.reviewerEligible, false);
+  pass('Plus account with advanced-looking model is NOT promoted to PRO');
+
+  // 8. Pro account with only standard model access
+  const proStandardOnly = await service.detect({
+    accountId: 'acc_pro_std',
+    probeOverride: makeProbe({
+      getAccountSubscriptionInfo: async (accountId) => ({
+        accountId,
         signedIn: true,
         sessionExpired: false,
         emailMasked: 'pr***@gmail.com',
-        accountKey: 'pro.user@gmail.com',
-        plan: 'GOOGLE_AI_PRO',
-        planVerified: true,
-        verificationSource: 'visible_account_subscription',
-        lastCheckedAt: new Date().toISOString()
-      })
-    })
-  });
-  const accB = await service.detect({
-    probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_secondary',
-        signedIn: true,
-        sessionExpired: false,
-        emailMasked: 'fr***@gmail.com',
-        accountKey: 'free.user@gmail.com',
-        plan: 'FREE',
-        planVerified: true,
-        verificationSource: 'visible_account_subscription',
-        lastCheckedAt: new Date().toISOString()
-      })
-    })
-  });
-  assert.notStrictEqual(accA.account.emailMasked, accB.account.emailMasked);
-  assert.strictEqual(accA.account.plan, 'GOOGLE_AI_PRO');
-  assert.strictEqual(accB.account.plan, 'FREE');
-  pass('Multiple signed-in Google accounts distinguished independently');
-
-  // 7. Model picker with Hydrogen, Neon, and locked Carbon on Pro account
-  const proHydrogenNeonCarbon = await service.detect({
-    probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_primary',
-        signedIn: true,
-        sessionExpired: false,
-        emailMasked: 'th***@gmail.com',
-        accountKey: 'thoeurn.ratha.kh@gmail.com',
+        accountKey: 'hash_pro_std',
         plan: 'GOOGLE_AI_PRO',
         planVerified: true,
         verificationSource: 'visible_account_subscription',
@@ -165,40 +189,68 @@ async function runAccountDetectionTests() {
       }),
       getAvailableModels: async () => ({
         models: [
-          { value: 'auto', name: 'Auto', description: 'Adapts to your needs', locked: false },
-          { value: '4-hydrogen', name: '4 Hydrogen', description: 'Everyday help', locked: false },
-          { value: '4-neon', name: '4 Neon', description: 'Deeper analysis', locked: false }
+          { value: 'auto', name: 'Auto', badge: 'STANDARD', locked: false },
+          { value: '4-hydrogen', name: '4 Hydrogen', badge: 'STANDARD', locked: false }
+        ],
+        currentModel: 'auto',
+        source: 'live'
+      })
+    })
+  });
+  assert.strictEqual(proStandardOnly.account.plan, 'GOOGLE_AI_PRO');
+  assert.strictEqual(proStandardOnly.capabilities.advancedReview, false);
+  assert.strictEqual(proStandardOnly.recommended.reviewerMode, 'UNAVAILABLE');
+  pass('Pro account with only standard model access reports Reviewer UNAVAILABLE');
+
+  // 9. Model picker with Hydrogen, Neon, and Carbon (explicit PRO badge recognized; locked Carbon stays LOCKED)
+  const pickerHNC = await service.detect({
+    accountId: 'acc_hnc',
+    probeOverride: makeProbe({
+      getAccountSubscriptionInfo: async (accountId) => ({
+        accountId,
+        signedIn: true,
+        sessionExpired: false,
+        emailMasked: 'hn***@gmail.com',
+        accountKey: 'hash_hnc',
+        plan: 'GOOGLE_AI_PRO',
+        planVerified: true,
+        verificationSource: 'visible_account_subscription',
+        lastCheckedAt: new Date().toISOString()
+      }),
+      getAvailableModels: async () => ({
+        models: [
+          { value: 'auto', name: 'Auto', locked: false },
+          { value: '4-hydrogen', name: '4 Hydrogen', locked: false },
+          { value: '4-neon', name: '4 Neon', badge: 'PRO', locked: false, selected: true }
         ],
         allModels: [
-          { value: 'auto', name: 'Auto', description: 'Adapts to your needs', locked: false },
-          { value: '4-hydrogen', name: '4 Hydrogen', description: 'Everyday help', locked: false },
-          { value: '4-neon', name: '4 Neon', description: 'Deeper analysis', locked: false },
-          { value: '4-carbon', name: '4 Carbon', description: 'Code & complex work', locked: true }
+          { value: 'auto', name: 'Auto', locked: false },
+          { value: '4-hydrogen', name: '4 Hydrogen', locked: false },
+          { value: '4-neon', name: '4 Neon', badge: 'PRO', locked: false, selected: true },
+          { value: '4-carbon', name: '4 Carbon', locked: true }
         ],
         currentModel: '4-neon',
         source: 'live'
       })
     })
   });
-  assert.strictEqual(proHydrogenNeonCarbon.status, 'READY');
-  assert.strictEqual(proHydrogenNeonCarbon.account.plan, 'GOOGLE_AI_PRO');
-  assert.strictEqual(proHydrogenNeonCarbon.models.discovered.length, 4);
-  assert.strictEqual(proHydrogenNeonCarbon.models.verifiedSelectable.length, 3);
-  assert.strictEqual(proHydrogenNeonCarbon.recommended.translatorModel, 'auto');
-  assert.strictEqual(proHydrogenNeonCarbon.recommended.reviewerModel, '4-neon');
-  assert.strictEqual(proHydrogenNeonCarbon.recommended.reviewerMode, 'VERIFIED_ADVANCED');
-  assert.strictEqual(proHydrogenNeonCarbon.account.plan, 'GOOGLE_AI_PRO', 'Must not promote account to Ultra');
-  pass('Model picker with Hydrogen, Neon, and locked Carbon configures Pro account automatically');
+  assert.strictEqual(pickerHNC.status, 'READY');
+  assert.strictEqual(pickerHNC.models.discovered.find((m) => m.value === '4-carbon')?.verificationState, 'LOCKED');
+  assert.strictEqual(pickerHNC.models.discovered.find((m) => m.value === '4-neon')?.verificationState, 'CURRENTLY_SELECTED');
+  assert.strictEqual(pickerHNC.recommended.reviewerModel, '4-neon');
+  assert.strictEqual(pickerHNC.recommended.reviewerMode, 'VERIFIED_ADVANCED');
+  pass('Model picker with Hydrogen, Neon (explicit PRO badge), and locked Carbon separates states cleanly');
 
-  // 8. Different regional model availability (no Hydrogen/Neon/Carbon names)
-  const regional = await service.detect({
+  // 10. Model name without explicit reliable badge -> UNKNOWN & not reviewerEligible
+  const noBadge = await service.detect({
+    accountId: 'acc_nobadge',
     probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_primary',
+      getAccountSubscriptionInfo: async (accountId) => ({
+        accountId,
         signedIn: true,
         sessionExpired: false,
-        emailMasked: 'eu***@gmail.com',
-        accountKey: 'eu@gmail.com',
+        emailMasked: 'nb***@gmail.com',
+        accountKey: 'hash_nb',
         plan: 'GOOGLE_AI_PRO',
         planVerified: true,
         verificationSource: 'visible_account_subscription',
@@ -206,56 +258,29 @@ async function runAccountDetectionTests() {
       }),
       getAvailableModels: async () => ({
         models: [
-          { value: '2.5-flash', name: '2.5 Flash', description: 'Fast everyday help', locked: false },
-          { value: '2.5-reasoning', name: '2.5 Reasoning', description: 'Complex tasks', locked: false }
-        ],
-        currentModel: '2.5-flash',
-        source: 'live'
-      })
-    })
-  });
-  assert.strictEqual(regional.status, 'READY');
-  assert.strictEqual(regional.recommended.translatorModel, '2.5-flash');
-  assert.strictEqual(regional.recommended.reviewerModel, '2.5-reasoning');
-  pass('Different regional model names detected and assigned without hardcoded name maps');
-
-  // 9. Model name without reliable subscription badge on UNKNOWN plan -> NOT promoted to Pro
-  const noBadgeUnknownPlan = await service.detect({
-    probeOverride: makeProbe({
-      getAvailableModels: async () => ({
-        models: [
-          { value: '4-hydrogen', name: '4 Hydrogen', locked: false },
+          { value: 'auto', name: 'Auto', locked: false },
           { value: '4-carbon-pro-ultra', name: '4 Carbon Pro Ultra', locked: false }
         ],
-        currentModel: '4-hydrogen',
+        currentModel: 'auto',
         source: 'live'
       })
     })
   });
-  assert.strictEqual(noBadgeUnknownPlan.account.plan, 'UNKNOWN');
-  assert.strictEqual(noBadgeUnknownPlan.models.proReviewerCandidates.length, 0);
-  assert.strictEqual(noBadgeUnknownPlan.recommended.reviewerMode, 'UNAVAILABLE');
-  pass('Model names containing Carbon/Pro/Ultra without reliable badge or plan are NOT promoted to Pro');
+  const carbonItem = noBadge.models.discovered.find((m) => m.value === '4-carbon-pro-ultra');
+  assert.strictEqual(carbonItem?.tier, 'UNKNOWN');
+  assert.strictEqual(carbonItem?.reviewerEligible, false);
+  assert.strictEqual(noBadge.recommended.reviewerMode, 'UNAVAILABLE');
+  pass('Model name without explicit reliable badge stays UNKNOWN even on a Pro account');
 
-  // 10. Model selection failure excludes candidate and marks Reviewer unavailable
-  const selectionFail = await service.detect({
+  // 11. Selection failure
+  const selFail = await service.detect({
+    accountId: 'acc_selfail',
     verifySelection: true,
     probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_primary',
-        signedIn: true,
-        sessionExpired: false,
-        emailMasked: 'th***@gmail.com',
-        accountKey: 'th@gmail.com',
-        plan: 'GOOGLE_AI_PRO',
-        planVerified: true,
-        verificationSource: 'visible_account_subscription',
-        lastCheckedAt: new Date().toISOString()
-      }),
       getAvailableModels: async () => ({
         models: [
           { value: 'auto', name: 'Auto', locked: false, selected: true },
-          { value: '4-neon', name: '4 Neon', locked: false, selected: false }
+          { value: 'gemini-pro', name: 'Gemini Pro', badge: 'PRO', locked: false, selected: false }
         ],
         currentModel: 'auto',
         source: 'live'
@@ -263,22 +288,94 @@ async function runAccountDetectionTests() {
       switchModel: async () => ({
         success: false,
         verified: false,
-        model: '4-neon',
+        model: 'gemini-pro',
         observedModel: 'auto',
-        error: 'Usage limit reached'
+        error: 'Picker rejected switch'
       })
     })
   });
-  assert.strictEqual(selectionFail.recommended.reviewerMode, 'UNAVAILABLE');
-  assert.strictEqual(selectionFail.capabilities.advancedReview, false);
-  assert.strictEqual(selectionFail.capabilities.standardTranslation, true);
-  pass('Model selection failure safely excludes unselectable model and keeps Translator ready');
+  assert.strictEqual(selFail.recommended.reviewerMode, 'UNAVAILABLE');
+  assert.strictEqual(selFail.models.discovered.find((m) => m.value === 'gemini-pro')?.verificationState, 'UNAVAILABLE');
+  pass('Selection failure marks candidate UNAVAILABLE and emits MODEL_SELECTION_FAILED');
 
-  // 11. Expired Gemini session -> UNAVAILABLE
-  const expired = await service.detect({
+  // 12. Incorrect selected model (switch claims success, read-back observes wrong model)
+  const wrongSelected = await service.detect({
+    accountId: 'acc_wrongsel',
+    verifySelection: true,
     probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_primary',
+      getAvailableModels: async () => ({
+        models: [
+          { value: 'auto', name: 'Auto', locked: false, selected: true },
+          { value: 'gemini-pro', name: 'Gemini Pro', badge: 'PRO', locked: false, selected: false }
+        ],
+        currentModel: 'auto',
+        source: 'live'
+      }),
+      switchModel: async (_acc, m) => ({
+        success: true,
+        verified: true,
+        model: m,
+        observedModel: m
+      }),
+      getSelectedModel: async () => ({
+        found: true,
+        rawText: 'Auto',
+        normalizedValue: 'auto'
+      })
+    })
+  });
+  assert.strictEqual(wrongSelected.recommended.reviewerMode, 'UNAVAILABLE');
+  assert.strictEqual(wrongSelected.capabilities.advancedReview, false);
+  pass('Incorrect observed selected model after switch rejects candidate cleanly');
+
+  // 13. Two accounts with different model lists stay strictly isolated
+  const isolatedProbe = makeProbe({
+    getAccountSubscriptionInfo: async (accountId) => ({
+      accountId,
+      signedIn: true,
+      sessionExpired: false,
+      emailMasked: accountId === 'acc_a' ? 'aa***@gmail.com' : 'bb***@gmail.com',
+      accountKey: accountId === 'acc_a' ? 'hash_a' : 'hash_b',
+      plan: accountId === 'acc_a' ? 'GOOGLE_AI_PRO' : 'FREE',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      lastCheckedAt: new Date().toISOString()
+    }),
+    getAvailableModels: async (accountId) =>
+      accountId === 'acc_a'
+        ? {
+            models: [
+              { value: 'auto', name: 'Auto', locked: false },
+              { value: 'gemini-pro-a', name: 'Gemini Pro A', badge: 'PRO', locked: false, selected: true }
+            ],
+            currentModel: 'gemini-pro-a',
+            source: 'live'
+          }
+        : {
+            models: [{ value: 'auto', name: 'Auto', locked: false, selected: true }],
+            currentModel: 'auto',
+            source: 'live'
+          }
+  });
+  const resA = await service.detect({ accountId: 'acc_a', probeOverride: isolatedProbe });
+  const resB = await service.detect({ accountId: 'acc_b', probeOverride: isolatedProbe });
+  assert.strictEqual(resA.models.verifiedSelectable.length, 2);
+  assert.strictEqual(resB.models.verifiedSelectable.length, 1);
+  assert.strictEqual(resA.recommended.reviewerModel, 'gemini-pro-a');
+  assert.strictEqual(resB.recommended.reviewerModel, null);
+  pass('Two accounts with different model lists remain strictly isolated');
+
+  // 14. Switching between accounts triggers state change
+  assert.strictEqual(service.hasStateChanged(resA, resB), true);
+  assert.strictEqual(service.hasStateChanged(resA, resA), false);
+  pass('Switching between accounts is detected cleanly via hasStateChanged');
+
+  // 15. Expired browser session
+  const expiredRes = await service.detect({
+    accountId: 'acc_exp',
+    probeOverride: makeProbe({
+      getAccountSubscriptionInfo: async (accountId) => ({
+        accountId,
         signedIn: false,
         sessionExpired: true,
         emailMasked: null,
@@ -286,118 +383,128 @@ async function runAccountDetectionTests() {
         plan: 'UNKNOWN',
         planVerified: false,
         verificationSource: 'none',
-        visibleEvidence: 'Redirected to Google sign-in page',
+        visibleEvidence: 'Redirected to sign-in',
         lastCheckedAt: new Date().toISOString()
       })
     })
   });
-  assert.strictEqual(expired.status, 'UNAVAILABLE');
-  assert.strictEqual(expired.account.sessionExpired, true);
-  assert.strictEqual(expired.capabilities.standardTranslation, false);
-  pass('Expired Gemini session reports UNAVAILABLE cleanly');
+  assert.strictEqual(expiredRes.status, 'UNAVAILABLE');
+  assert.strictEqual(expiredRes.account.sessionExpired, true);
+  assert.ok(service.getDiagnosticEvents().some((e) => e.type === 'ACCOUNT_SESSION_EXPIRED' && e.accountId === 'acc_exp'));
+  pass('Expired browser session sets UNAVAILABLE and emits ACCOUNT_SESSION_EXPIRED');
 
-  // 12. No advanced reviewer model (Free account with Auto only)
-  const freeAutoOnly = await service.detect({
+  // 16. Account-specific cache invalidation
+  (browser as any).accountModelCaches.set('acc_cache_a', {
+    accountId: 'acc_cache_a',
+    accountKey: 'hash_a',
+    plan: 'GOOGLE_AI_PRO',
+    models: [{ value: 'gemini-pro-a', name: 'Gemini Pro A', label: 'Gemini Pro A', tier: 'PRO', isPro: true, verificationSource: 'LIVE', verifiedAt: new Date().toISOString() }],
+    allModels: [],
+    selectedModel: 'gemini-pro-a',
+    source: 'live',
+    lastVerifiedAt: new Date().toISOString()
+  });
+  (browser as any).accountModelCaches.set('acc_cache_b', {
+    accountId: 'acc_cache_b',
+    accountKey: 'hash_b',
+    plan: 'FREE',
+    models: [{ value: 'auto', name: 'Auto', label: 'Auto', tier: 'STANDARD', isPro: false, verificationSource: 'LIVE', verifiedAt: new Date().toISOString() }],
+    allModels: [],
+    selectedModel: 'auto',
+    source: 'live',
+    lastVerifiedAt: new Date().toISOString()
+  });
+  browser.invalidateAccountCache('acc_cache_a', 'test invalidation');
+  assert.strictEqual(browser.getAccountCache('acc_cache_a'), null);
+  assert.ok(browser.getAccountCache('acc_cache_b') !== null, 'Invalidating Account A must NOT clear Account B cache');
+  browser.invalidateAccountCache('acc_cache_b');
+  pass('Account-specific cache invalidates only the target account');
+
+  // 17. Missing primary account (never fabricates a hardcoded email or PRO plan)
+  const missingRes = await service.detect({
+    accountId: 'acc_missing_primary',
     probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_free',
-        signedIn: true,
+      getAccountSubscriptionInfo: async (accountId) => ({
+        accountId,
+        signedIn: false,
         sessionExpired: false,
-        emailMasked: 'fr***@gmail.com',
-        accountKey: 'free@gmail.com',
-        plan: 'FREE',
-        planVerified: true,
-        verificationSource: 'visible_account_subscription',
-        lastCheckedAt: new Date().toISOString()
-      }),
-      getAvailableModels: async () => ({
-        models: [{ value: 'auto', name: 'Auto', locked: false }],
-        allModels: [
-          { value: 'auto', name: 'Auto', locked: false },
-          { value: '4-hydrogen', name: '4 Hydrogen', locked: true },
-          { value: '4-neon', name: '4 Neon', locked: true }
-        ],
-        currentModel: 'auto',
-        source: 'live'
-      })
-    })
-  });
-  assert.strictEqual(freeAutoOnly.capabilities.advancedReview, false);
-  assert.strictEqual(freeAutoOnly.recommended.reviewerMode, 'UNAVAILABLE');
-  pass('Free account with no advanced reviewer model reports Reviewer UNAVAILABLE');
-
-  // 13. Automatic standard review fallback labeled honestly as STANDARD_REVIEW_FALLBACK
-  const stdFallback = await service.detect({
-    autoStandardFallback: true,
-    probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_free',
-        signedIn: true,
-        sessionExpired: false,
-        emailMasked: 'fr***@gmail.com',
-        accountKey: 'free@gmail.com',
-        plan: 'FREE',
-        planVerified: true,
-        verificationSource: 'visible_account_subscription',
+        emailMasked: null,
+        accountKey: null,
+        plan: 'UNKNOWN',
+        planVerified: false,
+        verificationSource: 'none',
+        visibleEvidence: 'Primary browser not connected',
         lastCheckedAt: new Date().toISOString()
       })
     })
   });
-  assert.strictEqual(stdFallback.recommended.reviewerMode, 'STANDARD_REVIEW_FALLBACK');
-  assert.strictEqual(stdFallback.recommended.reviewerModel, 'auto');
-  assert.ok((stdFallback.recommended.reviewerReason || '').includes('STANDARD REVIEW FALLBACK'));
-  assert.strictEqual(stdFallback.capabilities.advancedReview, false);
-  pass('Automatic standard review fallback labeled honestly as STANDARD REVIEW FALLBACK');
+  assert.strictEqual(missingRes.account.emailMasked, null);
+  assert.strictEqual(missingRes.account.plan, 'UNKNOWN');
+  assert.strictEqual(missingRes.status, 'UNAVAILABLE');
+  pass('Missing primary account reports UNKNOWN / UNAVAILABLE without fabricating identity');
 
-  // 14. Account changes after startup detected via hasStateChanged
-  assert.strictEqual(service.hasStateChanged(freeAutoOnly, proHydrogenNeonCarbon), true);
-  assert.strictEqual(service.hasStateChanged(proHydrogenNeonCarbon, proHydrogenNeonCarbon), false);
-  pass('Account changes after startup trigger state-change detection');
+  // 18. No connected accounts -> pool router throws clear error
+  const emptyBrowser = new BrowserService(wsHub);
+  (emptyBrowser as any).controllers.clear();
+  let emptyErr = '';
+  try {
+    await emptyBrowser.getPoolRouter().enqueuePrompt('hello', { model: 'auto' });
+  } catch (err: any) {
+    emptyErr = err?.message || '';
+  }
+  assert.ok(emptyErr.includes('No ready Google accounts'), 'Must reject clearly when 0 accounts connected');
+  pass('No connected accounts throws clear error instead of fabricating a Pro worker');
 
-  // 15. Model availability changes after startup detected via hasStateChanged
-  const proReduced = await service.detect({
-    probeOverride: makeProbe({
-      getAccountSubscriptionInfo: async () => ({
-        accountId: 'acc_primary',
-        signedIn: true,
-        sessionExpired: false,
-        emailMasked: 'th***@gmail.com',
-        accountKey: 'thoeurn.ratha.kh@gmail.com',
-        plan: 'GOOGLE_AI_PRO',
-        planVerified: true,
-        verificationSource: 'visible_account_subscription',
-        lastCheckedAt: new Date().toISOString()
-      }),
-      getAvailableModels: async () => ({
-        models: [{ value: 'auto', name: 'Auto', locked: false }],
-        currentModel: 'auto',
-        source: 'live'
-      })
-    })
+  // 19. Worker routing restrictions (Free account never receives unverified paid model request)
+  const restrictedBrowser = new BrowserService(wsHub);
+  (restrictedBrowser as any).controllers.clear();
+  const mockFreeCtrl = { queue: [], enqueuePrompt: async () => 'should-not-run' };
+  (restrictedBrowser as any).controllers.set('acc_free_only', mockFreeCtrl);
+  (restrictedBrowser as any).accountModelCaches.set('acc_free_only', {
+    accountId: 'acc_free_only',
+    accountKey: 'hash_free',
+    plan: 'FREE',
+    models: [{ value: 'auto', name: 'Auto', label: 'Auto', tier: 'STANDARD', isPro: false, verificationSource: 'LIVE', verifiedAt: new Date().toISOString() }],
+    allModels: [],
+    selectedModel: 'auto',
+    source: 'live',
+    lastVerifiedAt: new Date().toISOString()
   });
-  assert.strictEqual(service.hasStateChanged(proHydrogenNeonCarbon, proReduced), true);
-  assert.strictEqual(proReduced.recommended.reviewerMode, 'UNAVAILABLE');
-  pass('Model availability changes after startup trigger automatic reconfiguration');
+  let routingErr = '';
+  try {
+    await restrictedBrowser.getPoolRouter().enqueuePrompt('review this', { model: '4-neon' });
+  } catch (err: any) {
+    routingErr = err?.message || '';
+  }
+  assert.ok(routingErr.includes('verified access'), 'Must refuse to route unverified model to Free account');
+  pass('Worker routing blocks dispatching unverified models to Free accounts');
 
-  // 16. Frontend updates from backend detection events (workforce_detection_updated)
-  assert.ok(
-    capturedEvents.some((e) => e.type === 'workforce_detection_updated' && e.payload?.account?.plan === 'GOOGLE_AI_PRO'),
-    'Must publish workforce_detection_updated WebSocket events'
-  );
-  pass('Backend detection publishes structured workforce_detection_updated WebSocket events');
+  // 20. Reviewer unavailable with Translator still working + P2 diagnostic events verified
+  assert.strictEqual(resB.capabilities.standardTranslation, true);
+  assert.strictEqual(resB.capabilities.advancedReview, false);
+  assert.strictEqual(resB.status, 'PARTIALLY_READY');
+  assert.strictEqual(resB.recommended.translatorModel, 'auto');
+  const diagTypes = new Set(service.getDiagnosticEvents(250).map((e) => e.type));
+  for (const reqType of [
+    'ACCOUNT_DETECTED',
+    'SUBSCRIPTION_VERIFIED',
+    'SUBSCRIPTION_UNKNOWN',
+    'MODEL_DISCOVERY_STARTED',
+    'MODEL_DISCOVERY_COMPLETED',
+    'MODEL_SELECTION_STARTED',
+    'MODEL_SELECTION_FAILED',
+    'WORKER_ASSIGNED',
+    'WORKER_UNAVAILABLE',
+    'ACCOUNT_SESSION_EXPIRED'
+  ] as const) {
+    assert.ok(diagTypes.has(reqType), `Missing P2 diagnostic event: ${reqType}`);
+  }
+  pass('Reviewer unavailable keeps Translator operational (PARTIALLY_READY) and emits structured P2 diagnostics');
 
-  // 17. Translator remains operational when Reviewer is unavailable
-  assert.strictEqual(freeAutoOnly.capabilities.standardTranslation, true);
-  assert.strictEqual(freeAutoOnly.recommended.translatorModel, 'auto');
-  assert.strictEqual(freeAutoOnly.status, 'PARTIALLY_READY');
-  assert.strictEqual(noBadgeUnknownPlan.capabilities.standardTranslation, true);
-  assert.strictEqual(noBadgeUnknownPlan.status, 'PARTIALLY_READY');
-  pass('Translator remains fully operational (PARTIALLY_READY) when Reviewer is unavailable or plan is UNKNOWN');
-
-  console.log(`\n✅ ALL ${passed}/17 AUTOMATIC GEMINI ACCOUNT & MODEL DETECTION TESTS PASSED!\n`);
+  console.log(`\n✅ ALL ${passed}/20 PRODUCTION HARDENING TESTS PASSED!\n`);
 }
 
 runAccountDetectionTests().catch((err) => {
-  console.error('\n❌ ACCOUNT DETECTION TEST SUITE FAILED:', err);
+  console.error('\n❌ PRODUCTION HARDENING TEST SUITE FAILED:', err);
   process.exit(1);
 });

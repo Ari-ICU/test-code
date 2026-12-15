@@ -524,7 +524,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const modelName =
         unlockedModels.find((m) => /^auto$/i.test(m)) ||
         unlockedModels[0] ||
-        (acc.model && acc.model !== '3.8 Flash' && acc.model !== 'Detecting...' ? acc.model : null) ||
+        (acc.model && acc.model !== 'Detecting...' && acc.model !== 'Unavailable' ? acc.model : null) ||
         this.employees.gemini_translator.actualModelName ||
         'Auto';
       const modelSlug = String(modelName || 'auto')
