@@ -13,6 +13,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   Square,
@@ -31,12 +32,23 @@ export type EmployeeStatus =
   | 'WAITING'
   | 'UNAVAILABLE';
 
+export type ModelTier = 'PRO' | 'STANDARD' | 'UNKNOWN';
+export type VerificationSource = 'LIVE' | 'CACHE' | 'UNVERIFIED';
+
 export interface EmployeeCardData {
   workerId: 'gemini_translator' | 'gemini_pro_reviewer';
   name: string;
   role: string;
   configuredModel: string;
   actualModel: string | null;
+  actualModelName?: string | null;
+  modelTier?: ModelTier;
+  verificationSource?: VerificationSource;
+  verifiedAt?: string | null;
+  isExplicitFallback?: boolean;
+  requestedModel?: string | null;
+  observedModel?: string | null;
+  configWarning?: string | null;
   connectionStatus: 'connected' | 'disconnected' | 'unavailable';
   status: EmployeeStatus;
   currentTask: string | null;
@@ -55,6 +67,18 @@ export interface EmployeeCardData {
   unavailableReason: string | null;
 }
 
+export interface DiscoveredModelOption {
+  value: string;
+  label: string;
+  name: string;
+  description?: string;
+  badge?: string;
+  tier?: ModelTier;
+  isPro?: boolean;
+  verificationSource?: VerificationSource;
+  verifiedAt?: string | null;
+}
+
 export interface WorkforceSnapshotData {
   employees: {
     gemini_translator: EmployeeCardData;
@@ -64,15 +88,14 @@ export interface WorkforceSnapshotData {
     translatorModel: string;
     reviewerModel: string;
     explicitFallbackModel: string | null;
+    explicitFallbackSelectedByUser?: boolean;
+    explicitFallbackSelectedAt?: string | null;
   };
-  discoveredModels: Array<{
-    value: string;
-    label: string;
-    name: string;
-    badge?: string;
-    isPro?: boolean;
-  }>;
-  modelDiscoverySource: string;
+  discoveredModels: DiscoveredModelOption[];
+  fallbackSuggestions?: DiscoveredModelOption[];
+  modelDiscoverySource: 'live' | 'cache' | 'fallback' | 'none' | string;
+  lastVerifiedAt?: string | null;
+  configWarnings?: string[];
   activeJobId: string | null;
   jobs: Record<
     string,
@@ -138,35 +161,88 @@ export interface WorkforceSnapshotData {
   }>;
 }
 
-export function getStatusBadgeClasses(status: EmployeeStatus): { pill: string; dot: string } {
+/**
+ * Visual states per spec:
+ * - Green: connected and verified
+ * - Blue: working
+ * - Purple: verified Pro reviewer
+ * - Amber: fallback or unverified
+ * - Red: unavailable or error
+ * - Gray: idle
+ */
+export function getStatusBadgeClasses(
+  status: EmployeeStatus,
+  opts?: {
+    isVerifiedPro?: boolean;
+    isFallbackOrUnverified?: boolean;
+    isConnectedAndVerified?: boolean;
+  }
+): { pill: string; dot: string } {
   switch (status) {
-    case 'CONNECTING':
-      return { pill: 'bg-blue-500/15 text-blue-300 border-blue-500/35', dot: 'bg-blue-400 animate-pulse' };
-    case 'WORKING':
-      return { pill: 'bg-amber-500/15 text-amber-300 border-amber-500/35', dot: 'bg-amber-400 animate-pulse' };
-    case 'REVIEWING':
-      return { pill: 'bg-purple-500/15 text-purple-300 border-purple-500/35', dot: 'bg-purple-400 animate-pulse' };
-    case 'COMPLETED':
-      return { pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400' };
     case 'ERROR':
     case 'UNAVAILABLE':
       return { pill: 'bg-red-500/15 text-red-300 border-red-500/35', dot: 'bg-red-400' };
+    case 'WORKING':
+    case 'CONNECTING':
+      return { pill: 'bg-blue-500/15 text-blue-300 border-blue-500/35', dot: 'bg-blue-400 animate-pulse' };
+    case 'REVIEWING':
+      if (opts?.isVerifiedPro) {
+        return { pill: 'bg-purple-500/15 text-purple-300 border-purple-500/35', dot: 'bg-purple-400 animate-pulse' };
+      }
+      return { pill: 'bg-blue-500/15 text-blue-300 border-blue-500/35', dot: 'bg-blue-400 animate-pulse' };
+    case 'COMPLETED':
+      return { pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400' };
     case 'PAUSED':
-      return { pill: 'bg-zinc-600/20 text-zinc-300 border-zinc-500/35', dot: 'bg-zinc-400' };
     case 'WAITING':
-      return { pill: 'bg-slate-600/20 text-slate-300 border-slate-500/35', dot: 'bg-slate-400' };
+      return { pill: 'bg-zinc-600/20 text-zinc-300 border-zinc-500/35', dot: 'bg-zinc-400' };
     case 'IDLE':
     default:
+      if (opts?.isFallbackOrUnverified) {
+        return { pill: 'bg-amber-500/15 text-amber-300 border-amber-500/35', dot: 'bg-amber-400' };
+      }
+      if (opts?.isVerifiedPro) {
+        return { pill: 'bg-purple-500/15 text-purple-300 border-purple-500/35', dot: 'bg-purple-400' };
+      }
+      if (opts?.isConnectedAndVerified) {
+        return { pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400' };
+      }
       return { pill: 'bg-zinc-700/30 text-zinc-400 border-zinc-600/40', dot: 'bg-zinc-500' };
+  }
+}
+
+export function getTierBadgeClasses(tier: ModelTier | undefined, isExplicitFallback?: boolean): string {
+  if (isExplicitFallback) {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  }
+  switch (tier) {
+    case 'PRO':
+      return 'bg-purple-500/20 text-purple-200 border-purple-500/40';
+    case 'STANDARD':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    case 'UNKNOWN':
+    default:
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  }
+}
+
+export function getVerificationBadgeClasses(source: VerificationSource | undefined): string {
+  switch (source) {
+    case 'LIVE':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    case 'CACHE':
+      return 'bg-blue-500/15 text-blue-300 border-blue-500/35';
+    case 'UNVERIFIED':
+    default:
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
   }
 }
 
 function getBatchStageLabel(stage: string): { label: string; cls: string } {
   switch (stage) {
     case 'translating':
-      return { label: 'Translating', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
+      return { label: 'Translating', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35' };
     case 'translation_completed':
-      return { label: 'Translation completed', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35' };
+      return { label: 'Translation completed', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
     case 'reviewing':
       return { label: 'Reviewing', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
     case 'changes_requested':
@@ -182,10 +258,15 @@ function getBatchStageLabel(stage: string): { label: string; cls: string } {
   }
 }
 
-function formatShortTime(iso: string | null): string {
+function formatShortTime(iso: string | null | undefined): string {
   if (!iso) return 'Never';
   try {
-    return new Date(iso).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return new Date(iso).toLocaleTimeString([], {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    });
   } catch (_) {
     return iso;
   }
@@ -199,7 +280,11 @@ interface StudioWorkforcePanelProps {
   busy: boolean;
   onClose: () => void;
   onVerifyModels: () => void;
-  onUpdateConfig: (cfg: { translatorModel?: string; reviewerModel?: string; explicitFallbackModel?: string | null }) => void;
+  onUpdateConfig: (cfg: {
+    translatorModel?: string;
+    reviewerModel?: string;
+    explicitFallbackModel?: string | null;
+  }) => void;
   onStartPipeline: () => void;
   onStartVideoTranslate: () => void;
   onRunReviewerOnly: () => void;
@@ -227,6 +312,7 @@ export function StudioWorkforcePanel({
   onRejectProposal
 }: StudioWorkforcePanelProps) {
   const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>('queue');
+  const [showModelConfig, setShowModelConfig] = useState(true);
 
   const translator = snapshot?.employees?.gemini_translator;
   const reviewer = snapshot?.employees?.gemini_pro_reviewer;
@@ -236,8 +322,59 @@ export function StudioWorkforcePanel({
     reviewer?.status === 'REVIEWING' ||
     jobState?.approvalStatus === 'in_progress';
 
-  const transStyle = getStatusBadgeClasses(translator?.status || 'IDLE');
-  const revStyle = getStatusBadgeClasses(reviewer?.status || 'IDLE');
+  const discoveredModels = snapshot?.discoveredModels || [];
+  const fallbackSuggestions = snapshot?.fallbackSuggestions || [];
+  const proModels = discoveredModels.filter((m) => (m.tier || (m.isPro ? 'PRO' : 'UNKNOWN')) === 'PRO');
+  const nonProModels = discoveredModels.filter((m) => (m.tier || (m.isPro ? 'PRO' : 'UNKNOWN')) !== 'PRO');
+
+  const transTier: ModelTier = translator?.modelTier || 'UNKNOWN';
+  const transVerSource: VerificationSource = translator?.verificationSource || 'UNVERIFIED';
+  const transConnectedVerified =
+    translator?.connectionStatus === 'connected' && (transVerSource === 'LIVE' || transVerSource === 'CACHE');
+
+  const revTier: ModelTier = reviewer?.modelTier || 'UNKNOWN';
+  const revVerSource: VerificationSource = reviewer?.verificationSource || 'UNVERIFIED';
+  const revIsExplicitFallback = Boolean(reviewer?.isExplicitFallback);
+  const revIsVerifiedPro =
+    !revIsExplicitFallback &&
+    revTier === 'PRO' &&
+    reviewer?.connectionStatus === 'connected' &&
+    (revVerSource === 'LIVE' || revVerSource === 'CACHE');
+
+  const transStyle = getStatusBadgeClasses(translator?.status || 'IDLE', {
+    isConnectedAndVerified: transConnectedVerified,
+    isFallbackOrUnverified: transVerSource === 'UNVERIFIED' && Boolean(translator?.actualModel)
+  });
+
+  const revStyle = getStatusBadgeClasses(reviewer?.status || 'IDLE', {
+    isVerifiedPro: revIsVerifiedPro,
+    isFallbackOrUnverified: revIsExplicitFallback || (revVerSource === 'UNVERIFIED' && Boolean(reviewer?.actualModel)),
+    isConnectedAndVerified: !revIsExplicitFallback && revIsVerifiedPro
+  });
+
+  const translatorCardBorder =
+    translator?.status === 'ERROR' || translator?.status === 'UNAVAILABLE'
+      ? 'border-red-500/40'
+      : translator?.status === 'WORKING'
+      ? 'border-blue-500/40'
+      : transConnectedVerified
+      ? 'border-emerald-500/35'
+      : 'border-[#2a2e37]';
+
+  const reviewerCardBorder =
+    reviewer?.status === 'ERROR' || reviewer?.status === 'UNAVAILABLE'
+      ? 'border-red-500/40'
+      : revIsExplicitFallback
+      ? 'border-amber-500/45'
+      : revIsVerifiedPro
+      ? 'border-purple-500/45'
+      : reviewer?.status === 'REVIEWING'
+      ? 'border-blue-500/40'
+      : 'border-[#2a2e37]';
+
+  const reviewerCompletedCount =
+    (reviewer?.approvedLines ?? 0) + (reviewer?.correctedLines ?? 0) + (reviewer?.completedCount ?? 0);
+  const reviewerFailedCount = (reviewer?.rejectedLines ?? 0) + (reviewer?.failedCount ?? 0);
 
   return (
     <aside className="w-full lg:w-[430px] xl:w-[470px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
@@ -280,11 +417,31 @@ export function StudioWorkforcePanel({
       <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
         {/* Workflow Stepper */}
         <div className="rounded-md bg-[#121316] border border-[#2a2e37] px-2.5 py-2 flex items-center justify-between text-[10px] text-zinc-400 overflow-x-auto gap-1.5">
-          <span className={translator?.status === 'WORKING' ? 'text-amber-300 font-semibold' : translator?.status === 'COMPLETED' ? 'text-emerald-400' : ''}>
+          <span
+            className={
+              translator?.status === 'WORKING'
+                ? 'text-blue-300 font-semibold'
+                : translator?.status === 'COMPLETED'
+                ? 'text-emerald-400'
+                : ''
+            }
+          >
             1. Gemini Translator
           </span>
           <span className="text-zinc-600">-&gt;</span>
-          <span className={reviewer?.status === 'REVIEWING' ? 'text-purple-300 font-semibold' : reviewer?.status === 'COMPLETED' ? 'text-emerald-400' : ''}>
+          <span
+            className={
+              reviewer?.status === 'REVIEWING'
+                ? revIsVerifiedPro
+                  ? 'text-purple-300 font-semibold'
+                  : 'text-amber-300 font-semibold'
+                : reviewer?.status === 'COMPLETED'
+                ? 'text-emerald-400'
+                : reviewer?.status === 'UNAVAILABLE'
+                ? 'text-red-400'
+                : ''
+            }
+          >
             2. Pro Reviewer
           </span>
           <span className="text-zinc-600">-&gt;</span>
@@ -320,7 +477,11 @@ export function StudioWorkforcePanel({
                   type="button"
                   onClick={onRunReviewerOnly}
                   disabled={!currentJobId || busy || jobRunning || cuesCount === 0}
-                  title={cuesCount === 0 ? 'Load an SRT or finish video translation first' : 'Run Gemini Pro Reviewer on current draft'}
+                  title={
+                    cuesCount === 0
+                      ? 'Load an SRT or finish video translation first'
+                      : 'Run Gemini Pro Reviewer on current draft'
+                  }
                   className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-200 font-medium text-[11px] disabled:opacity-40 transition-colors"
                 >
                   <ShieldCheck className="w-3 h-3 text-purple-400" />
@@ -350,23 +511,46 @@ export function StudioWorkforcePanel({
         </div>
 
         {/* Employee 1 Card: Gemini Translator */}
-        <div className="rounded-lg bg-[#121316] border border-[#2a2e37] p-3 space-y-2">
+        <div
+          data-testid="employee-card-translator"
+          className={`rounded-lg bg-[#121316] border ${translatorCardBorder} p-3 space-y-2`}
+        >
           <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-amber-400" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Cpu className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
                 <span className="text-xs font-semibold text-zinc-100">
                   {translator?.name || 'Gemini Translator'}
                 </span>
               </div>
               <div className="text-[10px] text-zinc-500 mt-0.5">
-                Role: Translator · Model:{' '}
-                <span className="font-mono text-zinc-300">
-                  {translator?.actualModel || 'Not verified'}
+                Role: <span className="text-zinc-300">{translator?.role || 'Translator'}</span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                <span className="text-[10px] text-zinc-500">Model:</span>
+                <span
+                  data-testid="translator-actual-model"
+                  className="font-mono text-[10px] text-zinc-100 bg-[#181a1f] px-1.5 py-0.5 rounded border border-[#232730]"
+                >
+                  {translator?.actualModelName || translator?.actualModel || 'Not verified'}
+                </span>
+                <span
+                  data-testid="translator-tier-badge"
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(transTier)}`}
+                >
+                  {transTier}
+                </span>
+                <span
+                  data-testid="translator-source-badge"
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(transVerSource)}`}
+                >
+                  {transVerSource}
                 </span>
               </div>
             </div>
-            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold ${transStyle.pill}`}>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold flex-shrink-0 ${transStyle.pill}`}
+            >
               <span className={`w-1.5 h-1.5 rounded-full ${transStyle.dot}`} />
               {translator?.status || 'IDLE'}
             </span>
@@ -375,7 +559,15 @@ export function StudioWorkforcePanel({
           <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#181a1f] rounded p-2 border border-[#232730]">
             <div>
               <span className="text-zinc-500 block">Connection</span>
-              <span className={translator?.connectionStatus === 'connected' ? 'text-emerald-400' : 'text-zinc-400'}>
+              <span
+                className={
+                  translator?.connectionStatus === 'connected'
+                    ? 'text-emerald-400'
+                    : translator?.connectionStatus === 'unavailable'
+                    ? 'text-red-400'
+                    : 'text-zinc-400'
+                }
+              >
                 {translator?.connectionStatus || 'disconnected'}
               </span>
             </div>
@@ -393,9 +585,7 @@ export function StudioWorkforcePanel({
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-zinc-400">
-              <span className="truncate">
-                {translator?.currentTask || 'Idle — waiting for translation job'}
-              </span>
+              <span className="truncate">{translator?.currentTask || 'Idle — waiting for translation job'}</span>
               <span className="font-mono text-zinc-300 ml-2">{translator?.progress ?? 0}%</span>
             </div>
             <Progress value={translator?.progress ?? 0} />
@@ -408,41 +598,119 @@ export function StudioWorkforcePanel({
                 ? `${translator.currentBatchIndex + 1}/${translator.totalBatches || 1}`
                 : 'None'}
             </span>
-            <span>Last: {formatShortTime(translator?.lastActivity || null)}</span>
+            <span>Last: {formatShortTime(translator?.lastActivity)}</span>
           </div>
 
+          {translator?.configWarning && (
+            <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2 py-1.5 text-[10px] text-amber-200 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+              <span>{translator.configWarning}</span>
+            </div>
+          )}
+
           {translator?.lastError && (
-            <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 flex items-start gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-              <span>{translator.lastError}</span>
+            <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 space-y-1">
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                <span>{translator.lastError}</span>
+              </div>
+              {translator.requestedModel && (
+                <div className="font-mono text-[9px] text-red-200/80 pl-5">
+                  Requested: {translator.requestedModel} · Observed: {translator.observedModel || 'none'}
+                </div>
+              )}
+              <div className="pl-5">
+                <button
+                  type="button"
+                  onClick={onVerifyModels}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 text-[9px]"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  Retry Verification
+                </button>
+              </div>
             </div>
           )}
         </div>
 
         {/* Employee 2 Card: Gemini Pro Reviewer */}
-        <div className="rounded-lg bg-[#121316] border border-[#2a2e37] p-3 space-y-2">
+        <div
+          data-testid="employee-card-reviewer"
+          className={`rounded-lg bg-[#121316] border ${reviewerCardBorder} p-3 space-y-2`}
+        >
           <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <ShieldCheck
+                  className={`w-3.5 h-3.5 flex-shrink-0 ${
+                    revIsVerifiedPro
+                      ? 'text-purple-400'
+                      : revIsExplicitFallback
+                      ? 'text-amber-400'
+                      : 'text-red-400'
+                  }`}
+                />
                 <span className="text-xs font-semibold text-zinc-100">
                   {reviewer?.name || 'Gemini Pro Reviewer'}
                 </span>
+                {revIsExplicitFallback && (
+                  <span
+                    data-testid="reviewer-fallback-badge"
+                    className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-200 text-[9px] font-bold uppercase tracking-wide"
+                  >
+                    STANDARD FALLBACK
+                  </span>
+                )}
               </div>
               <div className="text-[10px] text-zinc-500 mt-0.5">
-                Role: Senior QA Reviewer · Model:{' '}
-                <span className="font-mono text-zinc-300">
-                  {reviewer?.actualModel || 'Unavailable'}
+                Role: <span className="text-zinc-300">{reviewer?.role || 'Senior QA Reviewer'}</span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                <span className="text-[10px] text-zinc-500">Model:</span>
+                <span
+                  data-testid="reviewer-actual-model"
+                  className="font-mono text-[10px] text-zinc-100 bg-[#181a1f] px-1.5 py-0.5 rounded border border-[#232730]"
+                >
+                  {reviewer?.actualModelName || reviewer?.actualModel || 'Unavailable'}
+                </span>
+                <span
+                  data-testid="reviewer-tier-badge"
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(revTier, revIsExplicitFallback)}`}
+                >
+                  {revTier}
+                </span>
+                <span
+                  data-testid="reviewer-source-badge"
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(revVerSource)}`}
+                >
+                  {revVerSource}
                 </span>
               </div>
             </div>
-            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold ${revStyle.pill}`}>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold flex-shrink-0 ${revStyle.pill}`}
+            >
               <span className={`w-1.5 h-1.5 rounded-full ${revStyle.dot}`} />
               {reviewer?.status || 'IDLE'}
             </span>
           </div>
 
-          <div className="grid grid-cols-4 gap-1.5 text-[10px] bg-[#181a1f] rounded p-2 border border-[#232730]">
+          <div className="grid grid-cols-5 gap-1 text-[10px] bg-[#181a1f] rounded p-2 border border-[#232730]">
+            <div>
+              <span className="text-zinc-500 block">Conn</span>
+              <span
+                className={
+                  reviewer?.connectionStatus === 'connected'
+                    ? revIsExplicitFallback
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                    : 'text-red-400'
+                }
+              >
+                {reviewer?.connectionStatus || 'unavailable'}
+              </span>
+            </div>
             <div>
               <span className="text-zinc-500 block">Approved</span>
               <span className="font-mono text-emerald-400">{reviewer?.approvedLines ?? 0}</span>
@@ -452,8 +720,10 @@ export function StudioWorkforcePanel({
               <span className="font-mono text-amber-300">{reviewer?.correctedLines ?? 0}</span>
             </div>
             <div>
-              <span className="text-zinc-500 block">Rejected</span>
-              <span className="font-mono text-red-400">{reviewer?.rejectedLines ?? 0}</span>
+              <span className="text-zinc-500 block">Failed</span>
+              <span className={`font-mono ${reviewerFailedCount > 0 ? 'text-red-400' : 'text-zinc-400'}`}>
+                {reviewerFailedCount}
+              </span>
             </div>
             <div>
               <span className="text-zinc-500 block">Timing</span>
@@ -464,7 +734,10 @@ export function StudioWorkforcePanel({
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-zinc-400">
               <span className="truncate">
-                {reviewer?.currentTask || 'Idle — waiting for completed translation batch'}
+                {reviewer?.currentTask ||
+                  (reviewer?.status === 'UNAVAILABLE'
+                    ? 'Unavailable — no verified Gemini Pro model'
+                    : 'Idle — waiting for completed translation batch')}
               </span>
               <span className="font-mono text-zinc-300 ml-2">{reviewer?.progress ?? 0}%</span>
             </div>
@@ -476,40 +749,179 @@ export function StudioWorkforcePanel({
               Batch:{' '}
               {reviewer?.currentBatchIndex !== null && reviewer?.currentBatchIndex !== undefined
                 ? `${reviewer.currentBatchIndex + 1}/${reviewer.totalBatches || 1}`
-                : 'None'}
+                : 'None'}{' '}
+              · Done: {reviewerCompletedCount}
             </span>
-            <span>Last: {formatShortTime(reviewer?.lastActivity || null)}</span>
+            <span>Last: {formatShortTime(reviewer?.lastActivity)}</span>
           </div>
 
+          {reviewer?.configWarning && (
+            <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2 py-1.5 text-[10px] text-amber-200 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+              <span>{reviewer.configWarning}</span>
+            </div>
+          )}
+
           {reviewer?.unavailableReason && (
-            <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2.5 py-2 space-y-2 text-[10px] text-amber-200">
+            <div
+              className={`rounded px-2.5 py-2 space-y-1.5 text-[10px] ${
+                revIsExplicitFallback
+                  ? 'bg-amber-500/10 border border-amber-500/35 text-amber-200'
+                  : 'bg-red-500/10 border border-red-500/35 text-red-200'
+              }`}
+            >
               <div className="flex items-start gap-1.5">
-                <ShieldAlert className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+                <ShieldAlert
+                  className={`w-3.5 h-3.5 flex-shrink-0 mt-0.5 ${
+                    revIsExplicitFallback ? 'text-amber-400' : 'text-red-400'
+                  }`}
+                />
                 <span>{reviewer.unavailableReason}</span>
               </div>
-              {(snapshot?.discoveredModels?.length || 0) > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={snapshot?.modelConfig?.explicitFallbackModel || ''}
-                    onChange={(e) => onUpdateConfig({ explicitFallbackModel: e.target.value || null })}
-                    className="flex-1 h-6 rounded bg-[#121316] border border-[#2a2e37] px-1.5 text-[10px] text-zinc-200"
-                  >
-                    <option value="">No fallback (require Gemini Pro)</option>
-                    {snapshot?.discoveredModels.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        Explicit fallback: {m.name}
-                      </option>
-                    ))}
-                  </select>
+              {revIsExplicitFallback && (
+                <div className="text-[9px] text-amber-300/90 pl-5">
+                  Explicitly selected by user as STANDARD FALLBACK — not verified Gemini Pro.
                 </div>
               )}
             </div>
           )}
 
           {reviewer?.lastError && (
-            <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 flex items-start gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-              <span>{reviewer.lastError}</span>
+            <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 space-y-1">
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                <span>{reviewer.lastError}</span>
+              </div>
+              {reviewer.requestedModel && (
+                <div className="font-mono text-[9px] text-red-200/80 pl-5">
+                  Requested: {reviewer.requestedModel} · Observed: {reviewer.observedModel || 'none'}
+                </div>
+              )}
+              <div className="pl-5">
+                <button
+                  type="button"
+                  onClick={onVerifyModels}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 text-[9px]"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  Retry Verification
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Model Configuration Section */}
+        <div className="rounded-lg bg-[#121316] border border-[#2a2e37] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowModelConfig((v) => !v)}
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#15171c] hover:bg-[#1a1d24] text-[10px] font-semibold uppercase tracking-wider text-zinc-300"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Settings2 className="w-3.5 h-3.5 text-zinc-400" />
+              Model Configuration
+            </span>
+            <span className="text-[9px] font-normal normal-case text-zinc-400">
+              Source:{' '}
+              <span className="font-mono text-zinc-200 uppercase">
+                {snapshot?.modelDiscoverySource || 'none'}
+              </span>
+              {snapshot?.lastVerifiedAt ? ` · ${formatShortTime(snapshot.lastVerifiedAt)}` : ''}
+            </span>
+          </button>
+
+          {showModelConfig && (
+            <div className="p-3 space-y-2.5 border-t border-[#2a2e37] text-[10px]">
+              {discoveredModels.length === 0 && (
+                <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2 py-1.5 text-amber-200 space-y-1">
+                  <div>
+                    No live models discovered from the connected Gemini browser yet. Click{' '}
+                    <strong>Verify Models</strong> to inspect the live picker.
+                  </div>
+                  {fallbackSuggestions.length > 0 && (
+                    <div className="text-[9px] text-amber-300/80">
+                      Unverified static suggestions (not confirmed available):{' '}
+                      {fallbackSuggestions.map((m) => m.name).join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 1. Translator Model */}
+              <div className="space-y-1">
+                <label className="block text-zinc-400 font-medium">
+                  Translator Model (Discovered Live Models)
+                </label>
+                <select
+                  aria-label="Translator model"
+                  value={snapshot?.modelConfig?.translatorModel || ''}
+                  disabled={busy || discoveredModels.length === 0}
+                  onChange={(e) => onUpdateConfig({ translatorModel: e.target.value })}
+                  className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
+                >
+                  <option value="">Auto-select first discovered standard model</option>
+                  {discoveredModels.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.name} [{m.tier || 'UNKNOWN'} · {m.verificationSource || 'UNVERIFIED'}]
+                      {m.badge ? ` (${m.badge})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 2. Verified Pro Reviewer Model */}
+              <div className="space-y-1">
+                <label className="block text-zinc-400 font-medium">
+                  Pro Reviewer Model (Verified PRO Tier Only)
+                </label>
+                <select
+                  aria-label="Pro reviewer model"
+                  value={snapshot?.modelConfig?.reviewerModel || ''}
+                  disabled={busy || proModels.length === 0}
+                  onChange={(e) => onUpdateConfig({ reviewerModel: e.target.value })}
+                  className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
+                >
+                  {proModels.length === 0 ? (
+                    <option value="">No verified Gemini Pro model exposed in live picker</option>
+                  ) : (
+                    <>
+                      <option value="">Auto-select verified Pro model</option>
+                      {proModels.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.name} [PRO · {m.verificationSource || 'LIVE'}]
+                        </option>
+                      ))}
+                    </>
+                  )}
+                </select>
+              </div>
+
+              {/* 3. Explicit Standard-Model Fallback */}
+              <div className="space-y-1">
+                <label className="block text-zinc-400 font-medium">
+                  Explicit Standard-Model Fallback (Separate from Pro)
+                </label>
+                <select
+                  aria-label="Explicit standard-model fallback"
+                  value={snapshot?.modelConfig?.explicitFallbackModel || ''}
+                  disabled={busy || discoveredModels.length === 0}
+                  onChange={(e) => onUpdateConfig({ explicitFallbackModel: e.target.value || null })}
+                  className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
+                >
+                  <option value="">Disabled (require verified Gemini Pro)</option>
+                  {(nonProModels.length > 0 ? nonProModels : discoveredModels).map((m) => (
+                    <option key={m.value} value={m.value}>
+                      STANDARD FALLBACK: {m.name} [{m.tier || 'UNKNOWN'}]
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[9px] text-zinc-500">
+                  When selected, reviewer runs as <span className="text-amber-300">STANDARD FALLBACK</span> and is
+                  never labeled as verified Gemini Pro.
+                </p>
+              </div>
             </div>
           )}
         </div>
@@ -519,8 +931,16 @@ export function StudioWorkforcePanel({
           {(
             [
               { id: 'queue', label: `Queue (${jobState?.batches?.length || 0})`, icon: Layers },
-              { id: 'translation_qa', label: `Trans QA (${jobState?.translationFindings?.length || 0})`, icon: CheckCircle2 },
-              { id: 'timestamp_qa', label: `Timing QA (${jobState?.timestampIssues?.length || 0})`, icon: Clock },
+              {
+                id: 'translation_qa',
+                label: `Trans QA (${jobState?.translationFindings?.length || 0})`,
+                icon: CheckCircle2
+              },
+              {
+                id: 'timestamp_qa',
+                label: `Timing QA (${jobState?.timestampIssues?.length || 0})`,
+                icon: Clock
+              },
               { id: 'activity', label: 'Activity', icon: Activity }
             ] as const
           ).map((t) => {
@@ -612,16 +1032,16 @@ export function StudioWorkforcePanel({
               jobState.timestampProposals.map((p) => (
                 <div key={p.id} className="rounded bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1.5 text-[11px]">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono text-[10px] text-purple-300">Cue #{p.cueIndex + 1} Timing Proposal</span>
+                    <span className="font-mono text-[10px] text-purple-300">
+                      Cue #{p.cueIndex + 1} Timing Proposal
+                    </span>
                     <span className="text-[10px] capitalize text-zinc-400">{p.status}</span>
                   </div>
                   <div className="font-mono text-[10px] text-zinc-300">
                     {p.originalStartMs}ms-{p.originalEndMs}ms -&gt; {p.proposedStartMs}ms-{p.proposedEndMs}ms
                   </div>
                   <div className="text-[10px] text-zinc-400">{p.reason}</div>
-                  {p.validationError && (
-                    <div className="text-[10px] text-red-400">{p.validationError}</div>
-                  )}
+                  {p.validationError && <div className="text-[10px] text-red-400">{p.validationError}</div>}
                   {p.status === 'proposed' && (
                     <div className="flex items-center gap-1.5 pt-1">
                       <button
@@ -654,15 +1074,18 @@ export function StudioWorkforcePanel({
         {activeTab === 'activity' && (
           <div className="space-y-1 font-mono text-[10px]">
             {snapshot?.activityLog?.length ? (
-              [...snapshot.activityLog].reverse().slice(0, 25).map((ev) => (
-                <div key={ev.id} className="rounded bg-[#121316] border border-[#232730] px-2 py-1.5 space-y-0.5">
-                  <div className="flex items-center justify-between text-zinc-500">
-                    <span>{ev.event}</span>
-                    <span>{formatShortTime(ev.timestamp)}</span>
+              [...snapshot.activityLog]
+                .reverse()
+                .slice(0, 25)
+                .map((ev) => (
+                  <div key={ev.id} className="rounded bg-[#121316] border border-[#232730] px-2 py-1.5 space-y-0.5">
+                    <div className="flex items-center justify-between text-zinc-500">
+                      <span>{ev.event}</span>
+                      <span>{formatShortTime(ev.timestamp)}</span>
+                    </div>
+                    <div className="text-zinc-300 font-sans text-[11px]">{ev.message}</div>
                   </div>
-                  <div className="text-zinc-300 font-sans text-[11px]">{ev.message}</div>
-                </div>
-              ))
+                ))
             ) : (
               <p className="text-[11px] text-zinc-500 py-4 text-center font-sans">
                 No workforce activity recorded yet.

@@ -2,10 +2,40 @@ import { Injectable } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { WsHubService } from '../events/ws-hub.service';
+import {
+  ClassifiedModel,
+  classifyModels,
+  ModelDiscoverySource
+} from '../workforce/model-classifier';
 
 // Updated controller loader v3: multi-account isolated Chrome pools
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { GeminiBrowserController } = require('../engine/geminiBrowser');
+
+export interface ModelSwitchResult {
+  success: boolean;
+  verified: boolean;
+  model: string;
+  requestedModel: string;
+  observedModel: string | null;
+  observedLabel?: string | null;
+  error?: string | null;
+}
+
+export interface AvailableModelsResult {
+  models: ClassifiedModel[];
+  currentModel: string | null;
+  source: ModelDiscoverySource;
+  verifiedAt: string | null;
+  fallbackSuggestions?: ClassifiedModel[];
+}
+
+const STATIC_FALLBACK_SUGGESTIONS: ClassifiedModel[] = classifyModels(
+  [
+    { value: 'auto', name: 'Auto', label: 'Auto (Unverified suggestion)', description: 'Unverified static suggestion' }
+  ],
+  { source: 'fallback', verifiedAt: null }
+);
 
 @Injectable()
 export class BrowserService {
@@ -13,8 +43,9 @@ export class BrowserService {
   private readonly controllers = new Map<string, any>();
   private readonly rootDir = path.resolve(__dirname, '..', '..');
   private rrIndex = 0;
-  private cachedModels: any[] = [];
+  private cachedModels: ClassifiedModel[] = [];
   private cachedCurrentModel: string | null = null;
+  private cachedVerifiedAt: string | null = null;
 
   constructor(private readonly wsHub: WsHubService) {
     const primaryDir = path.join(this.rootDir, 'data', 'chrome-profiles', 'acc_primary');
@@ -314,9 +345,18 @@ export class BrowserService {
     return ctrl.getStatus();
   }
 
-  async getAvailableModels(refresh = false) {
+  async getAvailableModels(refresh = false): Promise<AvailableModelsResult> {
     if (!refresh && this.cachedModels.length > 0) {
-      return { models: this.cachedModels, currentModel: this.cachedCurrentModel, source: 'cache' };
+      const cached = this.cachedModels.map((m) => ({
+        ...m,
+        verificationSource: 'CACHE' as const
+      }));
+      return {
+        models: cached,
+        currentModel: this.cachedCurrentModel,
+        source: 'cache',
+        verifiedAt: this.cachedVerifiedAt
+      };
     }
 
     const readyWorkers = this.getReadyWorkers();
@@ -326,40 +366,102 @@ export class BrowserService {
         try {
           const result = await ctrl.getAvailableModels();
           if (result && Array.isArray(result.models) && result.models.length > 0) {
-            this.cachedModels = result.models;
-            this.cachedCurrentModel = result.currentModel || result.models[0].value;
-            this.wsHub.broadcast('models_updated', {
-              models: this.cachedModels,
-              currentModel: this.cachedCurrentModel
+            const verifiedAt = result.verifiedAt || new Date().toISOString();
+            const classified = classifyModels(result.models, {
+              source: 'live',
+              verifiedAt
             });
-            return {
-              models: this.cachedModels,
-              currentModel: this.cachedCurrentModel,
-              source: 'live'
-            };
+            if (classified.length > 0) {
+              this.cachedModels = classified;
+              this.cachedCurrentModel = result.currentModel || classified[0].value;
+              this.cachedVerifiedAt = verifiedAt;
+              this.wsHub.broadcast('models_updated', {
+                models: this.cachedModels,
+                currentModel: this.cachedCurrentModel,
+                source: 'live',
+                verifiedAt
+              });
+              return {
+                models: this.cachedModels,
+                currentModel: this.cachedCurrentModel,
+                source: 'live',
+                verifiedAt
+              };
+            }
           }
         } catch (_) {}
       }
     }
 
-    const fallbackModels = [
-      { value: 'auto', label: 'Auto (Adapts to your needs)', name: 'Auto', description: 'Adapts to your needs', badge: 'AUTO' },
-      { value: '4-hydrogen', label: '4 Hydrogen (Everyday help)', name: '4 Hydrogen', description: 'Everyday help', badge: 'DEFAULT' },
-      { value: '4-neon', label: '4 Neon (Deeper analysis)', name: '4 Neon', description: 'Deeper analysis', badge: 'NEW' },
-      { value: '4-carbon', label: '4 Carbon (Code & complex work)', name: '4 Carbon', description: 'Code & complex work', badge: 'PRO' }
-    ];
-    return { models: fallbackModels, currentModel: this.cachedCurrentModel || '4-hydrogen', source: 'fallback' };
+    // Never return hardcoded fallback models as proof of live availability.
+    return {
+      models: [],
+      currentModel: null,
+      source: 'none',
+      verifiedAt: null,
+      fallbackSuggestions: STATIC_FALLBACK_SUGGESTIONS
+    };
   }
 
-  async switchModel(model: string, accountId = 'acc_primary') {
+  async getSelectedModel(accountId = 'acc_primary'): Promise<{
+    found: boolean;
+    rawText: string | null;
+    normalizedValue: string | null;
+  }> {
+    const ctrl = this.getController(accountId);
+    if (!ctrl || typeof ctrl.getSelectedModel !== 'function') {
+      return { found: false, rawText: null, normalizedValue: null };
+    }
+    try {
+      return await ctrl.getSelectedModel();
+    } catch (_) {
+      return { found: false, rawText: null, normalizedValue: null };
+    }
+  }
+
+  async switchModel(model: string, accountId = 'acc_primary'): Promise<ModelSwitchResult> {
     const ctrl = this.getController(accountId);
     this.wsHub.addLog('browser', 'info', `Switching Gemini model in browser to: ${model}...`);
-    const success = await ctrl.switchModel(model);
-    if (success) {
-      this.cachedCurrentModel = model;
-      this.wsHub.addLog('browser', 'success', `Gemini model switched to: ${model}`);
+    const rawResult = await ctrl.switchModel(model);
+
+    // Support both structured switch result and legacy boolean return
+    const result: ModelSwitchResult =
+      rawResult && typeof rawResult === 'object'
+        ? {
+            success: Boolean(rawResult.success && rawResult.verified),
+            verified: Boolean(rawResult.verified),
+            model: rawResult.observedModel || model,
+            requestedModel: rawResult.requestedModel || model,
+            observedModel: rawResult.observedModel ?? null,
+            observedLabel: rawResult.observedLabel ?? null,
+            error: rawResult.error ?? null
+          }
+        : {
+            success: Boolean(rawResult),
+            verified: false,
+            model,
+            requestedModel: model,
+            observedModel: null,
+            observedLabel: null,
+            error: rawResult ? 'Switch returned without post-selection verification' : `Failed to switch to ${model}`
+          };
+
+    if (result.success && result.verified) {
+      this.cachedCurrentModel = result.observedModel || model;
+      this.wsHub.addLog(
+        'browser',
+        'success',
+        `Gemini model switched & verified: requested=${result.requestedModel}, observed=${result.observedLabel || result.observedModel}`
+      );
+    } else {
+      this.wsHub.addLog(
+        'browser',
+        'error',
+        `Gemini model switch/verification failed: requested=${result.requestedModel}, observed=${result.observedLabel || result.observedModel || 'none'} (${result.error || 'unverified'})`
+      );
     }
-    return { success, model };
+
+    return result;
   }
 
   async captureScreenshotBase64(accountId = 'acc_primary') {

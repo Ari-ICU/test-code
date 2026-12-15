@@ -6,6 +6,14 @@ import { WsHubService } from '../events/ws-hub.service';
 import { TranslationService } from '../translation/translation.service';
 import { auditCuesTimestampQa, validateTimestampProposal } from './timestamp-validator';
 import {
+  classifyModels,
+  mapDiscoverySourceToVerificationSource,
+  modelsMatch,
+  ModelDiscoverySource,
+  ModelTier,
+  VerificationSource
+} from './model-classifier';
+import {
   BatchRecord,
   DiscoveredModel,
   EmployeeId,
@@ -25,17 +33,32 @@ const { formatMsToSrtTime, parseBatchTranslationResponse } = require('../engine/
 const { cleanTranslatedSubtitleText, detectTranslationIssues } = require('../engine/khmerUtils');
 
 export interface PromptExecutor {
-  getAvailableModels: (refresh?: boolean) => Promise<{ models: any[]; currentModel: string | null; source: string }>;
-  switchModel: (model: string) => Promise<{ success: boolean; model: string }>;
+  getAvailableModels: (
+    refresh?: boolean
+  ) => Promise<{
+    models: any[];
+    currentModel: string | null;
+    source: string;
+    verifiedAt?: string | null;
+    fallbackSuggestions?: any[];
+  }>;
+  switchModel: (
+    model: string
+  ) => Promise<{
+    success: boolean;
+    verified?: boolean;
+    model: string;
+    requestedModel?: string;
+    observedModel?: string | null;
+    observedLabel?: string | null;
+    error?: string | null;
+  }>;
+  getSelectedModel?: () => Promise<{
+    found: boolean;
+    rawText: string | null;
+    normalizedValue: string | null;
+  }>;
   enqueuePrompt: (prompt: string, options?: any) => Promise<string>;
-}
-
-function isProModelCandidate(m: { value?: string; name?: string; label?: string; badge?: string }): boolean {
-  const badge = String(m?.badge || '').toUpperCase();
-  const combined = `${m?.value || ''} ${m?.name || ''} ${m?.label || ''}`.toLowerCase();
-  if (badge === 'PRO') return true;
-  if (/\bpro\b|carbon|thinking|ultra/.test(combined)) return true;
-  return false;
 }
 
 @Injectable()
@@ -45,11 +68,16 @@ export class WorkforceService {
   private readonly jobsDataDir = path.join(this.rootDir, 'backend', 'data', 'jobs');
 
   private discoveredModels: DiscoveredModel[] = [];
-  private modelDiscoverySource: 'live' | 'cache' | 'fallback' | 'none' = 'none';
+  private fallbackSuggestions: DiscoveredModel[] = [];
+  private modelDiscoverySource: ModelDiscoverySource = 'none';
+  private lastVerifiedAt: string | null = null;
+  private configWarnings: string[] = [];
   private modelConfig: WorkforceModelConfig = {
     translatorModel: '',
     reviewerModel: '',
-    explicitFallbackModel: null
+    explicitFallbackModel: null,
+    explicitFallbackSelectedByUser: false,
+    explicitFallbackSelectedAt: null
   };
 
   private employees: Record<EmployeeId, EmployeeState>;
@@ -192,6 +220,14 @@ export class WorkforceService {
       role: isReviewer ? 'Senior QA Reviewer' : 'Translator',
       configuredModel: isReviewer ? this.modelConfig.reviewerModel : this.modelConfig.translatorModel,
       actualModel: null,
+      actualModelName: null,
+      modelTier: 'UNKNOWN',
+      verificationSource: 'UNVERIFIED',
+      verifiedAt: null,
+      isExplicitFallback: false,
+      requestedModel: null,
+      observedModel: null,
+      configWarning: null,
       connectionStatus: 'disconnected',
       status: 'IDLE',
       currentTask: null,
@@ -216,10 +252,17 @@ export class WorkforceService {
       if (fs.existsSync(this.configPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
         if (parsed && typeof parsed === 'object') {
+          const fb = parsed.explicitFallbackModel ? String(parsed.explicitFallbackModel).trim() : null;
           this.modelConfig = {
             translatorModel: String(parsed.translatorModel || '').trim(),
             reviewerModel: String(parsed.reviewerModel || '').trim(),
-            explicitFallbackModel: parsed.explicitFallbackModel ? String(parsed.explicitFallbackModel).trim() : null
+            explicitFallbackModel: fb,
+            explicitFallbackSelectedByUser: Boolean(
+              parsed.explicitFallbackSelectedByUser ?? Boolean(fb)
+            ),
+            explicitFallbackSelectedAt: parsed.explicitFallbackSelectedAt
+              ? String(parsed.explicitFallbackSelectedAt)
+              : null
           };
         }
       }
@@ -346,6 +389,7 @@ export class WorkforceService {
     return {
       getAvailableModels: (refresh = false) => this.browserService.getAvailableModels(refresh),
       switchModel: (model: string) => this.browserService.switchModel(model),
+      getSelectedModel: () => this.browserService.getSelectedModel(),
       enqueuePrompt: (prompt: string, options?: any) => this.browserService.enqueuePrompt(prompt, options)
     };
   }
@@ -362,7 +406,10 @@ export class WorkforceService {
       },
       modelConfig: { ...this.modelConfig },
       discoveredModels: [...this.discoveredModels],
+      fallbackSuggestions: [...this.fallbackSuggestions],
       modelDiscoverySource: this.modelDiscoverySource,
+      lastVerifiedAt: this.lastVerifiedAt,
+      configWarnings: [...this.configWarnings],
       activeJobId: this.activeJobId,
       jobs: jobsObj,
       activityLog: this.activityLog.slice(-60)
@@ -373,210 +420,557 @@ export class WorkforceService {
     if (typeof input.translatorModel === 'string') {
       this.modelConfig.translatorModel = input.translatorModel.trim();
       this.employees.gemini_translator.configuredModel = this.modelConfig.translatorModel;
+      // Clear stale actualModel until re-verified
+      this.employees.gemini_translator.actualModel = null;
+      this.employees.gemini_translator.actualModelName = null;
+      this.employees.gemini_translator.verificationSource = 'UNVERIFIED';
+      this.employees.gemini_translator.modelTier = 'UNKNOWN';
+      this.employees.gemini_translator.configWarning = null;
     }
     if (typeof input.reviewerModel === 'string') {
       this.modelConfig.reviewerModel = input.reviewerModel.trim();
       this.employees.gemini_pro_reviewer.configuredModel = this.modelConfig.reviewerModel;
+      // Clear stale actualModel until re-verified
+      this.employees.gemini_pro_reviewer.actualModel = null;
+      this.employees.gemini_pro_reviewer.actualModelName = null;
+      this.employees.gemini_pro_reviewer.verificationSource = 'UNVERIFIED';
+      this.employees.gemini_pro_reviewer.modelTier = 'UNKNOWN';
+      this.employees.gemini_pro_reviewer.configWarning = null;
     }
     if (input.explicitFallbackModel !== undefined) {
-      this.modelConfig.explicitFallbackModel = input.explicitFallbackModel
-        ? String(input.explicitFallbackModel).trim()
-        : null;
+      const fb = input.explicitFallbackModel ? String(input.explicitFallbackModel).trim() : null;
+      this.modelConfig.explicitFallbackModel = fb;
+      this.modelConfig.explicitFallbackSelectedByUser = Boolean(fb);
+      this.modelConfig.explicitFallbackSelectedAt = fb ? new Date().toISOString() : null;
+      // Clear stale reviewer state until re-verified
+      this.employees.gemini_pro_reviewer.actualModel = null;
+      this.employees.gemini_pro_reviewer.actualModelName = null;
+      this.employees.gemini_pro_reviewer.isExplicitFallback = false;
+      this.employees.gemini_pro_reviewer.verificationSource = 'UNVERIFIED';
+      this.employees.gemini_pro_reviewer.modelTier = 'UNKNOWN';
     }
     this.saveModelConfigToDisk();
     return { ...this.modelConfig };
   }
 
   /**
+   * Switch to the requested model and verify the live Gemini picker actually selected it
+   * BEFORE submitting any prompt. Never trusts switchModel() returning true alone without verification.
+   */
+  public async switchAndVerifyModel(
+    workerId: EmployeeId,
+    requestedModel: string,
+    exec: PromptExecutor
+  ): Promise<{
+    ok: boolean;
+    requestedModel: string;
+    observedModel: string | null;
+    observedLabel: string | null;
+    error: string | null;
+  }> {
+    const req = String(requestedModel || '').trim();
+    if (!req) {
+      const err = 'No model specified for switch verification';
+      this.recordSwitchFailure(workerId, req, null, err);
+      return { ok: false, requestedModel: req, observedModel: null, observedLabel: null, error: err };
+    }
+
+    let switchRes: any;
+    try {
+      switchRes = await exec.switchModel(req);
+    } catch (err: any) {
+      const msg = err?.message || `Error switching to model "${req}"`;
+      this.recordSwitchFailure(workerId, req, null, msg);
+      return { ok: false, requestedModel: req, observedModel: null, observedLabel: null, error: msg };
+    }
+
+    let observedModel: string | null = switchRes?.observedModel ?? null;
+    let observedLabel: string | null = switchRes?.observedLabel ?? null;
+
+    if (!switchRes || !switchRes.success) {
+      const msg =
+        switchRes?.error ||
+        `Failed to switch browser to requested model "${req}" (observed: "${observedLabel || observedModel || 'unknown'}")`;
+      this.recordSwitchFailure(workerId, req, observedModel || observedLabel, msg);
+      return { ok: false, requestedModel: req, observedModel, observedLabel, error: msg };
+    }
+
+    // Read the picker again if executor exposes getSelectedModel, otherwise require explicit verified=true + exact match
+    let verified = false;
+    if (typeof exec.getSelectedModel === 'function') {
+      try {
+        const selected = await exec.getSelectedModel();
+        if (selected && selected.found) {
+          observedModel = selected.normalizedValue || observedModel;
+          observedLabel = selected.rawText || observedLabel;
+          verified = modelsMatch(req, selected.normalizedValue, selected.rawText);
+        } else {
+          verified = false;
+        }
+      } catch (err: any) {
+        const msg = err?.message || `Failed to read back selected model after switching to "${req}"`;
+        this.recordSwitchFailure(workerId, req, observedModel || observedLabel, msg);
+        return { ok: false, requestedModel: req, observedModel, observedLabel, error: msg };
+      }
+    } else {
+      verified =
+        switchRes.verified === true &&
+        modelsMatch(req, switchRes.observedModel || switchRes.model, switchRes.observedLabel);
+    }
+
+    if (!verified) {
+      const msg = `Model switch verification failed: requested "${req}", observed "${observedLabel || observedModel || 'unverified'}" — prompt submission blocked.`;
+      this.recordSwitchFailure(workerId, req, observedModel || observedLabel, msg);
+      return { ok: false, requestedModel: req, observedModel, observedLabel, error: msg };
+    }
+
+    const matchedDiscovered = this.discoveredModels.find(
+      (m) => modelsMatch(req, m.value, m.name)
+    );
+    this.updateEmployee(workerId, {
+      requestedModel: req,
+      observedModel: observedModel || matchedDiscovered?.value || req,
+      actualModel: matchedDiscovered?.value || observedModel || req,
+      actualModelName: matchedDiscovered?.name || observedLabel || req,
+      lastError: null
+    });
+
+    return {
+      ok: true,
+      requestedModel: req,
+      observedModel: observedModel || req,
+      observedLabel,
+      error: null
+    };
+  }
+
+  private recordSwitchFailure(
+    workerId: EmployeeId,
+    requestedModel: string,
+    observedModel: string | null,
+    error: string
+  ) {
+    const isReviewer = workerId === 'gemini_pro_reviewer';
+    this.updateEmployee(
+      workerId,
+      {
+        status: isReviewer ? 'UNAVAILABLE' : 'ERROR',
+        connectionStatus: isReviewer ? 'unavailable' : 'disconnected',
+        actualModel: null,
+        actualModelName: null,
+        modelTier: 'UNKNOWN',
+        verificationSource: 'UNVERIFIED',
+        requestedModel,
+        observedModel,
+        lastError: error,
+        ...(isReviewer ? { unavailableReason: error } : {})
+      },
+      error
+    );
+  }
+
+  /**
    * Discover models from the connected Gemini browser session and honestly verify
    * availability for both Gemini Translator and Gemini Pro Reviewer.
-   * Never silently substitutes a normal model while labeling it Gemini Pro.
+   * Never silently substitutes a normal model while labeling it Gemini Pro,
+   * and never silently overwrites valid saved config.
    */
   public async verifyModels(
     refresh = true,
     executorOverride?: PromptExecutor
   ): Promise<{
     discoveredModels: DiscoveredModel[];
-    source: string;
-    translator: { available: boolean; model: string | null; reason?: string };
-    reviewer: { available: boolean; model: string | null; isExplicitFallback: boolean; reason?: string };
+    fallbackSuggestions: DiscoveredModel[];
+    source: ModelDiscoverySource;
+    verifiedAt: string | null;
+    configWarnings: string[];
+    translator: {
+      available: boolean;
+      model: string | null;
+      modelName: string | null;
+      tier: ModelTier;
+      verificationSource: VerificationSource;
+      reason?: string;
+    };
+    reviewer: {
+      available: boolean;
+      model: string | null;
+      modelName: string | null;
+      tier: ModelTier;
+      verificationSource: VerificationSource;
+      isExplicitFallback: boolean;
+      reason?: string;
+    };
   }> {
     const exec = executorOverride || this.getDefaultExecutor();
-    this.updateEmployee('gemini_translator', { status: 'CONNECTING' }, 'Discovering Gemini models...');
-    this.updateEmployee('gemini_pro_reviewer', { status: 'CONNECTING' }, 'Checking Gemini Pro availability...');
+    this.updateEmployee('gemini_translator', { status: 'CONNECTING', lastError: null }, 'Discovering Gemini models...');
+    this.updateEmployee('gemini_pro_reviewer', { status: 'CONNECTING', lastError: null }, 'Checking Gemini Pro availability...');
 
-    let res: { models: any[]; currentModel: string | null; source: string };
+    let res: {
+      models: any[];
+      currentModel: string | null;
+      source: string;
+      verifiedAt?: string | null;
+      fallbackSuggestions?: any[];
+    };
     try {
       res = await exec.getAvailableModels(refresh);
     } catch (err: any) {
       const msg = err?.message || 'Could not query Gemini browser session';
       this.modelDiscoverySource = 'none';
       this.discoveredModels = [];
+      this.fallbackSuggestions = [];
+      this.lastVerifiedAt = null;
+      this.configWarnings = [];
       this.updateEmployee('gemini_translator', {
         status: 'ERROR',
         connectionStatus: 'disconnected',
         actualModel: null,
+        actualModelName: null,
+        modelTier: 'UNKNOWN',
+        verificationSource: 'UNVERIFIED',
+        verifiedAt: null,
+        isExplicitFallback: false,
+        configWarning: null,
         lastError: msg
       });
       this.updateEmployee('gemini_pro_reviewer', {
         status: 'UNAVAILABLE',
         connectionStatus: 'unavailable',
         actualModel: null,
-        unavailableReason: msg
+        actualModelName: null,
+        modelTier: 'UNKNOWN',
+        verificationSource: 'UNVERIFIED',
+        verifiedAt: null,
+        isExplicitFallback: false,
+        configWarning: null,
+        unavailableReason: msg,
+        lastError: msg
       });
       return {
         discoveredModels: [],
+        fallbackSuggestions: [],
         source: 'none',
-        translator: { available: false, model: null, reason: msg },
-        reviewer: { available: false, model: null, isExplicitFallback: false, reason: msg }
+        verifiedAt: null,
+        configWarnings: [],
+        translator: {
+          available: false,
+          model: null,
+          modelName: null,
+          tier: 'UNKNOWN',
+          verificationSource: 'UNVERIFIED',
+          reason: msg
+        },
+        reviewer: {
+          available: false,
+          model: null,
+          modelName: null,
+          tier: 'UNKNOWN',
+          verificationSource: 'UNVERIFIED',
+          isExplicitFallback: false,
+          reason: msg
+        }
       };
     }
 
-    const isLive = res.source === 'live' || res.source === 'cache';
-    this.modelDiscoverySource = (res.source as any) || 'none';
-    this.discoveredModels = (Array.isArray(res.models) ? res.models : []).map((m: any) => ({
-      value: String(m.value || m.name || '').trim(),
-      label: String(m.label || m.name || m.value || '').trim(),
-      name: String(m.name || m.label || m.value || '').trim(),
-      description: m.description ? String(m.description) : undefined,
-      badge: m.badge ? String(m.badge) : undefined,
-      isPro: isProModelCandidate(m)
-    }));
+    const rawSource = String(res?.source || 'none').toLowerCase();
+    const normalizedSource: ModelDiscoverySource =
+      rawSource === 'live' || rawSource === 'cache' || rawSource === 'fallback'
+        ? (rawSource as ModelDiscoverySource)
+        : 'none';
+    const isVerifiedSession = normalizedSource === 'live' || normalizedSource === 'cache';
+    const verifiedAt = isVerifiedSession ? (res?.verifiedAt || new Date().toISOString()) : null;
+    const verificationSource = mapDiscoverySourceToVerificationSource(normalizedSource);
 
-    if (!isLive || this.discoveredModels.length === 0) {
-      const reason = 'Gemini browser session is not connected; live models could not be verified.';
+    this.modelDiscoverySource = normalizedSource;
+    this.lastVerifiedAt = verifiedAt;
+    this.configWarnings = [];
+
+    if (Array.isArray(res?.fallbackSuggestions)) {
+      this.fallbackSuggestions = classifyModels(res.fallbackSuggestions, {
+        source: 'fallback',
+        verifiedAt: null
+      });
+    } else if (normalizedSource === 'fallback' && Array.isArray(res?.models)) {
+      this.fallbackSuggestions = classifyModels(res.models, {
+        source: 'fallback',
+        verifiedAt: null
+      });
+    } else {
+      this.fallbackSuggestions = [];
+    }
+
+    // Only populate discoveredModels from live or cache discovery — never treat fallback suggestions as discovered live models!
+    this.discoveredModels = isVerifiedSession
+      ? classifyModels(Array.isArray(res?.models) ? res.models : [], {
+          source: normalizedSource,
+          verifiedAt
+        })
+      : [];
+
+    if (!isVerifiedSession || this.discoveredModels.length === 0) {
+      const reason =
+        normalizedSource === 'fallback'
+          ? 'Only static fallback suggestions are available; no live Gemini browser models verified.'
+          : 'Gemini browser session is not connected or model picker could not be read; live models could not be verified.';
+
+      // Clear stale actual-model status after a failed verification
       this.updateEmployee('gemini_translator', {
         status: 'IDLE',
         connectionStatus: 'disconnected',
+        configuredModel: this.modelConfig.translatorModel,
         actualModel: null,
+        actualModelName: null,
+        modelTier: 'UNKNOWN',
+        verificationSource: 'UNVERIFIED',
+        verifiedAt: null,
+        isExplicitFallback: false,
+        configWarning: this.modelConfig.translatorModel
+          ? `Saved translator model "${this.modelConfig.translatorModel}" could not be verified without a live Gemini session.`
+          : null,
         unavailableReason: reason
       });
       this.updateEmployee('gemini_pro_reviewer', {
         status: 'UNAVAILABLE',
         connectionStatus: 'unavailable',
+        configuredModel: this.modelConfig.reviewerModel,
         actualModel: null,
+        actualModelName: null,
+        modelTier: 'UNKNOWN',
+        verificationSource: 'UNVERIFIED',
+        verifiedAt: null,
+        isExplicitFallback: false,
+        configWarning: this.modelConfig.reviewerModel
+          ? `Saved reviewer model "${this.modelConfig.reviewerModel}" could not be verified without a live Gemini session.`
+          : null,
         unavailableReason: reason
       });
       return {
-        discoveredModels: this.discoveredModels,
-        source: this.modelDiscoverySource,
-        translator: { available: false, model: null, reason },
-        reviewer: { available: false, model: null, isExplicitFallback: false, reason }
+        discoveredModels: [],
+        fallbackSuggestions: this.fallbackSuggestions,
+        source: normalizedSource,
+        verifiedAt: null,
+        configWarnings: this.configWarnings,
+        translator: {
+          available: false,
+          model: null,
+          modelName: null,
+          tier: 'UNKNOWN',
+          verificationSource: 'UNVERIFIED',
+          reason
+        },
+        reviewer: {
+          available: false,
+          model: null,
+          modelName: null,
+          tier: 'UNKNOWN',
+          verificationSource: 'UNVERIFIED',
+          isExplicitFallback: false,
+          reason
+        }
       };
     }
 
-    // Resolve Translator model (explicitly configured if present in live session, otherwise first non-pro/default model)
+    // ---- Validate & Resolve Employee 1: Gemini Translator ----
     const configuredTrans = this.modelConfig.translatorModel;
-    const foundTrans =
-      (configuredTrans
-        ? this.discoveredModels.find(
-            (m) => m.value.toLowerCase() === configuredTrans.toLowerCase() || m.name.toLowerCase() === configuredTrans.toLowerCase()
-          )
-        : null) ||
-      this.discoveredModels.find((m) => !m.isPro) ||
+    const matchedConfiguredTrans = configuredTrans
+      ? this.discoveredModels.find((m) => modelsMatch(configuredTrans, m.value, m.name))
+      : null;
+
+    let transWarning: string | null = null;
+    if (configuredTrans && !matchedConfiguredTrans) {
+      transWarning = `Saved translator model "${configuredTrans}" is not available in the live Gemini session. Please select a discovered model and verify.`;
+      this.configWarnings.push(transWarning);
+    }
+
+    // Do NOT silently overwrite valid user selection on disk; if configured model is missing or unset, pick active non-Pro model for runtime
+    const activeTrans =
+      matchedConfiguredTrans ||
+      this.discoveredModels.find((m) => m.tier === 'STANDARD') ||
+      this.discoveredModels.find((m) => m.tier !== 'PRO') ||
       this.discoveredModels[0];
 
-    this.modelConfig.translatorModel = foundTrans.value;
     this.updateEmployee(
       'gemini_translator',
       {
         status: 'IDLE',
         connectionStatus: 'connected',
-        configuredModel: foundTrans.value,
-        actualModel: foundTrans.value,
+        configuredModel: configuredTrans || activeTrans.value,
+        actualModel: activeTrans.value,
+        actualModelName: activeTrans.name,
+        modelTier: activeTrans.tier,
+        verificationSource,
+        verifiedAt,
+        isExplicitFallback: false,
+        configWarning: transWarning,
         unavailableReason: null,
         lastError: null
       },
-      `Gemini Translator verified with live model ${foundTrans.name}`
+      `Gemini Translator verified with ${verificationSource} model ${activeTrans.name} (tier: ${activeTrans.tier})`
     );
 
-    // Resolve Reviewer model STRICTLY from live Pro models (never silently substitute!)
-    const proModels = this.discoveredModels.filter((m) => m.isPro);
+    // ---- Validate & Resolve Employee 2: Gemini Pro Reviewer ----
+    // Strictly require tier === 'PRO' from verified live/cache classification.
+    const proModels = this.discoveredModels.filter((m) => m.tier === 'PRO');
     const configuredRev = this.modelConfig.reviewerModel;
-    const foundPro =
-      (configuredRev
-        ? proModels.find(
-            (m) => m.value.toLowerCase() === configuredRev.toLowerCase() || m.name.toLowerCase() === configuredRev.toLowerCase()
-          )
-        : null) || proModels[0] || null;
+
+    let revWarning: string | null = null;
+    const matchedConfiguredPro = configuredRev
+      ? proModels.find((m) => modelsMatch(configuredRev, m.value, m.name))
+      : null;
+
+    if (configuredRev && !matchedConfiguredPro) {
+      const existsAsNonPro = this.discoveredModels.find((m) => modelsMatch(configuredRev, m.value, m.name));
+      revWarning = existsAsNonPro
+        ? `Saved reviewer model "${configuredRev}" is present in the live session but is classified as ${existsAsNonPro.tier}, not verified PRO.`
+        : `Saved reviewer model "${configuredRev}" is no longer available in the live Gemini session. Click Verify Models or choose an explicit fallback.`;
+      this.configWarnings.push(revWarning);
+    }
+
+    const foundPro = matchedConfiguredPro || (!configuredRev ? proModels[0] : proModels[0]) || null;
 
     if (foundPro) {
-      this.modelConfig.reviewerModel = foundPro.value;
-      this.saveModelConfigToDisk();
       this.updateEmployee(
         'gemini_pro_reviewer',
         {
           status: 'IDLE',
           connectionStatus: 'connected',
-          configuredModel: foundPro.value,
+          configuredModel: configuredRev || foundPro.value,
           actualModel: foundPro.value,
+          actualModelName: foundPro.name,
+          modelTier: 'PRO',
+          verificationSource,
+          verifiedAt,
+          isExplicitFallback: false,
+          configWarning: revWarning,
           unavailableReason: null,
           lastError: null
         },
-        `Gemini Pro Reviewer verified with live Pro model ${foundPro.name}`
+        `Gemini Pro Reviewer verified with ${verificationSource} Pro model ${foundPro.name}`
       );
       return {
         discoveredModels: this.discoveredModels,
-        source: this.modelDiscoverySource,
-        translator: { available: true, model: foundTrans.value },
-        reviewer: { available: true, model: foundPro.value, isExplicitFallback: false }
+        fallbackSuggestions: this.fallbackSuggestions,
+        source: normalizedSource,
+        verifiedAt,
+        configWarnings: this.configWarnings,
+        translator: {
+          available: true,
+          model: activeTrans.value,
+          modelName: activeTrans.name,
+          tier: activeTrans.tier,
+          verificationSource
+        },
+        reviewer: {
+          available: true,
+          model: foundPro.value,
+          modelName: foundPro.name,
+          tier: 'PRO',
+          verificationSource,
+          isExplicitFallback: false
+        }
       };
     }
 
-    // Check if user EXPLICITLY configured a fallback model that exists in live models
+    // No verified PRO model exposed. Check if user EXPLICITLY selected a standard fallback model that exists in live models.
     if (this.modelConfig.explicitFallbackModel) {
-      const fb = this.discoveredModels.find(
-        (m) =>
-          m.value.toLowerCase() === this.modelConfig.explicitFallbackModel!.toLowerCase() ||
-          m.name.toLowerCase() === this.modelConfig.explicitFallbackModel!.toLowerCase()
+      const fb = this.discoveredModels.find((m) =>
+        modelsMatch(this.modelConfig.explicitFallbackModel, m.value, m.name)
       );
       if (fb) {
-        this.saveModelConfigToDisk();
+        const fbNotice = `STANDARD FALLBACK: No verified Gemini Pro model is exposed. Using user-selected fallback "${fb.name}" (tier: ${fb.tier}).`;
         this.updateEmployee(
           'gemini_pro_reviewer',
           {
             status: 'IDLE',
             connectionStatus: 'connected',
-            configuredModel: fb.value,
+            configuredModel: configuredRev || '',
             actualModel: fb.value,
-            unavailableReason: `Gemini Pro not exposed; using user-selected fallback (${fb.name})`,
+            actualModelName: fb.name,
+            modelTier: fb.tier,
+            verificationSource,
+            verifiedAt,
+            isExplicitFallback: true,
+            configWarning: revWarning,
+            unavailableReason: fbNotice,
             lastError: null
           },
-          `Reviewer using explicit user fallback model ${fb.name}`
+          `Reviewer using explicit user STANDARD FALLBACK model ${fb.name} (not verified Pro)`
         );
         return {
           discoveredModels: this.discoveredModels,
-          source: this.modelDiscoverySource,
-          translator: { available: true, model: foundTrans.value },
+          fallbackSuggestions: this.fallbackSuggestions,
+          source: normalizedSource,
+          verifiedAt,
+          configWarnings: this.configWarnings,
+          translator: {
+            available: true,
+            model: activeTrans.value,
+            modelName: activeTrans.name,
+            tier: activeTrans.tier,
+            verificationSource
+          },
           reviewer: {
             available: true,
             model: fb.value,
+            modelName: fb.name,
+            tier: fb.tier,
+            verificationSource,
             isExplicitFallback: true,
-            reason: `Using explicit user fallback (${fb.name})`
+            reason: fbNotice
           }
         };
+      } else {
+        const staleFbWarn = `Saved explicit fallback model "${this.modelConfig.explicitFallbackModel}" is no longer available in the live session.`;
+        this.configWarnings.push(staleFbWarn);
+        revWarning = revWarning ? `${revWarning} ${staleFbWarn}` : staleFbWarn;
       }
     }
 
-    const noProReason = `Gemini Pro model is not exposed in the connected Gemini session (discovered: ${this.discoveredModels
-      .map((m) => m.name)
-      .join(', ')}). Retry connection or explicitly select a fallback model.`;
-    this.saveModelConfigToDisk();
+    const noProReason = `No verified Gemini Pro model is available in the connected session (discovered: ${this.discoveredModels
+      .map((m) => `${m.name} [${m.tier}]`)
+      .join(', ')}). Do not silently substitute a standard model; explicitly select a standard fallback if desired.`;
+
     this.updateEmployee(
       'gemini_pro_reviewer',
       {
         status: 'UNAVAILABLE',
         connectionStatus: 'unavailable',
+        configuredModel: configuredRev || '',
         actualModel: null,
-        unavailableReason: noProReason
+        actualModelName: null,
+        modelTier: 'UNKNOWN',
+        verificationSource,
+        verifiedAt,
+        isExplicitFallback: false,
+        configWarning: revWarning,
+        unavailableReason: noProReason,
+        lastError: null
       },
       noProReason
     );
     return {
       discoveredModels: this.discoveredModels,
-      source: this.modelDiscoverySource,
-      translator: { available: true, model: foundTrans.value },
-      reviewer: { available: false, model: null, isExplicitFallback: false, reason: noProReason }
+      fallbackSuggestions: this.fallbackSuggestions,
+      source: normalizedSource,
+      verifiedAt,
+      configWarnings: this.configWarnings,
+      translator: {
+        available: true,
+        model: activeTrans.value,
+        modelName: activeTrans.name,
+        tier: activeTrans.tier,
+        verificationSource
+      },
+      reviewer: {
+        available: false,
+        model: null,
+        modelName: null,
+        tier: 'UNKNOWN',
+        verificationSource,
+        isExplicitFallback: false,
+        reason: noProReason
+      }
     };
   }
 
@@ -740,9 +1134,11 @@ export class WorkforceService {
           this.persistJobState(state);
 
           if (!allAlreadyTranslated) {
-            const switchRes = await exec.switchModel(translatorModel);
-            if (!switchRes.success) {
-              throw new Error(`Failed to select translator model ${translatorModel}`);
+            const switchCheck = await this.switchAndVerifyModel('gemini_translator', translatorModel, exec);
+            if (!switchCheck.ok) {
+              throw new Error(
+                switchCheck.error || `Failed to switch and verify translator model "${translatorModel}"`
+              );
             }
 
             const prevCtx = job.cues
@@ -998,15 +1394,11 @@ export class WorkforceService {
         this.employees.gemini_pro_reviewer.currentBatchIndex = batch.batchIndex;
         this.persistJobState(state);
 
-        const switchRes = await exec.switchModel(reviewerModel);
-        if (!switchRes.success) {
-          const reason = `Failed to switch browser to verified model "${reviewerModel}" — refusing to silently substitute another model.`;
-          this.updateEmployee('gemini_pro_reviewer', {
-            status: 'UNAVAILABLE',
-            connectionStatus: 'unavailable',
-            actualModel: null,
-            unavailableReason: reason
-          });
+        const switchCheck = await this.switchAndVerifyModel('gemini_pro_reviewer', reviewerModel, exec);
+        if (!switchCheck.ok) {
+          const reason =
+            switchCheck.error ||
+            `Failed to switch and verify reviewer model "${reviewerModel}" — refusing to submit prompt.`;
           batch.stage = 'changes_requested';
           batch.lastError = reason;
           this.persistJobState(state);

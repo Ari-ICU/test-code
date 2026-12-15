@@ -341,6 +341,214 @@ class CdpPageSession {
   }
 }
 
+const THINKING_LEVEL_EXACT = new Set([
+  'thinking level',
+  'low',
+  'medium',
+  'high',
+  'off',
+  'minimal',
+  'none',
+  'standard',
+  'deep'
+]);
+
+const KNOWN_BADGE_TOKENS = new Set([
+  'PRO',
+  'GEMINI PRO',
+  'PRO ONLY',
+  'NEW',
+  'BETA',
+  'EXPERIMENTAL',
+  'PREVIEW',
+  'DEFAULT',
+  'AUTO',
+  'STANDARD',
+  'FREE',
+  'FAST',
+  'BASE',
+  'UPGRADE'
+]);
+
+const NON_MODEL_MENU_ITEMS = new Set([
+  'upgrade',
+  'upgrade to gemini advanced',
+  'not now',
+  'learn more',
+  'manage',
+  'close',
+  'settings',
+  'help'
+]);
+
+function normalizeModelSlug(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function modelsExactlyMatch(requested, observed, observedLabel = '') {
+  const reqSlug = normalizeModelSlug(requested);
+  if (!reqSlug) return false;
+
+  const stripLeadingVersion = (slug) => slug.replace(/^\d+(?:\.\d+)?-/, '');
+  const hasLeadingVersion = (slug) => /^\d+(?:\.\d+)?-/.test(slug);
+
+  const checkOne = (candidate) => {
+    const obsSlug = normalizeModelSlug(candidate);
+    if (!obsSlug) return false;
+    if (obsSlug === reqSlug) return true;
+    if (hasLeadingVersion(reqSlug) !== hasLeadingVersion(obsSlug)) {
+      const reqShort = stripLeadingVersion(reqSlug);
+      const obsShort = stripLeadingVersion(obsSlug);
+      if (reqShort.length >= 3 && reqShort === obsShort) return true;
+    }
+    return false;
+  };
+
+  return checkOne(observed) || checkOne(observedLabel);
+}
+
+function isThinkingLevelItem(item) {
+  if (!item) return true;
+  if (item.inThinkingGroup) return true;
+  const lines = Array.isArray(item.lines) ? item.lines : [];
+  if (lines.length === 0) return true;
+  const firstLower = String(lines[0] || '').trim().toLowerCase();
+  const joinedLower = lines.join(' ').trim().toLowerCase();
+  if (THINKING_LEVEL_EXACT.has(firstLower) || THINKING_LEVEL_EXACT.has(joinedLower)) {
+    return true;
+  }
+  if (/^thinking\s*level\b/i.test(joinedLower)) return true;
+  if (/^(low|medium|high)\s*(thinking|reasoning)?$/i.test(joinedLower)) return true;
+  if (/^thinking:\s*(low|medium|high|off)$/i.test(joinedLower)) return true;
+  if (NON_MODEL_MENU_ITEMS.has(joinedLower) || NON_MODEL_MENU_ITEMS.has(firstLower)) {
+    return true;
+  }
+  return false;
+}
+
+function looksLikeModelTitle(line) {
+  const text = String(line || '').trim();
+  if (!text) return false;
+  if (/^auto$/i.test(text)) return true;
+  if (/^gemini\b/i.test(text)) return true;
+  if (/^\d+(\.\d+)?\s+[a-z]/i.test(text)) return true;
+  if (/^(flash|pro|ultra|hydrogen|neon|carbon|argon)\b/i.test(text)) return true;
+  return false;
+}
+
+/**
+ * Pure parser for raw Gemini picker menu items.
+ * - Never assumes the last line is always a badge.
+ * - Captures explicit badge elements separately or recognizes exact standalone badge tokens.
+ * - Excludes thinking-level options (Low, Medium, High, Thinking level).
+ * - Preserves exact displayed model name and description.
+ */
+function parsePickerMenuItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const models = [];
+  const seen = new Set();
+
+  for (const raw of rawItems) {
+    const item = Array.isArray(raw)
+      ? { lines: raw, explicitBadges: [], selected: false, inThinkingGroup: false }
+      : raw;
+
+    if (!item || !Array.isArray(item.lines)) continue;
+    const cleanedLines = item.lines
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+
+    if (cleanedLines.length === 0) continue;
+    if (isThinkingLevelItem({ ...item, lines: cleanedLines })) continue;
+
+    // 1. Capture badge separately: prefer explicit badge DOM nodes; otherwise only recognize
+    //    a standalone line if it matches a known badge token AND there are other lines for the name.
+    const explicitBadges = Array.isArray(item.explicitBadges)
+      ? item.explicitBadges.map((b) => String(b || '').trim()).filter(Boolean)
+      : [];
+
+    let badge = '';
+    let coreLines = [...cleanedLines];
+
+    if (explicitBadges.length > 0) {
+      badge = explicitBadges[0];
+      const badgeLower = badge.toLowerCase();
+      // Remove exact badge text from coreLines if it appeared as its own line
+      const filtered = coreLines.filter((l) => l.toLowerCase() !== badgeLower);
+      if (filtered.length > 0) {
+        coreLines = filtered;
+      }
+    } else if (coreLines.length >= 2) {
+      // Check if any line (not necessarily the last, and never assuming last is always a badge)
+      // is an exact standalone known badge token
+      const badgeIdx = coreLines.findIndex(
+        (l) => l.length <= 16 && KNOWN_BADGE_TOKENS.has(l.toUpperCase()) && !/^auto$/i.test(l)
+      );
+      if (badgeIdx !== -1 && coreLines.length > 1) {
+        badge = coreLines[badgeIdx];
+        coreLines = coreLines.filter((_, idx) => idx !== badgeIdx);
+      }
+    }
+
+    if (coreLines.length === 0) continue;
+
+    // 2. Preserve exact displayed model name and description
+    let name = '';
+    let description = '';
+
+    if (coreLines.length === 1) {
+      name = coreLines[0];
+    } else {
+      const firstIsModel = looksLikeModelTitle(coreLines[0]);
+      const secondIsModel = looksLikeModelTitle(coreLines[1]);
+
+      if (firstIsModel && !secondIsModel) {
+        name = coreLines[0];
+        description = coreLines.slice(1).join(' ');
+      } else if (!firstIsModel && secondIsModel) {
+        description = coreLines[0];
+        name = coreLines[1];
+        if (coreLines.length > 2) {
+          description = `${description} ${coreLines.slice(2).join(' ')}`.trim();
+        }
+      } else {
+        // Default: first line is name, remaining lines are description
+        name = coreLines[0];
+        description = coreLines.slice(1).join(' ');
+      }
+    }
+
+    name = name.trim();
+    description = description.trim();
+    if (!name) continue;
+
+    // Strip accidental inline badge suffix if it came from explicitBadges concatenated onto name
+    if (badge && name.toLowerCase().endsWith(` ${badge.toLowerCase()}`)) {
+      const stripped = name.slice(0, -(badge.length + 1)).trim();
+      if (stripped) name = stripped;
+    }
+
+    const slug = normalizeModelSlug(name);
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+
+    models.push({
+      value: slug,
+      name,
+      label: description ? `${name} (${description})` : name,
+      description: description || undefined,
+      badge: badge ? badge.toUpperCase() : undefined,
+      selected: Boolean(item.selected)
+    });
+  }
+
+  return models;
+}
+
 class GeminiBrowserController extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -819,29 +1027,92 @@ class GeminiBrowserController extends EventEmitter {
     }
   }
 
+  async getSelectedModel() {
+    if (!this.page || this.page.isClosed()) {
+      return { found: false, rawText: null, normalizedValue: null };
+    }
+    try {
+      const info = await this.page.evaluate(() => {
+        const btn =
+          document.querySelector('button[aria-label*="mode picker"]') ||
+          document.querySelector('button[aria-label*="model"]') ||
+          document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
+          Array.from(document.querySelectorAll('button')).find((b) => {
+            const r = b.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            return /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(b.innerText || '');
+          });
+        if (!btn) return { found: false, rawText: null };
+        const rawText = (btn.innerText || '')
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        return { found: true, rawText: rawText || null };
+      });
+      return {
+        found: Boolean(info?.found),
+        rawText: info?.rawText || null,
+        normalizedValue: info?.rawText ? normalizeModelSlug(info.rawText) : null
+      };
+    } catch (_) {
+      return { found: false, rawText: null, normalizedValue: null };
+    }
+  }
+
   async getAvailableModels() {
     if (!this.page || this.page.isClosed()) {
-      return { models: [], currentModel: null };
+      return {
+        models: [],
+        currentModel: null,
+        currentModelLabel: null,
+        source: 'none',
+        verifiedAt: null
+      };
     }
 
     try {
+      await this.pressEscape();
+      await this.page.waitForTimeout(150);
+
       const pickerInfo = await this.page.evaluate(() => {
         const btn =
           document.querySelector('button[aria-label*="mode picker"]') ||
           document.querySelector('button[aria-label*="model"]') ||
-          Array.from(document.querySelectorAll('button')).find((b) =>
-            /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(b.innerText || '')
-          );
+          document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
+          Array.from(document.querySelectorAll('button')).find((b) => {
+            const r = b.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            return /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(b.innerText || '');
+          });
         if (!btn) return { found: false, currentText: null };
-        const currentText = (btn.innerText || '').trim();
-        if (btn.getAttribute('aria-expanded') !== 'true') {
+        const currentText = (btn.innerText || '')
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        const hasVisibleOverlay = Array.from(
+          document.querySelectorAll('.cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="menuitemradio"], .cdk-overlay-pane button')
+        ).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
+        });
+        if (!hasVisibleOverlay) {
           btn.click();
         }
         return { found: true, currentText };
       });
 
       if (!pickerInfo?.found) {
-        return { models: [], currentModel: null };
+        return {
+          models: [],
+          currentModel: null,
+          currentModelLabel: null,
+          source: 'none',
+          verifiedAt: null
+        };
       }
 
       await this.page.waitForTimeout(500);
@@ -849,98 +1120,150 @@ class GeminiBrowserController extends EventEmitter {
       const rawItems = await this.page.evaluate(() => {
         const els = Array.from(
           document.querySelectorAll(
-            '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button'
+            '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button, .cdk-overlay-pane [role="option"]'
           )
         );
-        return els
-          .map((el) => (el.innerText || '').trim().split('\n').map((s) => s.trim()).filter(Boolean))
-          .filter((parts) => parts.length > 0);
+        const visibleEls = els.filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
+        });
+
+        return visibleEls.map((el) => {
+          const lines = (el.innerText || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const badgeEls = Array.from(
+            el.querySelectorAll(
+              '[class*="badge"], [class*="pill"], [class*="chip"], [class*="tag"], [data-test-id*="badge"], .mdc-evolution-chip'
+            )
+          );
+          const explicitBadges = badgeEls
+            .map((b) => (b.innerText || '').trim())
+            .filter((t) => t.length > 0 && t.length <= 24);
+
+          const parentGroup = el.closest('[role="radiogroup"], [role="group"], .thinking-level-container, [data-test-id*="thinking"]');
+          const groupLabel = (
+            parentGroup?.getAttribute('aria-label') ||
+            parentGroup?.querySelector('h1, h2, h3, h4, .section-title, .group-label')?.innerText ||
+            ''
+          ).toLowerCase();
+          const inThinkingGroup = groupLabel.includes('thinking level');
+
+          const selected =
+            el.getAttribute('aria-selected') === 'true' ||
+            el.getAttribute('aria-checked') === 'true' ||
+            el.classList.contains('selected') ||
+            el.classList.contains('mdc-list-item--selected') ||
+            Boolean(
+              el.querySelector(
+                'mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], span.google-symbols[aria-label*="selected"]'
+              )
+            );
+
+          return {
+            lines,
+            explicitBadges,
+            ariaLabel: el.getAttribute('aria-label') || '',
+            selected,
+            inThinkingGroup
+          };
+        });
       });
 
       // Close menu cleanly
       await this.pressEscape();
       await this.page.waitForTimeout(200);
 
-      const skipPrefixes = ['thinking level', 'low', 'medium', 'high'];
-      const models = [];
-      const seen = new Set();
-
-      for (const parts of rawItems) {
-        const joinedLower = parts.join(' ').toLowerCase();
-        if (skipPrefixes.some((p) => joinedLower.startsWith(p))) continue;
-
-        let name = '';
-        let description = '';
-        let badge = '';
-
-        // Gemini menu items are typically [description, modelName, optionalBadge] or [modelName, description]
-        if (parts.length === 1) {
-          name = parts[0];
-        } else {
-          const last = parts[parts.length - 1];
-          const hasBadge = /^(new|pro|beta|experimental)$/i.test(last);
-          if (hasBadge) {
-            badge = last.toUpperCase();
-          }
-          const coreParts = hasBadge ? parts.slice(0, -1) : parts;
-          if (coreParts.length >= 2) {
-            // Usually Gemini puts subtitle/category first ("Everyday help", "Deeper analysis") and model name second ("4 Hydrogen", "4 Neon")
-            // Except "Auto | Adapts to your needs" where "Auto" is first
-            if (/^auto$/i.test(coreParts[0])) {
-              name = coreParts[0];
-              description = coreParts.slice(1).join(' ');
-            } else {
-              description = coreParts[0];
-              name = coreParts.slice(1).join(' ');
-            }
-          } else {
-            name = coreParts[0];
-          }
-        }
-
-        if (!name) continue;
-        const slug = name
-          .toLowerCase()
-          .replace(/[^a-z0-9.]+/g, '-')
-          .replace(/^-|-$/g, '');
-        if (!slug || seen.has(slug)) continue;
-        seen.add(slug);
-
-        models.push({
-          value: slug,
-          label: description ? `${name} (${description})` : name,
-          name,
-          description: description || `Gemini ${name}`,
-          badge: badge || (slug === 'auto' ? 'AUTO' : undefined)
-        });
+      const models = parsePickerMenuItems(rawItems);
+      if (models.length === 0) {
+        return {
+          models: [],
+          currentModel: null,
+          currentModelLabel: pickerInfo.currentText || null,
+          source: 'none',
+          verifiedAt: null
+        };
       }
 
-      const currentTextLower = (pickerInfo.currentText || '').toLowerCase();
-      const active = models.find((m) => currentTextLower.includes(m.name.toLowerCase()));
+      const verifiedAt = new Date().toISOString();
+      const currentSlug = normalizeModelSlug(pickerInfo.currentText || '');
+      const selectedItem =
+        models.find((m) => m.selected) ||
+        models.find((m) => modelsExactlyMatch(m.value, currentSlug, pickerInfo.currentText || '')) ||
+        models.find((m) => (pickerInfo.currentText || '').toLowerCase().includes(m.name.toLowerCase()));
 
       return {
         models,
-        currentModel: active ? active.value : pickerInfo.currentText
+        currentModel: selectedItem ? selectedItem.value : (currentSlug || null),
+        currentModelLabel: pickerInfo.currentText || (selectedItem ? selectedItem.name : null),
+        source: 'live',
+        verifiedAt
       };
     } catch (_) {
       try {
         await this.pressEscape();
       } catch (_) {}
-      return { models: [], currentModel: null };
+      return {
+        models: [],
+        currentModel: null,
+        currentModelLabel: null,
+        source: 'none',
+        verifiedAt: null
+      };
     }
   }
 
   async switchModel(targetModel = 'auto') {
-    if (!this.page || this.page.isClosed()) return false;
     const rawTarget = String(targetModel || '').trim();
-    const modelLower = rawTarget.toLowerCase();
-    if (!modelLower || modelLower === 'default') return true;
+    const targetSlug = normalizeModelSlug(rawTarget);
 
-    // Normalize slug like "4-hydrogen" -> "4 hydrogen"
-    const normalizedSearch = modelLower.replace(/[-_]+/g, ' ').trim();
+    if (!this.page || this.page.isClosed()) {
+      return {
+        success: false,
+        verified: false,
+        requestedModel: rawTarget,
+        observedModel: null,
+        observedLabel: null,
+        error: 'Gemini browser page is not connected'
+      };
+    }
+
+    if (!targetSlug || targetSlug === 'default') {
+      const current = await this.getSelectedModel();
+      return {
+        success: Boolean(current.found),
+        verified: Boolean(current.found),
+        requestedModel: rawTarget,
+        observedModel: current.normalizedValue,
+        observedLabel: current.rawText,
+        error: current.found ? null : 'Model picker button not found'
+      };
+    }
 
     try {
-      const switched = await this.page.evaluate((search) => {
+      await this.pressEscape();
+      await this.page.waitForTimeout(150);
+
+      // 0. Check live picker button first — if already verified on the exact requested model, no menu toggle needed
+      const currentBefore = await this.getSelectedModel();
+      if (
+        currentBefore.found &&
+        modelsExactlyMatch(targetSlug, currentBefore.normalizedValue, currentBefore.rawText || '')
+      ) {
+        return {
+          success: true,
+          verified: true,
+          requestedModel: rawTarget,
+          observedModel: targetSlug,
+          observedLabel: currentBefore.rawText,
+          error: null
+        };
+      }
+
+      // 1. Open the live Gemini model picker
+      const openRes = await this.page.evaluate(() => {
         const inputArea =
           document.querySelector('input-area-v2') ||
           document.querySelector('.input-area') ||
@@ -950,7 +1273,10 @@ class GeminiBrowserController extends EventEmitter {
         const modelBtn =
           document.querySelector('button[aria-label*="mode picker"]') ||
           document.querySelector('button[aria-label*="model"]') ||
+          document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
           Array.from(inputArea.querySelectorAll('button')).find((btn) => {
+            const r = btn.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
             const text = (btn.innerText || '').trim().toLowerCase();
             const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
             return (
@@ -960,67 +1286,183 @@ class GeminiBrowserController extends EventEmitter {
             );
           });
 
-        if (!modelBtn) return { success: false, reason: 'Model button not found' };
+        if (!modelBtn) return { found: false, currentText: null };
 
-        const currentText = (modelBtn.innerText || '').trim().toLowerCase();
-        if (currentText === search || (search.length >= 3 && currentText.includes(search))) {
-          return { success: true, alreadySelected: true, current: currentText };
-        }
+        const currentText = (modelBtn.innerText || '')
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(' ')
+          .trim();
 
-        if (modelBtn.getAttribute('aria-expanded') !== 'true') {
+        const hasVisibleOverlay = Array.from(
+          document.querySelectorAll('.cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="menuitemradio"], .cdk-overlay-pane button')
+        ).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
+        });
+        if (!hasVisibleOverlay) {
           modelBtn.click();
         }
-        return { success: true, openedMenu: true };
-      }, normalizedSearch);
+        return { found: true, currentText };
+      });
 
-      if (!switched.success || switched.alreadySelected) {
-        return Boolean(switched.success);
+      if (!openRes?.found) {
+        return {
+          success: false,
+          verified: false,
+          requestedModel: rawTarget,
+          observedModel: null,
+          observedLabel: null,
+          error: 'Gemini model picker button not found on page'
+        };
       }
 
       await this.page.waitForTimeout(450);
 
-      // Dynamically match the target model against all visible menu options
-      const optionClicked = await this.page.evaluate((search) => {
+      // 2. Inspect visible menu items and find the EXACT matching model (never loose token fallback!)
+      const rawItems = await this.page.evaluate(() => {
         const menuItems = Array.from(
           document.querySelectorAll(
             '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], [role="option"], mat-option, .mat-mdc-menu-item, .cdk-overlay-pane button'
           )
         );
-
         const visibleItems = menuItems.filter((el) => {
           const rect = el.getBoundingClientRect();
           return rect.width > 0 && rect.height > 0 && (el.innerText || '').trim().length > 0;
         });
-
-        // 1. Exact/substring match on normalized search (e.g. "4 hydrogen", "4 neon", "4 carbon", "auto")
-        let targetItem = visibleItems.find((el) => {
-          const text = (el.innerText || '').trim().toLowerCase().replace(/\s+/g, ' ');
-          return text.includes(search);
+        return visibleItems.map((el, idx) => {
+          const lines = (el.innerText || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const badgeEls = Array.from(
+            el.querySelectorAll(
+              '[class*="badge"], [class*="pill"], [class*="chip"], [class*="tag"], [data-test-id*="badge"], .mdc-evolution-chip'
+            )
+          );
+          const explicitBadges = badgeEls
+            .map((b) => (b.innerText || '').trim())
+            .filter((t) => t.length > 0 && t.length <= 24);
+          return {
+            idx,
+            lines,
+            explicitBadges,
+            selected:
+              el.getAttribute('aria-selected') === 'true' ||
+              el.getAttribute('aria-checked') === 'true'
+          };
         });
+      });
 
-        // 2. Token match fallback (e.g. "gemini-2.5-flash" -> match "hydrogen" or "everyday", "pro" -> "neon"/"carbon")
-        if (!targetItem) {
-          const tokens = search.split(/\s+/).filter((t) => t.length >= 3 && t !== 'gemini');
-          targetItem = visibleItems.find((el) => {
-            const text = (el.innerText || '').trim().toLowerCase();
-            return tokens.some((tok) => text.includes(tok));
-          });
+      // Match each raw item using the exact same parser
+      let matchedIndex = -1;
+      let matchedModel = null;
+      for (const raw of rawItems) {
+        const parsed = parsePickerMenuItems([raw]);
+        if (parsed.length === 0) continue;
+        const m = parsed[0];
+        if (modelsExactlyMatch(targetSlug, m.value, m.name)) {
+          matchedIndex = raw.idx;
+          matchedModel = m;
+          break;
         }
-
-        if (targetItem) {
-          targetItem.click();
-          return true;
-        }
-        return false;
-      }, normalizedSearch);
-
-      if (!optionClicked) {
-        await this.pressEscape();
       }
-      await this.page.waitForTimeout(400);
-      return optionClicked;
-    } catch (_) {
-      return false;
+
+      if (matchedIndex === -1 || !matchedModel) {
+        await this.pressEscape();
+        await this.page.waitForTimeout(200);
+        const observed = await this.getSelectedModel();
+        return {
+          success: false,
+          verified: false,
+          requestedModel: rawTarget,
+          observedModel: observed.normalizedValue,
+          observedLabel: observed.rawText,
+          error: `Requested model "${rawTarget}" not found in live Gemini picker`
+        };
+      }
+
+      // 3. Click the exact matched menu item
+      const clicked = await this.page.evaluate((idxToClick) => {
+        const menuItems = Array.from(
+          document.querySelectorAll(
+            '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], [role="option"], mat-option, .mat-mdc-menu-item, .cdk-overlay-pane button'
+          )
+        ).filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && (el.innerText || '').trim().length > 0;
+        });
+        const target = menuItems[idxToClick];
+        if (!target) return false;
+        target.click();
+        return true;
+      }, matchedIndex);
+
+      if (!clicked) {
+        await this.pressEscape();
+        await this.page.waitForTimeout(200);
+        const observed = await this.getSelectedModel();
+        return {
+          success: false,
+          verified: false,
+          requestedModel: rawTarget,
+          observedModel: observed.normalizedValue,
+          observedLabel: observed.rawText,
+          error: `Failed to click matched model "${matchedModel.name}" in picker`
+        };
+      }
+
+      await this.page.waitForTimeout(450);
+
+      // 4. Read the picker again to VERIFY the selected model actually matches the requested model
+      const after = await this.getSelectedModel();
+      const verified =
+        after.found &&
+        (modelsExactlyMatch(targetSlug, after.normalizedValue, after.rawText || '') ||
+          modelsExactlyMatch(matchedModel.value, after.normalizedValue, after.rawText || ''));
+
+      if (!verified) {
+        // Dismiss any upgrade/upsell modal that may have opened when clicking an unavailable model
+        await this.page.evaluate(() => {
+          const btn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, mat-dialog-container button')).find(
+            (b) => /^(not now|dismiss|close|cancel)$/i.test((b.innerText || '').trim())
+          );
+          if (btn) btn.click();
+        }).catch(() => {});
+        await this.pressEscape();
+        await this.page.waitForTimeout(200);
+        return {
+          success: false,
+          verified: false,
+          requestedModel: rawTarget,
+          observedModel: after.normalizedValue,
+          observedLabel: after.rawText,
+          error: `Model switch verification failed: requested "${rawTarget}", observed "${after.rawText || after.normalizedValue || 'unknown'}"`
+        };
+      }
+
+      return {
+        success: true,
+        verified: true,
+        requestedModel: rawTarget,
+        observedModel: matchedModel.value,
+        observedLabel: after.rawText || matchedModel.name,
+        error: null
+      };
+    } catch (err) {
+      try {
+        await this.pressEscape();
+      } catch (_) {}
+      const observed = await this.getSelectedModel().catch(() => ({ normalizedValue: null, rawText: null }));
+      return {
+        success: false,
+        verified: false,
+        requestedModel: rawTarget,
+        observedModel: observed.normalizedValue,
+        observedLabel: observed.rawText,
+        error: err?.message || `Unexpected error switching to model "${rawTarget}"`
+      };
     }
   }
 
@@ -1617,7 +2059,13 @@ class GeminiBrowserController extends EventEmitter {
     }
 
     if (options.model && options.model !== 'auto') {
-      await this.switchModel(options.model);
+      const switchRes = await this.switchModel(options.model);
+      if (!switchRes || !switchRes.success || !switchRes.verified) {
+        const errMsg =
+          switchRes?.error ||
+          `Model switch verification failed: requested "${options.model}", observed "${switchRes?.observedModel || 'unknown'}"`;
+        throw new Error(errMsg);
+      }
     }
 
     const initialResponseCount = await this._getModelResponseCount();
@@ -1990,5 +2438,9 @@ class GeminiBrowserController extends EventEmitter {
 }
 
 module.exports = {
-  GeminiBrowserController
+  GeminiBrowserController,
+  normalizeModelSlug,
+  modelsExactlyMatch,
+  isThinkingLevelItem,
+  parsePickerMenuItems
 };

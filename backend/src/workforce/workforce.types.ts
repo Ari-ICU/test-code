@@ -1,3 +1,12 @@
+import {
+  ClassifiedModel,
+  ModelDiscoverySource,
+  ModelTier,
+  VerificationSource
+} from './model-classifier';
+
+export type { ModelDiscoverySource, ModelTier, VerificationSource };
+
 export type EmployeeId = 'gemini_translator' | 'gemini_pro_reviewer';
 
 export type EmployeeRole = 'Translator' | 'Senior QA Reviewer';
@@ -23,19 +32,14 @@ export type BatchStage =
   | 'approved'
   | 'failed';
 
-export interface DiscoveredModel {
-  value: string;
-  label: string;
-  name: string;
-  description?: string;
-  badge?: string;
-  isPro?: boolean;
-}
+export type DiscoveredModel = ClassifiedModel;
 
 export interface WorkforceModelConfig {
   translatorModel: string;
   reviewerModel: string;
   explicitFallbackModel: string | null;
+  explicitFallbackSelectedByUser?: boolean;
+  explicitFallbackSelectedAt?: string | null;
 }
 
 export interface EmployeeState {
@@ -44,6 +48,14 @@ export interface EmployeeState {
   role: EmployeeRole;
   configuredModel: string;
   actualModel: string | null;
+  actualModelName: string | null;
+  modelTier: ModelTier;
+  verificationSource: VerificationSource;
+  verifiedAt: string | null;
+  isExplicitFallback: boolean;
+  requestedModel: string | null;
+  observedModel: string | null;
+  configWarning: string | null;
   connectionStatus: 'connected' | 'disconnected' | 'unavailable';
   status: EmployeeStatus;
   currentTask: string | null;
@@ -148,7 +160,10 @@ export interface WorkforceSnapshot {
   };
   modelConfig: WorkforceModelConfig;
   discoveredModels: DiscoveredModel[];
-  modelDiscoverySource: 'live' | 'cache' | 'fallback' | 'none';
+  fallbackSuggestions: DiscoveredModel[];
+  modelDiscoverySource: ModelDiscoverySource;
+  lastVerifiedAt: string | null;
+  configWarnings: string[];
   activeJobId: string | null;
   jobs: Record<string, JobWorkforceState>;
   activityLog: WorkforceActivityEntry[];

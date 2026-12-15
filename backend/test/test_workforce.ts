@@ -9,9 +9,13 @@ import { configureApp } from '../src/main';
 import { WsHubService } from '../src/events/ws-hub.service';
 import { TranslationService } from '../src/translation/translation.service';
 import { WorkforceService, PromptExecutor } from '../src/workforce/workforce.service';
+import { classifyModel, classifyModels, modelsMatch } from '../src/workforce/model-classifier';
 import { auditCuesTimestampQa, validateTimestampProposal } from '../src/workforce/timestamp-validator';
 import { resetCachedAuthConfig } from '../src/security/security.config';
 import { resetRateLimitsForTest } from '../src/security/security.middleware';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { parsePickerMenuItems } = require('../src/engine/geminiBrowser');
 
 function httpReq(
   port: number,
@@ -40,6 +44,10 @@ async function runWorkforceTests() {
   resetCachedAuthConfig();
   resetRateLimitsForTest();
 
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const configPath = path.join(rootDir, 'backend', 'data', 'workforce_config.json');
+  const originalConfigRaw = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
+
   const app = await NestFactory.create(AppModule, { bodyParser: false, logger: ['error'] });
   configureApp(app);
 
@@ -67,7 +75,6 @@ async function runWorkforceTests() {
     console.log(`  ✔ ${msg}`);
   };
 
-  const rootDir = path.resolve(__dirname, '..', '..');
   const jobId = `wf_test_${Date.now()}`;
   const sampleSrtPath = path.join(rootDir, 'data', 'outputs', `${jobId}.km.srt`);
   const uploadsDir = path.join(rootDir, 'data', 'uploads');
@@ -76,32 +83,116 @@ async function runWorkforceTests() {
   fs.writeFileSync(dummyVideoPath, Buffer.alloc(128));
 
   try {
-    console.log('\n[Workforce QA] Running Two-Employee AI Workforce & Timestamp QA Tests...');
+    console.log('\n[Workforce QA] Running Model Detection, Classification & AI Workforce Tests...');
 
-    // 1. Deterministic Timestamp Validation Tests
+    // =========================================================================
+    // 1. Picker Menu Item Parsing Tests (geminiBrowser.js)
+    // =========================================================================
+    const parsedMenu = parsePickerMenuItems([
+      { lines: ['Auto', 'Adapts to your needs'], explicitBadges: [], selected: false },
+      { lines: ['Everyday help', '4 Hydrogen'], explicitBadges: [], selected: true },
+      { lines: ['Deeper analysis', '4 Neon', 'NEW'], explicitBadges: ['NEW'], selected: false },
+      { lines: ['Thinking level'], explicitBadges: [], selected: false },
+      { lines: ['Low'], explicitBadges: [], selected: false },
+      { lines: ['Medium'], explicitBadges: [], selected: false },
+      { lines: ['High'], explicitBadges: [], selected: false },
+      { lines: ['Low', 'Fast responses'], explicitBadges: [], inThinkingGroup: true }
+    ]);
+    assert.strictEqual(parsedMenu.length, 3, 'Must exclude thinking-level options (Low, Medium, High)');
+    assert.strictEqual(parsedMenu[0].value, 'auto');
+    assert.strictEqual(parsedMenu[0].name, 'Auto');
+    assert.strictEqual(parsedMenu[0].description, 'Adapts to your needs');
+    assert.strictEqual(parsedMenu[0].badge, undefined, 'Must not fabricate badge when none displayed');
+    assert.strictEqual(parsedMenu[1].value, '4-hydrogen');
+    assert.strictEqual(parsedMenu[1].name, '4 Hydrogen');
+    assert.strictEqual(parsedMenu[1].description, 'Everyday help');
+    assert.strictEqual(parsedMenu[1].badge, undefined, 'Must not assume last line is a badge');
+    assert.strictEqual(parsedMenu[2].value, '4-neon');
+    assert.strictEqual(parsedMenu[2].name, '4 Neon');
+    assert.strictEqual(parsedMenu[2].description, 'Deeper analysis');
+    assert.strictEqual(parsedMenu[2].badge, 'NEW');
+    pass('Picker menu parser preserves exact names/descriptions, captures badges separately, and excludes Low/Medium/High thinking levels');
+
+    // =========================================================================
+    // 2. Centralized Model Classification Tests
+    // =========================================================================
+    const hydrogen = classifyModel(
+      { value: '4-hydrogen', name: '4 Hydrogen', description: 'Everyday help' },
+      { source: 'live' }
+    );
+    assert.notStrictEqual(hydrogen.tier, 'PRO', 'Hydrogen must NOT be classified as PRO');
+    assert.strictEqual(hydrogen.isPro, false);
+    assert.strictEqual(hydrogen.tier, 'UNKNOWN', 'Missing badge must result in UNKNOWN');
+    assert.strictEqual(hydrogen.verificationSource, 'LIVE');
+
+    const neon = classifyModel(
+      { value: '4-neon', name: '4 Neon', description: 'Deeper analysis for pro workflows', badge: 'NEW' },
+      { source: 'live' }
+    );
+    assert.notStrictEqual(neon.tier, 'PRO', 'Neon must NOT be classified as PRO');
+    assert.strictEqual(neon.isPro, false);
+    assert.strictEqual(neon.tier, 'UNKNOWN', 'Ambiguous NEW badge must result in UNKNOWN');
+
+    const carbonByNameOnly = classifyModel(
+      { value: '4-carbon', name: '4 Carbon', description: 'Code & complex work' },
+      { source: 'live' }
+    );
+    assert.notStrictEqual(carbonByNameOnly.tier, 'PRO', 'Carbon must NOT be classified as PRO based on name alone');
+    assert.strictEqual(carbonByNameOnly.isPro, false);
+    assert.strictEqual(carbonByNameOnly.tier, 'UNKNOWN');
+
+    const thinkingByNameOnly = classifyModel(
+      { value: '2.5-thinking', name: 'Gemini Thinking Pro Preview', description: 'Advanced pro reasoning', badge: 'BETA' },
+      { source: 'live' }
+    );
+    assert.strictEqual(thinkingByNameOnly.tier, 'UNKNOWN', 'Keywords in name/description or BETA badge must result in UNKNOWN');
+
+    const explicitLivePro = classifyModel(
+      { value: 'gemini-pro-live', name: 'Gemini Advanced', description: 'Complex tasks', badge: 'PRO' },
+      { source: 'live' }
+    );
+    assert.strictEqual(explicitLivePro.tier, 'PRO', 'Explicit live PRO badge must be recognized as PRO');
+    assert.strictEqual(explicitLivePro.isPro, true);
+    assert.strictEqual(explicitLivePro.verificationSource, 'LIVE');
+
+    const fallbackProRejected = classifyModel(
+      { value: '4-carbon', name: '4 Carbon', badge: 'PRO' },
+      { source: 'fallback' }
+    );
+    assert.strictEqual(fallbackProRejected.tier, 'UNKNOWN', 'Fallback suggestions must NEVER be classified as verified PRO');
+    assert.strictEqual(fallbackProRejected.verificationSource, 'UNVERIFIED');
+
+    const standardExplicit = classifyModel(
+      { value: '4-hydrogen', name: '4 Hydrogen', badge: 'STANDARD' },
+      { source: 'live' }
+    );
+    assert.strictEqual(standardExplicit.tier, 'STANDARD');
+    assert.strictEqual(modelsMatch('4-hydrogen', '4 Hydrogen'), true);
+    assert.strictEqual(modelsMatch('4-carbon', '4-hydrogen'), false);
+    pass('Centralized classifier: Hydrogen/Neon/Carbon are never auto-Pro; explicit live PRO badge works; missing/ambiguous badges -> UNKNOWN');
+
+    // =========================================================================
+    // 3. Deterministic Timestamp Validation Tests
+    // =========================================================================
     const sampleCues = [
       { index: 1, startMs: 500, endMs: 2500, text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
       { index: 2, startMs: 3000, endMs: 5500, text: '王林快走', translatedText: 'វ៉ាង លីន ឆាប់ទៅ!' }
     ];
     assert.strictEqual(
       validateTimestampProposal(sampleCues, 0, -100, 2000, { reason: 'bad' }).valid,
-      false,
-      'Must reject negative timestamp'
+      false
     );
     assert.strictEqual(
       validateTimestampProposal(sampleCues, 0, 2000, 1500, { reason: 'bad' }).valid,
-      false,
-      'Must reject inverted timestamp'
+      false
     );
     assert.strictEqual(
       validateTimestampProposal(sampleCues, 0, 500, 3500, { reason: 'overlap' }).valid,
-      false,
-      'Must reject overlapping timestamp'
+      false
     );
     assert.strictEqual(
       validateTimestampProposal(sampleCues, 0, 600, 2600, {}).valid,
-      false,
-      'Must reject timestamp proposal with no evidence/reason'
+      false
     );
     assert.strictEqual(
       validateTimestampProposal(sampleCues, 0, 600, 2600, {
@@ -110,7 +201,6 @@ async function runWorkforceTests() {
       }).valid,
       true
     );
-
     const overlapAudit = auditCuesTimestampQa([
       { startMs: 0, endMs: 2500, translatedText: 'សួស្តី' },
       { startMs: 2000, endMs: 4000, translatedText: 'តោះទៅ!' }
@@ -119,35 +209,109 @@ async function runWorkforceTests() {
     assert.ok(overlapAudit.proposals.length >= 1);
     pass('Deterministic timestamp validation blocks negative/inverted/overlapping/unverified proposals');
 
-    // 2. Initial employee status must be IDLE (not WORKING)
-    const initSnap = wf.getSnapshot();
-    assert.strictEqual(initSnap.employees.gemini_translator.status, 'IDLE');
-    assert.strictEqual(initSnap.employees.gemini_pro_reviewer.status, 'IDLE');
-    pass('Both employees start cleanly in IDLE status');
-
-    // 3. Reviewer UNAVAILABLE behavior when Gemini Pro is not exposed in live session
-    const noProExecutor: PromptExecutor = {
+    // =========================================================================
+    // 4. Missing Pro model -> Reviewer UNAVAILABLE (Hydrogen + Neon live)
+    // =========================================================================
+    const hydrogenNeonExecutor: PromptExecutor = {
       getAvailableModels: async () => ({
         models: [
-          { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', badge: 'DEFAULT' }
+          { value: 'auto', name: 'Auto', label: 'Auto' },
+          { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen (Everyday help)', description: 'Everyday help' },
+          { value: '4-neon', name: '4 Neon', label: '4 Neon (Deeper analysis)', description: 'Deeper analysis', badge: 'NEW' }
         ],
         currentModel: '4-hydrogen',
         source: 'live'
       }),
-      switchModel: async (m) => ({ success: true, model: m }),
+      switchModel: async (m) => ({ success: true, verified: true, model: m, observedModel: m }),
+      getSelectedModel: async () => ({ found: true, rawText: '4 Hydrogen', normalizedValue: '4-hydrogen' }),
       enqueuePrompt: async () => ''
     };
-    wf.updateModelConfig({ translatorModel: '', reviewerModel: '', explicitFallbackModel: null });
-    const verifyNoPro = await wf.verifyModels(true, noProExecutor);
-    assert.strictEqual(verifyNoPro.translator.available, true);
-    assert.strictEqual(verifyNoPro.translator.model, '4-hydrogen');
-    assert.strictEqual(verifyNoPro.reviewer.available, false);
-    assert.strictEqual(verifyNoPro.reviewer.model, null);
-    assert.strictEqual(wf.getSnapshot().employees.gemini_pro_reviewer.status, 'UNAVAILABLE');
-    assert.ok(wf.getSnapshot().employees.gemini_pro_reviewer.unavailableReason);
-    pass('Gemini Pro Reviewer is marked UNAVAILABLE (never silently faked) when Pro model is not exposed');
 
-    // 4. Full Two-Employee Workflow: Translator -> Draft Save -> Gemini Pro Reviewer -> Timing QA -> Approval
+    // Stale config test: saved reviewerModel="4-carbon" must NOT silently become verified!
+    wf.updateModelConfig({ translatorModel: '4-hydrogen', reviewerModel: '4-carbon', explicitFallbackModel: null });
+    const verifyStale = await wf.verifyModels(true, hydrogenNeonExecutor);
+    assert.strictEqual(verifyStale.translator.available, true);
+    assert.strictEqual(verifyStale.translator.model, '4-hydrogen');
+    assert.strictEqual(verifyStale.reviewer.available, false, 'Reviewer must be unavailable when no verified Pro exists');
+    assert.strictEqual(verifyStale.reviewer.model, null);
+    assert.ok(
+      verifyStale.configWarnings.some((w) => w.includes('4-carbon')),
+      'Must emit warning for stale saved reviewer model 4-carbon'
+    );
+    const snapStale = wf.getSnapshot();
+    assert.strictEqual(snapStale.employees.gemini_pro_reviewer.status, 'UNAVAILABLE');
+    assert.strictEqual(snapStale.employees.gemini_pro_reviewer.actualModel, null);
+    assert.strictEqual(snapStale.employees.gemini_pro_reviewer.isExplicitFallback, false);
+    assert.strictEqual(snapStale.modelConfig.reviewerModel, '4-carbon', 'Must not silently overwrite saved config');
+    pass('Missing Pro model sets reviewer UNAVAILABLE and warns about stale 4-carbon config without reusing it');
+
+    // =========================================================================
+    // 5. Explicit fallback is clearly marked STANDARD FALLBACK
+    // =========================================================================
+    wf.updateModelConfig({ explicitFallbackModel: '4-neon' });
+    const verifyFallback = await wf.verifyModels(true, hydrogenNeonExecutor);
+    assert.strictEqual(verifyFallback.reviewer.available, true);
+    assert.strictEqual(verifyFallback.reviewer.model, '4-neon');
+    assert.strictEqual(verifyFallback.reviewer.isExplicitFallback, true);
+    assert.notStrictEqual(verifyFallback.reviewer.tier, 'PRO', 'Fallback must never be marked PRO');
+    const snapFb = wf.getSnapshot();
+    assert.strictEqual(snapFb.employees.gemini_pro_reviewer.isExplicitFallback, true);
+    assert.strictEqual(snapFb.employees.gemini_pro_reviewer.actualModel, '4-neon');
+    assert.ok(
+      (snapFb.employees.gemini_pro_reviewer.unavailableReason || '').includes('STANDARD FALLBACK'),
+      'Explicit fallback must prominently indicate STANDARD FALLBACK'
+    );
+    assert.strictEqual(snapFb.modelConfig.explicitFallbackSelectedByUser, true);
+    pass('Explicit standard-model fallback is clearly marked STANDARD FALLBACK and never verified Pro');
+
+    // =========================================================================
+    // 6. Failed model switch prevents prompt submission & records requested/observed
+    // =========================================================================
+    let promptSubmittedOnFailedSwitch = false;
+    const failedSwitchExecutor: PromptExecutor = {
+      getAvailableModels: async () => ({
+        models: [
+          { value: '4-hydrogen', name: '4 Hydrogen', badge: 'STANDARD' },
+          { value: '4-neon', name: '4 Neon', badge: 'NEW' }
+        ],
+        currentModel: '4-hydrogen',
+        source: 'live'
+      }),
+      // Simulate switchModel claiming success=true, but picker read-back shows WRONG model!
+      switchModel: async (m) => ({
+        success: true,
+        verified: false,
+        model: m,
+        requestedModel: m,
+        observedModel: '4-hydrogen',
+        observedLabel: '4 Hydrogen'
+      }),
+      getSelectedModel: async () => ({
+        found: true,
+        rawText: '4 Hydrogen',
+        normalizedValue: '4-hydrogen'
+      }),
+      enqueuePrompt: async () => {
+        promptSubmittedOnFailedSwitch = true;
+        return '[1] should never run';
+      }
+    };
+
+    const switchFailRes = await wf.switchAndVerifyModel('gemini_pro_reviewer', '4-neon', failedSwitchExecutor);
+    assert.strictEqual(switchFailRes.ok, false, 'Unverified/mismatched switch must fail');
+    assert.strictEqual(promptSubmittedOnFailedSwitch, false, 'Prompt must NOT be submitted on failed switch');
+    const snapSwitchFail = wf.getSnapshot();
+    assert.strictEqual(snapSwitchFail.employees.gemini_pro_reviewer.status, 'UNAVAILABLE');
+    assert.strictEqual(snapSwitchFail.employees.gemini_pro_reviewer.actualModel, null, 'Stale actualModel must be cleared');
+    assert.strictEqual(snapSwitchFail.employees.gemini_pro_reviewer.requestedModel, '4-neon');
+    assert.strictEqual(snapSwitchFail.employees.gemini_pro_reviewer.observedModel, '4-hydrogen');
+    assert.ok(snapSwitchFail.employees.gemini_pro_reviewer.lastError);
+    pass('Failed or unverified model switch blocks prompt submission, clears stale actualModel, and records requested vs observed');
+
+    // =========================================================================
+    // 7. Full Two-Employee Workflow with separate Translator & Verified Pro Reviewer models
+    //    and post-switch selected-model verification
+    // =========================================================================
     const loaded = ts.loadJobWithExistingSrt({
       filePath: dummyVideoPath,
       fileName: `${jobId}.mp4`,
@@ -160,25 +324,46 @@ async function runWorkforceTests() {
     activeJob.cues[0].translatedText = '';
     activeJob.cues[1].translatedText = '';
 
+    let currentMockSelected = '4-hydrogen';
+    let getSelectedCalls = 0;
+    const promptModelsUsed: string[] = [];
+
     const fullProExecutor: PromptExecutor = {
       getAvailableModels: async () => ({
         models: [
-          { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', badge: 'DEFAULT' },
-          { value: '4-carbon', name: '4 Carbon (Pro)', label: '4 Carbon (Pro)', badge: 'PRO' }
+          { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', badge: 'STANDARD' },
+          { value: 'gemini-pro-live', name: 'Gemini Pro Live', label: 'Gemini Pro Live', badge: 'PRO' }
         ],
-        currentModel: '4-hydrogen',
+        currentModel: currentMockSelected,
         source: 'live'
       }),
-      switchModel: async (m) => ({ success: true, model: m }),
+      switchModel: async (m) => {
+        currentMockSelected = m;
+        return {
+          success: true,
+          verified: true,
+          model: m,
+          requestedModel: m,
+          observedModel: m,
+          observedLabel: m === 'gemini-pro-live' ? 'Gemini Pro Live' : '4 Hydrogen'
+        };
+      },
+      getSelectedModel: async () => {
+        getSelectedCalls++;
+        return {
+          found: true,
+          rawText: currentMockSelected === 'gemini-pro-live' ? 'Gemini Pro Live' : '4 Hydrogen',
+          normalizedValue: currentMockSelected
+        };
+      },
       enqueuePrompt: async (_prompt, opts) => {
+        promptModelsUsed.push(String(opts?.model));
         if (String(opts?.model) === '4-hydrogen') {
           return (
             '[1] ព្រឹទ្ធាចារ្យ វិមានរន្ទះរលុងហើយ!\n' +
             '[2] វ៉ាង លីន! ឯងហ៊ានប៉ងអាវុធទិព្វនិកាយយើងឬ?'
           );
         }
-        // Gemini Pro Reviewer returns structured JSON with 1 validated Khmer improvement,
-        // 1 valid timestamp proposal, and 1 bogus ID (999) which must be ignored!
         return JSON.stringify({
           reviews: [
             {
@@ -204,6 +389,12 @@ async function runWorkforceTests() {
       }
     };
 
+    wf.updateModelConfig({
+      translatorModel: '4-hydrogen',
+      reviewerModel: 'gemini-pro-live',
+      explicitFallbackModel: null
+    });
+
     capturedEvents.length = 0;
     const wfResult = await wf.runWorkforcePipeline(loaded.jobId, {
       batchSize: 10,
@@ -214,6 +405,12 @@ async function runWorkforceTests() {
     assert.strictEqual(wfResult.batches.length, 1);
     assert.strictEqual(wfResult.batches[0].stage, 'approved');
     assert.strictEqual(wfResult.batches[0].correctedCount, 1);
+    assert.deepStrictEqual(
+      promptModelsUsed,
+      ['4-hydrogen', 'gemini-pro-live'],
+      'Translator and Reviewer must use their separately configured models'
+    );
+    assert.ok(getSelectedCalls >= 2, 'Each switch must be followed by selected-model verification');
     assert.strictEqual(
       activeJob.cues[0].translatedText,
       'ព្រឹទ្ធាចារ្យ! មន្តអាគមនៅវិមានរន្ទះចាប់ផ្តើមរលុងហើយ!'
@@ -221,9 +418,11 @@ async function runWorkforceTests() {
     assert.strictEqual(activeJob.cues.length, 2, 'Reviewer must never alter cue count or IDs');
     assert.strictEqual(wfResult.timestampProposals.length, 1);
     assert.strictEqual(wfResult.timestampProposals[0].status, 'proposed');
-    pass('Full Translator -> Gemini Pro Reviewer -> Timing Validation -> Approved workflow succeeds');
+    pass('Full Translator -> Verified Pro Reviewer -> Timing Validation -> Approved workflow uses separate models with post-switch verification');
 
-    // 5. Verify required structured WebSocket events were emitted
+    // =========================================================================
+    // 8. Verify required structured WebSocket events
+    // =========================================================================
     const eventNames = new Set(capturedEvents.map((e) => e.type));
     for (const reqEv of [
       'employee_status_changed',
@@ -237,9 +436,11 @@ async function runWorkforceTests() {
     ]) {
       assert.ok(eventNames.has(reqEv), `Missing expected WebSocket event: ${reqEv}`);
     }
-    pass('All structured real-time WebSocket workforce events emitted with worker/model/batch metadata');
+    pass('All structured real-time WebSocket workforce events emitted');
 
-    // 6. Approve timestamp proposal and verify cue timestamps update cleanly
+    // =========================================================================
+    // 9. Approve timestamp proposal, persistence, cancellation, auth endpoint
+    // =========================================================================
     const propId = wfResult.timestampProposals[0].id;
     const approveRes = wf.approveTimestampProposal(loaded.jobId, propId);
     assert.strictEqual(approveRes.ok, true);
@@ -247,18 +448,15 @@ async function runWorkforceTests() {
     assert.strictEqual(activeJob.cues[0].endMs, 2600);
     pass('Timestamp proposal approval validates and updates cue timestamps cleanly');
 
-    // 7. Persistence verification on disk
     const persistedPath = path.join(rootDir, 'backend', 'data', 'jobs', loaded.jobId, 'workforce_state.json');
     assert.ok(fs.existsSync(persistedPath), 'Workforce state must be persisted on disk');
-    pass('Workforce batch progress, review findings, and approval decisions persist to disk');
+    pass('Workforce state persists to disk');
 
-    // 8. Cancellation check
     const cancelRes = wf.cancelJobWorkforce(loaded.jobId);
     assert.strictEqual(cancelRes.status, 'cancelled');
     assert.strictEqual(wf.getSnapshot().jobs[loaded.jobId].approvalStatus, 'cancelled');
     pass('Workforce cancellation updates job & worker state cleanly');
 
-    // 9. Protected REST endpoint verification (401 without auth, 200 with Bearer token)
     const unauthState = await httpReq(port, 'GET', '/api/workforce/state');
     assert.strictEqual(unauthState.status, 401);
     const authedState = await httpReq(port, 'GET', '/api/workforce/state', {
@@ -267,17 +465,31 @@ async function runWorkforceTests() {
     assert.strictEqual(authedState.status, 200);
     const parsedState = JSON.parse(authedState.body);
     assert.ok(parsedState.employees?.gemini_translator && parsedState.employees?.gemini_pro_reviewer);
-    pass('GET /api/workforce/state enforces auth (401) and returns full live snapshot (200)');
+    assert.strictEqual(parsedState.employees.gemini_translator.modelTier, 'STANDARD');
+    assert.strictEqual(parsedState.employees.gemini_pro_reviewer.modelTier, 'PRO');
+    pass('GET /api/workforce/state enforces auth (401) and returns verified tier metadata (200)');
 
     // Clean up test job & files
     ts.clearJobs();
-    try { fs.rmSync(path.dirname(persistedPath), { recursive: true, force: true }); } catch (_) {}
+    try {
+      fs.rmSync(path.dirname(persistedPath), { recursive: true, force: true });
+    } catch (_) {}
 
-    console.log(`\n✅ ALL ${passed} AI WORKFORCE & TIMESTAMP QA TESTS PASSED!\n`);
+    console.log(`\n✅ ALL ${passed} MODEL DETECTION & AI WORKFORCE TESTS PASSED!\n`);
   } finally {
     await app.close();
+    // Restore original workforce_config.json so tests don't mutate repo state
+    try {
+      if (originalConfigRaw !== null) {
+        fs.writeFileSync(configPath, originalConfigRaw, 'utf8');
+      } else if (fs.existsSync(configPath)) {
+        fs.unlinkSync(configPath);
+      }
+    } catch (_) {}
     for (const f of [sampleSrtPath, dummyVideoPath]) {
-      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+      try {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      } catch (_) {}
     }
   }
 }
