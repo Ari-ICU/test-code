@@ -124,7 +124,13 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.loadPersistedJobStatesFromDisk();
     this.translationService.onJobProgressListeners.push((job: any) => this.syncFromTranslationJob(job));
     this.browserService.onBrowserReadyListeners.push((accountId: string) => {
-      if (accountId === 'acc_primary' && this.activeJobRuns.size === 0 && !this.isAutoMonitorDisabled()) {
+      if (
+        accountId === 'acc_primary' &&
+        this.activeJobRuns.size === 0 &&
+        !this.isAutoMonitorDisabled() &&
+        !this.browserService.isAccountBusy('acc_primary') &&
+        Date.now() - this.lastFullDetectionMs > 15000
+      ) {
         this.detectAndApply({ refresh: true }).catch(() => {});
       }
     });
@@ -172,8 +178,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (this.activeJobRuns.size > 0 || this.accountDetectionService.isCurrentlyDetecting()) {
       return;
     }
-    const ctrl = this.browserService.getController('acc_primary');
-    if (ctrl?.isProcessingQueue) return;
+    if (this.browserService.isAccountBusy('acc_primary')) return;
 
     const now = Date.now();
     const staleMs = 5 * 60 * 1000;
@@ -219,12 +224,38 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if (this.translatorWorkers.length === 0) {
         this.syncTranslatorPoolFromAccounts();
       }
+      const msgText = String(job.message || '').trim();
+      const accountMatch = msgText.match(/\[Account:\s*([^\]]+)\]/i);
+      const mentionedEmail = accountMatch ? accountMatch[1].trim().toLowerCase() : null;
+
       for (const w of this.translatorWorkers) {
         if (w.connectionStatus === 'connected') {
+          const workerCtrl = this.browserService.getController(w.accountId);
+          const workerBusy = this.browserService.isAccountBusy(w.accountId);
+          const ownAction =
+            workerBusy && workerCtrl?.currentAction && workerCtrl.currentAction !== 'Idle'
+              ? String(workerCtrl.currentAction)
+              : null;
+
           w.status = 'WORKING';
           w.progress = pct;
           w.completedCount = Math.ceil(translatedCount / Math.max(1, this.translatorWorkers.length));
-          w.currentTask = job.message || `Translating ${job.fileName || 'video'}...`;
+
+          if (ownAction) {
+            w.currentTask = ownAction;
+          } else if (mentionedEmail) {
+            // Only display a specific [Account: email] message on the matching worker card
+            const workerEmailPrefix = (w.emailMasked || '').split('*')[0].toLowerCase();
+            const isLikelyMatch =
+              workerEmailPrefix.length > 0 && mentionedEmail.startsWith(workerEmailPrefix) && workerBusy;
+            w.currentTask = isLikelyMatch
+              ? msgText
+              : workerBusy
+              ? `Translating ${job.fileName || 'video'} (${pct}%)...`
+              : `Ready for next audio clip (${pct}%)`;
+          } else {
+            w.currentTask = msgText || `Translating ${job.fileName || 'video'}...`;
+          }
           w.lastActivity = nowIso;
           w.lastError = null;
         }

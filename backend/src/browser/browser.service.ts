@@ -78,6 +78,7 @@ export class BrowserService {
   private rrIndex = 0;
   private readonly accountModelCaches = new Map<string, AccountModelCacheEntry>();
   private readonly inFlightSwitches = new Map<string, Promise<ModelSwitchResult>>();
+  private readonly inFlightByAccount = new Map<string, number>();
   private readonly failedAccounts = new Set<string>();
   public readonly onBrowserReadyListeners: Array<(accountId: string) => void> = [];
 
@@ -135,6 +136,9 @@ export class BrowserService {
   }
 
   public setAccountInFlight(accountId: string, delta: number) {
+    const nextInFlight = Math.max(0, (this.inFlightByAccount.get(accountId) || 0) + delta);
+    this.inFlightByAccount.set(accountId, nextInFlight);
+
     const storagePath = path.join(this.rootDir, 'data', 'accounts.json');
     try {
       if (!fs.existsSync(storagePath)) return;
@@ -146,6 +150,15 @@ export class BrowserService {
         this.wsHub.broadcast('accounts_updated', { accountId, inFlight: target.inFlight });
       }
     } catch (_) {}
+  }
+
+  public isAccountBusy(accountId: string): boolean {
+    const ctrl = this.controllers.get(accountId);
+    return (
+      (this.inFlightByAccount.get(accountId) || 0) > 0 ||
+      Boolean(ctrl?.isProcessingQueue) ||
+      ctrl?.status === 'busy'
+    );
   }
 
   public getAccountCache(accountId: string): AccountModelCacheEntry | null {
@@ -586,6 +599,26 @@ export class BrowserService {
         verifiedAt: null,
         fallbackSuggestions: STATIC_FALLBACK_SUGGESTIONS
       };
+    }
+
+    // Never click the live model picker while this account is actively uploading/translating.
+    // Doing so interrupts active Gemini chats and causes false UNAVAILABLE / Discovery: NONE drops.
+    if (this.isAccountBusy(accountId)) {
+      if (existingCache && existingCache.models.length > 0) {
+        return {
+          models: existingCache.models.map((m) => ({
+            ...m,
+            verificationSource: 'CACHE' as const
+          })),
+          allModels: existingCache.allModels.map((m) => ({
+            ...m,
+            verificationSource: 'CACHE' as const
+          })),
+          currentModel: existingCache.selectedModel,
+          source: 'cache',
+          verifiedAt: existingCache.lastVerifiedAt
+        };
+      }
     }
 
     if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
