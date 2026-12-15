@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   Activity,
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
+  ExternalLink,
   Layers,
   Play,
   RefreshCw,
@@ -392,6 +394,14 @@ export function StudioWorkforcePanel({
           )}
         </div>
         <div className="flex items-center gap-1">
+          <Link
+            href="/workforce"
+            title="Open Full Animated AI Workforce Office Page"
+            className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[10px] font-medium text-amber-300"
+          >
+            <ExternalLink className="w-3 h-3" />
+            Office
+          </Link>
           <button
             type="button"
             onClick={onVerifyModels}

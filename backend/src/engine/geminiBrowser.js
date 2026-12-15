@@ -1425,10 +1425,15 @@ class GeminiBrowserController extends EventEmitter {
       if (!verified) {
         // Dismiss any upgrade/upsell modal that may have opened when clicking an unavailable model
         await this.page.evaluate(() => {
-          const btn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, mat-dialog-container button')).find(
-            (b) => /^(not now|dismiss|close|cancel)$/i.test((b.innerText || '').trim())
+          const btn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, mat-dialog-container button, button')).find(
+            (b) => /^(not now|no thanks|dismiss|close|cancel)$/i.test((b.innerText || '').trim())
           );
-          if (btn) btn.click();
+          if (btn) {
+            btn.click();
+            return;
+          }
+          const backdrop = document.querySelector('.cdk-overlay-backdrop');
+          if (backdrop) backdrop.click();
         }).catch(() => {});
         await this.pressEscape();
         await this.page.waitForTimeout(200);

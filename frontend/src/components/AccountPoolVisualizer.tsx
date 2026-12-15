@@ -179,6 +179,12 @@ export default function AccountPoolVisualizer() {
             >
               Translate
             </Link>
+            <Link
+              href="/workforce"
+              className="px-2.5 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] transition-colors"
+            >
+              AI Workforce
+            </Link>
             <span className="px-2.5 py-1 rounded-md bg-white/[0.08] text-white font-medium">
               Accounts
             </span>

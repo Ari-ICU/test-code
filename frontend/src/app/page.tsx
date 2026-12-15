@@ -1937,6 +1937,12 @@ export default function DashboardPage() {
               Workspace
             </span>
             <Link
+              href="/workforce"
+              className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+            >
+              AI Workforce
+            </Link>
+            <Link
               href="/accounts"
               className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
             >

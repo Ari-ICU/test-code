@@ -1423,6 +1423,7 @@ export class WorkforceService {
 
         const rawReview = await exec.enqueuePrompt(reviewPrompt, {
           model: reviewerModel,
+          accountId: 'acc_primary',
           statusLabel: `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
         });
 

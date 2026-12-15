@@ -362,7 +362,16 @@ export class BrowserService {
     const readyWorkers = this.getReadyWorkers();
     for (const w of readyWorkers) {
       const ctrl = w.controller;
-      if (ctrl && typeof ctrl.getAvailableModels === 'function' && ctrl.page && !ctrl.page.isClosed()) {
+      if (!ctrl || typeof ctrl.getAvailableModels !== 'function') continue;
+
+      // Auto-attach to an already-running Chrome CDP session if page is not attached yet
+      if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
+        try {
+          await ctrl.refreshAuthStatus();
+        } catch (_) {}
+      }
+
+      if (ctrl.page && !ctrl.page.isClosed()) {
         try {
           const result = await ctrl.getAvailableModels();
           if (result && Array.isArray(result.models) && result.models.length > 0) {
