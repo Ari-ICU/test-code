@@ -25,10 +25,46 @@ interface EmployeeDeskProps {
   employee?: EmployeeCardData;
   variant: 'translator' | 'reviewer';
   accountSubtitle?: string | null;
+  accountPlan?: string | null;
+  accountPlanVerified?: boolean;
   compact?: boolean;
 }
 
-function EmployeeDesk({ employee, variant, accountSubtitle, compact = false }: EmployeeDeskProps) {
+function resolveDisplayTierLabel(
+  tier: ModelTier,
+  modelValue: string | null | undefined,
+  accountPlan?: string | null,
+  accountPlanVerified?: boolean
+): { label: string; styleTier: ModelTier } {
+  if (tier === 'PRO') return { label: 'PRO', styleTier: 'PRO' };
+  const isAuto = String(modelValue || '').trim().toLowerCase() === 'auto';
+  if (isAuto) return { label: 'FREE', styleTier: 'STANDARD' };
+  if (tier === 'STANDARD') return { label: 'FREE', styleTier: 'STANDARD' };
+  if (accountPlanVerified && accountPlan) {
+    switch (accountPlan) {
+      case 'GOOGLE_AI_ULTRA':
+        return { label: 'ULTRA', styleTier: 'PRO' };
+      case 'GOOGLE_AI_PRO':
+        return { label: 'PRO', styleTier: 'PRO' };
+      case 'GOOGLE_AI_PLUS':
+        return { label: 'PLUS', styleTier: 'STANDARD' };
+      case 'WORKSPACE_OR_ORGANIZATION':
+        return { label: 'WORKSPACE', styleTier: 'STANDARD' };
+      case 'FREE':
+        return { label: 'FREE', styleTier: 'STANDARD' };
+    }
+  }
+  return { label: 'UNKNOWN', styleTier: 'UNKNOWN' };
+}
+
+function EmployeeDesk({
+  employee,
+  variant,
+  accountSubtitle,
+  accountPlan,
+  accountPlanVerified,
+  compact = false
+}: EmployeeDeskProps) {
   const isTranslator = variant === 'translator';
   const status = employee?.status || 'IDLE';
   const tier: ModelTier = employee?.modelTier || 'UNKNOWN';
@@ -81,6 +117,12 @@ function EmployeeDesk({ employee, variant, accountSubtitle, compact = false }: E
   const displayName = employee?.name || (isTranslator ? 'Gemini Translator' : 'Gemini Pro Reviewer');
   const displayRole = employee?.role || (isTranslator ? 'Translator' : 'Senior QA Reviewer');
   const displayModel = employee?.actualModelName || employee?.actualModel || (isTranslator ? 'Not verified' : 'Unavailable');
+  const tierBadge = resolveDisplayTierLabel(
+    tier,
+    employee?.actualModel || employee?.actualModelName,
+    accountPlan,
+    accountPlanVerified
+  );
 
   return (
     <div
@@ -392,8 +434,8 @@ function EmployeeDesk({ employee, variant, accountSubtitle, compact = false }: E
           <span className="font-mono text-zinc-100 bg-[#181b23] px-1.5 py-0.5 rounded border border-[#262b36]">
             {displayModel}
           </span>
-          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tier, isExplicitFallback)}`}>
-            {tier}
+          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(tierBadge.styleTier, false)}`}>
+            {tierBadge.label}
           </span>
           <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(verSource)}`}>
             {verSource}
@@ -454,6 +496,8 @@ interface WorkforceOfficeSceneProps {
   translatorWorkers?: TranslatorPoolMemberData[];
   reviewer?: EmployeeCardData;
   reviewerAccountSubtitle?: string | null;
+  reviewerAccountPlan?: string | null;
+  reviewerAccountPlanVerified?: boolean;
   activeBatchCount?: number;
   approvedBatchCount?: number;
 }
@@ -463,6 +507,8 @@ export function WorkforceOfficeScene({
   translatorWorkers,
   reviewer,
   reviewerAccountSubtitle,
+  reviewerAccountPlan,
+  reviewerAccountPlanVerified,
   activeBatchCount = 0,
   approvedBatchCount = 0
 }: WorkforceOfficeSceneProps) {
@@ -569,6 +615,8 @@ export function WorkforceOfficeScene({
                   employee={cardEmployee}
                   variant="translator"
                   accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
+                  accountPlan={w.plan}
+                  accountPlanVerified={w.planVerified}
                   compact
                 />
               );
@@ -635,37 +683,41 @@ export function WorkforceOfficeScene({
                   strokeOpacity={translator2Working ? 0.9 : 0.45}
                   strokeDasharray="5 4"
                 />
-                {/* Moving packet along Branch 1 */}
-                <motion.circle
-                  cx={6}
-                  cy={95}
-                  r={translator1Working ? 4.5 : 3}
-                  fill={translator1Working ? '#60a5fa' : '#34d399'}
-                  animate={{
-                    cx: [6, 36, 54, 75],
-                    cy: [95, 115, 165, 190],
-                    opacity: [0.2, 1, 1, 0.2]
-                  }}
-                  transition={{ duration: translator1Working ? 1.3 : 2.8, repeat: Infinity, ease: 'easeInOut' }}
-                />
-                {/* Moving packet along Branch 2 */}
-                <motion.circle
-                  cx={6}
-                  cy={285}
-                  r={translator2Working ? 4.5 : 3}
-                  fill={translator2Working ? '#60a5fa' : '#34d399'}
-                  animate={{
-                    cx: [6, 36, 54, 75],
-                    cy: [285, 265, 215, 190],
-                    opacity: [0.2, 1, 1, 0.2]
-                  }}
-                  transition={{
-                    duration: translator2Working ? 1.3 : 2.8,
-                    delay: 0.7,
-                    repeat: Infinity,
-                    ease: 'easeInOut'
-                  }}
-                />
+                {/* Moving packet along Branch 1 — animates live while Translator #1 is WORKING */}
+                {translator1Working && (
+                  <motion.circle
+                    cx={6}
+                    cy={95}
+                    r={4.5}
+                    fill="#60a5fa"
+                    animate={{
+                      cx: [6, 36, 54, 75],
+                      cy: [95, 115, 165, 190],
+                      opacity: [0.3, 1, 1, 0.3]
+                    }}
+                    transition={{ duration: 1.1, repeat: Infinity, ease: 'easeInOut' }}
+                  />
+                )}
+                {/* Moving packet along Branch 2 — animates live while Translator #2 is WORKING */}
+                {translator2Working && (
+                  <motion.circle
+                    cx={6}
+                    cy={285}
+                    r={4.5}
+                    fill="#60a5fa"
+                    animate={{
+                      cx: [6, 36, 54, 75],
+                      cy: [285, 265, 215, 190],
+                      opacity: [0.3, 1, 1, 0.3]
+                    }}
+                    transition={{
+                      duration: 1.1,
+                      delay: 0.45,
+                      repeat: Infinity,
+                      ease: 'easeInOut'
+                    }}
+                  />
+                )}
               </>
             ) : (
               <>
@@ -678,14 +730,16 @@ export function WorkforceOfficeScene({
                   strokeOpacity={translator1Working ? 0.9 : 0.5}
                   strokeDasharray="5 4"
                 />
-                <motion.circle
-                  cx={6}
-                  cy={190}
-                  r={translator1Working ? 4.5 : 3}
-                  fill={translator1Working ? '#60a5fa' : '#34d399'}
-                  animate={{ cx: [6, 75], opacity: [0.2, 1, 0.2] }}
-                  transition={{ duration: translator1Working ? 1.2 : 2.6, repeat: Infinity, ease: 'easeInOut' }}
-                />
+                {translator1Working && (
+                  <motion.circle
+                    cx={6}
+                    cy={190}
+                    r={4.5}
+                    fill="#60a5fa"
+                    animate={{ cx: [6, 75], opacity: [0.3, 1, 0.3] }}
+                    transition={{ duration: 1.0, repeat: Infinity, ease: 'easeInOut' }}
+                  />
+                )}
               </>
             )}
 
@@ -698,14 +752,16 @@ export function WorkforceOfficeScene({
               strokeOpacity={handoffActive ? 0.95 : 0.55}
               markerEnd="url(#arrow-forward)"
             />
-            <motion.circle
-              cx={78}
-              cy={190}
-              r={handoffActive ? 4.5 : 3}
-              fill={reviewerWorking ? '#c084fc' : '#fbbf24'}
-              animate={{ cx: [78, 138], opacity: [0.2, 1, 0.2] }}
-              transition={{ duration: handoffActive ? 1.2 : 2.6, delay: 0.4, repeat: Infinity, ease: 'easeInOut' }}
-            />
+            {handoffActive && (
+              <motion.circle
+                cx={78}
+                cy={190}
+                r={4.5}
+                fill={reviewerWorking ? '#c084fc' : '#fbbf24'}
+                animate={{ cx: [78, 138], opacity: [0.3, 1, 0.3] }}
+                transition={{ duration: 1.0, delay: 0.25, repeat: Infinity, ease: 'easeInOut' }}
+              />
+            )}
 
             {/* Subtle Return Feedback Line (QA Corrections / Recheck) */}
             <path
@@ -758,6 +814,8 @@ export function WorkforceOfficeScene({
           employee={reviewer}
           variant="reviewer"
           accountSubtitle={reviewerAccountSubtitle}
+          accountPlan={reviewerAccountPlan}
+          accountPlanVerified={reviewerAccountPlanVerified}
         />
       </div>
     </div>

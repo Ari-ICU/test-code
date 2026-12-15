@@ -215,6 +215,20 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (job.status === 'running' || job.status === 'starting') {
       const prevPct = this.employees.gemini_translator.progress;
       const prevCount = this.employees.gemini_translator.completedCount;
+      const nowIso = new Date().toISOString();
+      if (this.translatorWorkers.length === 0) {
+        this.syncTranslatorPoolFromAccounts();
+      }
+      for (const w of this.translatorWorkers) {
+        if (w.connectionStatus === 'connected') {
+          w.status = 'WORKING';
+          w.progress = pct;
+          w.completedCount = Math.ceil(translatedCount / Math.max(1, this.translatorWorkers.length));
+          w.currentTask = job.message || `Translating ${job.fileName || 'video'}...`;
+          w.lastActivity = nowIso;
+          w.lastError = null;
+        }
+      }
       this.updateEmployee(
         'gemini_translator',
         {
@@ -241,6 +255,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (job.status === 'completed') {
+      const nowIso = new Date().toISOString();
+      for (const w of this.translatorWorkers) {
+        if (w.status === 'WORKING') {
+          w.status = 'COMPLETED';
+          w.progress = 100;
+          w.currentTask = `Completed — ready for Pro review`;
+          w.lastActivity = nowIso;
+        }
+      }
       this.updateEmployee(
         'gemini_translator',
         {
@@ -284,6 +307,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (job.status === 'error') {
+      const nowIso = new Date().toISOString();
+      for (const w of this.translatorWorkers) {
+        if (w.status === 'WORKING') {
+          w.status = 'ERROR';
+          w.currentTask = 'Translation failed';
+          w.lastError = job.message || 'Translation failed';
+          w.lastActivity = nowIso;
+        }
+      }
       this.updateEmployee(
         'gemini_translator',
         {
@@ -298,6 +330,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (job.status === 'cancelled') {
+      const nowIso = new Date().toISOString();
+      for (const w of this.translatorWorkers) {
+        if (w.status === 'WORKING') {
+          w.status = 'PAUSED';
+          w.currentTask = 'Stopped by user';
+          w.lastActivity = nowIso;
+        }
+      }
       this.updateEmployee(
         'gemini_translator',
         {

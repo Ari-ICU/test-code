@@ -146,6 +146,13 @@ export default function WorkforcePage() {
     const timer = setInterval(fetchState, 4000);
 
     let ws: WebSocket | null = null;
+    let lastWsFetch = 0;
+    const scheduleFetch = () => {
+      const now = Date.now();
+      if (now - lastWsFetch < 250) return;
+      lastWsFetch = now;
+      fetchState();
+    };
     try {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${window.location.host}/ws`);
@@ -155,13 +162,17 @@ export default function WorkforcePage() {
           if (
             msg?.type &&
             (msg.type === 'workforce_detection_updated' ||
+              msg.type === 'workforce_diagnostic' ||
+              msg.type === 'job_progress' ||
+              msg.type === 'accounts_updated' ||
+              msg.type === 'browser_status' ||
               msg.type.startsWith('employee_') ||
               msg.type.includes('batch') ||
               msg.type === 'timestamp_issue_found' ||
               msg.type === 'qa_approval_updated' ||
               msg.type === 'models_updated')
           ) {
-            fetchState();
+            scheduleFetch();
           }
         } catch (_) {}
       };
@@ -424,6 +435,8 @@ export default function WorkforcePage() {
                 ? `${detection.account.emailMasked} (${detection.account.planLabel})`
                 : null
             }
+            reviewerAccountPlan={detection?.account?.plan || null}
+            reviewerAccountPlanVerified={Boolean(detection?.account?.planVerified)}
             activeBatchCount={jobState?.batches?.length || 0}
             approvedBatchCount={approvedBatches}
           />
@@ -737,11 +750,40 @@ export default function WorkforcePage() {
                             </span>
                           ) : (
                             <>
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(m.tier)}`}
-                              >
-                                {m.tier || 'UNKNOWN'}
-                              </span>
+                              {(() => {
+                                const isAuto = m.value === 'auto';
+                                const plan = detection?.account?.plan;
+                                const planVer = Boolean(detection?.account?.planVerified);
+                                const label =
+                                  m.tier === 'PRO'
+                                    ? 'PRO'
+                                    : isAuto || m.tier === 'STANDARD'
+                                    ? 'FREE'
+                                    : planVer && plan === 'GOOGLE_AI_ULTRA'
+                                    ? 'ULTRA'
+                                    : planVer && plan === 'GOOGLE_AI_PRO'
+                                    ? 'PRO'
+                                    : planVer && plan === 'GOOGLE_AI_PLUS'
+                                    ? 'PLUS'
+                                    : planVer && plan === 'WORKSPACE_OR_ORGANIZATION'
+                                    ? 'WORKSPACE'
+                                    : planVer && plan === 'FREE'
+                                    ? 'FREE'
+                                    : 'UNKNOWN';
+                                const badgeTier =
+                                  label === 'PRO' || label === 'ULTRA'
+                                    ? 'PRO'
+                                    : label === 'FREE' || label === 'PLUS' || label === 'WORKSPACE'
+                                    ? 'STANDARD'
+                                    : 'UNKNOWN';
+                                return (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getTierBadgeClasses(badgeTier)}`}
+                                  >
+                                    {label}
+                                  </span>
+                                );
+                              })()}
                               <span
                                 className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
                               >
