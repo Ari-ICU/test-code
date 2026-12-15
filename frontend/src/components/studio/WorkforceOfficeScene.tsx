@@ -476,97 +476,290 @@ export function WorkforceOfficeScene({
 
   const handoffActive = anyTranslatorWorking || reviewer?.status === 'REVIEWING';
 
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_auto_1fr] gap-4 items-stretch">
-      {/* Left: One Animated Translator Desk per Connected Free Account */}
-      {hasMultipleTranslators && pool ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {pool.map((w) => {
-            const cardEmployee: EmployeeCardData = {
-              workerId: 'gemini_translator',
-              name: w.workerName,
-              role: `Translator (${w.planLabel})`,
-              configuredModel: w.actualModel || 'auto',
-              actualModel: w.actualModel,
-              actualModelName: w.actualModelName,
-              modelTier: w.modelTier,
-              verificationSource: w.verificationSource,
-              verifiedAt: w.lastActivity,
-              isExplicitFallback: false,
-              connectionStatus: w.connectionStatus,
-              status: w.status,
-              currentTask: w.currentTask,
-              currentJobId: translator?.currentJobId || null,
-              currentBatchIndex: w.currentBatchIndex,
-              totalBatches: w.totalBatches,
-              progress: w.progress,
-              completedCount: w.completedCount,
-              failedCount: w.failedCount,
-              approvedLines: 0,
-              rejectedLines: 0,
-              correctedLines: 0,
-              timestampIssuesFound: 0,
-              lastActivity: w.lastActivity,
-              lastError: w.lastError,
-              unavailableReason: null
-            };
-            return (
-              <EmployeeDesk
-                key={w.accountId}
-                employee={cardEmployee}
-                variant="translator"
-                accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
-                compact
-              />
-            );
-          })}
-        </div>
-      ) : (
-        <EmployeeDesk
-          employee={translator}
-          variant="translator"
-          accountSubtitle={pool?.[0] ? `${pool[0].emailMasked} :${pool[0].debugPort}` : null}
-        />
-      )}
+  const translator1Working = Boolean(pool?.[0]?.status === 'WORKING') || (!hasMultipleTranslators && translator?.status === 'WORKING');
+  const translator2Working = Boolean(pool?.[1]?.status === 'WORKING');
+  const reviewerWorking = reviewer?.status === 'REVIEWING';
+  const hasApproved = approvedBatchCount > 0;
 
-      {/* Animated Handoff Conveyor between Translator Desks and Pro Reviewer Desk */}
-      <div className="flex lg:flex-col items-center justify-center gap-2 py-2 lg:py-0 lg:px-1">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 text-center">
-          Batch Handoff
-        </div>
-        <div className="relative w-36 h-8 lg:w-16 lg:h-32 rounded-full bg-[#12141a] border border-[#262b36] flex items-center justify-center overflow-hidden">
-          <div className="absolute inset-x-3 h-px lg:inset-x-auto lg:inset-y-3 lg:w-px bg-[#2c3344]" />
-          <motion.div
-            className={`relative z-10 w-7 h-7 rounded-full border flex items-center justify-center shadow-lg ${
-              handoffActive
-                ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
-                : 'bg-[#1a1e29] border-[#2e3445] text-zinc-500'
+  return (
+    <div className="space-y-3">
+      {/* Easy-to-Read Pipeline Communication Strip */}
+      <div className="rounded-lg bg-[#12141a] border border-[#232732] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
+              anyTranslatorWorking
+                ? 'bg-blue-500/15 text-blue-300 border-blue-500/40'
+                : 'bg-[#181b23] text-emerald-300 border-emerald-500/30'
             }`}
-            animate={
-              handoffActive
-                ? {
-                    x: [0, 0],
-                    y: [-24, 24, -24],
-                    scale: [0.92, 1.08, 0.92]
-                  }
-                : { y: 0, scale: 1 }
-            }
-            transition={{ duration: 2.2, repeat: handoffActive ? Infinity : 0, ease: 'easeInOut' }}
           >
-            <FileText className="w-3.5 h-3.5" />
-          </motion.div>
+            <span className={`w-1.5 h-1.5 rounded-full ${anyTranslatorWorking ? 'bg-blue-400 animate-pulse' : 'bg-emerald-400'}`} />
+            1. {hasMultipleTranslators ? `${pool!.length} Translators (Free · Auto)` : 'Translator'}
+          </span>
+          <span className="text-zinc-500 font-mono">── draft cues ──▶</span>
+          <span
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
+              reviewerWorking
+                ? 'bg-purple-500/20 text-purple-200 border-purple-500/45'
+                : reviewer?.actualModel
+                ? 'bg-[#181b23] text-purple-300 border-purple-500/30'
+                : 'bg-[#181b23] text-red-300 border-red-500/30'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${reviewerWorking ? 'bg-purple-400 animate-pulse' : reviewer?.actualModel ? 'bg-purple-400' : 'bg-red-400'}`} />
+            2. Pro Reviewer ({reviewer?.actualModelName || 'Unavailable'})
+          </span>
+          <span className="text-zinc-500 font-mono">── QA &amp; timing ──▶</span>
+          <span
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium ${
+              hasApproved
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                : 'bg-[#181b23] text-zinc-400 border-[#2a2e37]'
+            }`}
+          >
+            3. Approved ({approvedBatchCount}/{activeBatchCount})
+          </span>
         </div>
-        <div className="text-[10px] font-mono text-zinc-500 text-center">
-          {approvedBatchCount}/{activeBatchCount} QA
-        </div>
+        <span className="text-[10px] text-zinc-500">
+          {anyTranslatorWorking
+            ? 'Translators sending Khmer drafts to Reviewer...'
+            : reviewerWorking
+            ? 'Pro Reviewer checking Khmer quality & timing...'
+            : 'Ready — parallel Free Translators feed Pro Reviewer'}
+        </span>
       </div>
 
-      {/* Right: Gemini Pro Reviewer Desk */}
-      <EmployeeDesk
-        employee={reviewer}
-        variant="reviewer"
-        accountSubtitle={reviewerAccountSubtitle}
-      />
+      {/* Main Office Floor: Translator Desk(s) ──[Animated Communication Lines]──▶ Pro Reviewer Desk */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_150px_1fr] gap-3 items-stretch">
+        {/* Left: One Animated Translator Office per Connected Free Account */}
+        {hasMultipleTranslators && pool ? (
+          <div className="grid grid-cols-1 gap-3">
+            {pool.map((w) => {
+              const cardEmployee: EmployeeCardData = {
+                workerId: 'gemini_translator',
+                name: w.workerName,
+                role: `Translator (${w.planLabel})`,
+                configuredModel: w.actualModel || 'auto',
+                actualModel: w.actualModel,
+                actualModelName: w.actualModelName,
+                modelTier: w.modelTier,
+                verificationSource: w.verificationSource,
+                verifiedAt: w.lastActivity,
+                isExplicitFallback: false,
+                connectionStatus: w.connectionStatus,
+                status: w.status,
+                currentTask: w.currentTask,
+                currentJobId: translator?.currentJobId || null,
+                currentBatchIndex: w.currentBatchIndex,
+                totalBatches: w.totalBatches,
+                progress: w.progress,
+                completedCount: w.completedCount,
+                failedCount: w.failedCount,
+                approvedLines: 0,
+                rejectedLines: 0,
+                correctedLines: 0,
+                timestampIssuesFound: 0,
+                lastActivity: w.lastActivity,
+                lastError: w.lastError,
+                unavailableReason: null
+              };
+              return (
+                <EmployeeDesk
+                  key={w.accountId}
+                  employee={cardEmployee}
+                  variant="translator"
+                  accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
+                  compact
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <EmployeeDesk
+            employee={translator}
+            variant="translator"
+            accountSubtitle={pool?.[0] ? `${pool[0].emailMasked} :${pool[0].debugPort}` : null}
+          />
+        )}
+
+        {/* Center: Visual Animated Communication Lines (Merges Translator #1 & #2 -> Handoff Hub -> Pro Reviewer) */}
+        <div className="hidden lg:flex flex-col items-center justify-center relative select-none">
+          <svg
+            viewBox="0 0 150 380"
+            className="w-full h-full min-h-[260px]"
+            role="img"
+            aria-label="Communication flow from Translators to Pro Reviewer"
+          >
+            <defs>
+              <marker
+                id="arrow-forward"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill={reviewerWorking ? '#c084fc' : '#f59e0b'} />
+              </marker>
+              <marker
+                id="arrow-feedback"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="4.5"
+                markerHeight="4.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#71717a" />
+              </marker>
+            </defs>
+
+            {hasMultipleTranslators ? (
+              <>
+                {/* Branch 1: Translator #1 (top-left) -> Hub (center) */}
+                <path
+                  d="M 4 95 C 48 95, 42 190, 75 190"
+                  fill="none"
+                  stroke={translator1Working ? '#3b82f6' : '#10b981'}
+                  strokeWidth={translator1Working ? 2.6 : 1.8}
+                  strokeOpacity={translator1Working ? 0.9 : 0.45}
+                  strokeDasharray="5 4"
+                />
+                {/* Branch 2: Translator #2 (bottom-left) -> Hub (center) */}
+                <path
+                  d="M 4 285 C 48 285, 42 190, 75 190"
+                  fill="none"
+                  stroke={translator2Working ? '#3b82f6' : '#10b981'}
+                  strokeWidth={translator2Working ? 2.6 : 1.8}
+                  strokeOpacity={translator2Working ? 0.9 : 0.45}
+                  strokeDasharray="5 4"
+                />
+                {/* Moving packet along Branch 1 */}
+                <motion.circle
+                  cx={6}
+                  cy={95}
+                  r={translator1Working ? 4.5 : 3}
+                  fill={translator1Working ? '#60a5fa' : '#34d399'}
+                  animate={{
+                    cx: [6, 36, 54, 75],
+                    cy: [95, 115, 165, 190],
+                    opacity: [0.2, 1, 1, 0.2]
+                  }}
+                  transition={{ duration: translator1Working ? 1.3 : 2.8, repeat: Infinity, ease: 'easeInOut' }}
+                />
+                {/* Moving packet along Branch 2 */}
+                <motion.circle
+                  cx={6}
+                  cy={285}
+                  r={translator2Working ? 4.5 : 3}
+                  fill={translator2Working ? '#60a5fa' : '#34d399'}
+                  animate={{
+                    cx: [6, 36, 54, 75],
+                    cy: [285, 265, 215, 190],
+                    opacity: [0.2, 1, 1, 0.2]
+                  }}
+                  transition={{
+                    duration: translator2Working ? 1.3 : 2.8,
+                    delay: 0.7,
+                    repeat: Infinity,
+                    ease: 'easeInOut'
+                  }}
+                />
+              </>
+            ) : (
+              <>
+                {/* Single Translator -> Hub */}
+                <path
+                  d="M 4 190 L 75 190"
+                  fill="none"
+                  stroke={translator1Working ? '#3b82f6' : '#10b981'}
+                  strokeWidth={translator1Working ? 2.6 : 1.8}
+                  strokeOpacity={translator1Working ? 0.9 : 0.5}
+                  strokeDasharray="5 4"
+                />
+                <motion.circle
+                  cx={6}
+                  cy={190}
+                  r={translator1Working ? 4.5 : 3}
+                  fill={translator1Working ? '#60a5fa' : '#34d399'}
+                  animate={{ cx: [6, 75], opacity: [0.2, 1, 0.2] }}
+                  transition={{ duration: translator1Working ? 1.2 : 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                />
+              </>
+            )}
+
+            {/* Main Output Line: Hub -> Pro Reviewer (right) */}
+            <path
+              d="M 75 190 L 142 190"
+              fill="none"
+              stroke={reviewerWorking ? '#a855f7' : '#f59e0b'}
+              strokeWidth={handoffActive ? 2.8 : 2}
+              strokeOpacity={handoffActive ? 0.95 : 0.55}
+              markerEnd="url(#arrow-forward)"
+            />
+            <motion.circle
+              cx={78}
+              cy={190}
+              r={handoffActive ? 4.5 : 3}
+              fill={reviewerWorking ? '#c084fc' : '#fbbf24'}
+              animate={{ cx: [78, 138], opacity: [0.2, 1, 0.2] }}
+              transition={{ duration: handoffActive ? 1.2 : 2.6, delay: 0.4, repeat: Infinity, ease: 'easeInOut' }}
+            />
+
+            {/* Subtle Return Feedback Line (QA Corrections / Recheck) */}
+            <path
+              d="M 142 222 C 110 236, 40 236, 10 222"
+              fill="none"
+              stroke="#52525b"
+              strokeWidth="1.2"
+              strokeDasharray="3 4"
+              markerEnd="url(#arrow-feedback)"
+            />
+            <text x="75" y="246" textAnchor="middle" fill="#71717a" fontSize="8.5" fontFamily="sans-serif">
+              QA Feedback
+            </text>
+
+            {/* Central Draft Handoff Hub */}
+            <circle
+              cx="75"
+              cy="190"
+              r="21"
+              fill="#12141a"
+              stroke={handoffActive ? '#f59e0b' : '#323848'}
+              strokeWidth="1.8"
+            />
+            <text x="75" y="187" textAnchor="middle" fill="#e4e4e7" fontSize="8.5" fontWeight="600" fontFamily="sans-serif">
+              DRAFTS
+            </text>
+            <text x="75" y="199" textAnchor="middle" fill="#a1a1aa" fontSize="8" fontFamily="monospace">
+              {approvedBatchCount}/{activeBatchCount}
+            </text>
+
+            {/* Clear Top Label */}
+            <text x="75" y="156" textAnchor="middle" fill="#a1a1aa" fontSize="8.5" fontWeight="600" fontFamily="sans-serif">
+              HANDOFF ──▶
+            </text>
+          </svg>
+        </div>
+
+        {/* Mobile/Tablet Compact Connector */}
+        <div className="flex lg:hidden items-center justify-center gap-2 py-1 text-[11px] text-zinc-400">
+          <span className="h-px flex-1 bg-emerald-500/30" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#12141a] border border-[#2a2e37] text-amber-300 font-medium">
+            <FileText className="w-3 h-3" />
+            Draft Handoff ({approvedBatchCount}/{activeBatchCount} QA) ↓
+          </span>
+          <span className="h-px flex-1 bg-purple-500/30" />
+        </div>
+
+        {/* Right: Gemini Pro Reviewer Desk */}
+        <EmployeeDesk
+          employee={reviewer}
+          variant="reviewer"
+          accountSubtitle={reviewerAccountSubtitle}
+        />
+      </div>
     </div>
   );
 }
