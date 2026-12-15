@@ -309,30 +309,34 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         },
         `Gemini Translator completed ${translatedCount} lines`
       );
-      if (cues.length > 0 && !this.jobStates.has(job.id)) {
-        const batches = this.buildBatches(cues, Number(job.batchSize) || 20).map((b) => ({
-          ...b,
-          stage: 'translation_completed' as const,
-          translatedCount: b.endCueIndex - b.startCueIndex + 1
-        }));
-        const timingAudit = auditCuesTimestampQa(cues);
-        const state: JobWorkforceState = {
-          jobId: job.id,
-          fileName: job.fileName || job.id,
-          approvalStatus: 'pending',
-          batches,
-          translationFindings: [],
-          timestampIssues: timingAudit.issues,
-          timestampProposals: timingAudit.proposals,
-          updatedAt: new Date().toISOString()
-        };
-        this.persistJobState(state);
-        this.emitEvent('translation_batch_completed', 'gemini_translator', {
-          jobId: job.id,
-          status: 'COMPLETED',
-          progress: 100,
-          message: `${batches.length} batch(es) ready for Gemini Pro Reviewer`
-        });
+      if (cues.length > 0) {
+        const existing = this.jobStates.get(job.id);
+        const existingApproved = existing && existing.approvalStatus === 'approved';
+        if (!existing || (!existingApproved && existing.batches.every((b) => b.stage === 'waiting' || b.stage === 'translating'))) {
+          const batches = this.buildBatches(cues, Number(job.batchSize) || 20).map((b) => ({
+            ...b,
+            stage: 'translation_completed' as const,
+            translatedCount: b.endCueIndex - b.startCueIndex + 1
+          }));
+          const timingAudit = auditCuesTimestampQa(cues);
+          const state: JobWorkforceState = {
+            jobId: job.id,
+            fileName: job.fileName || job.id,
+            approvalStatus: 'pending',
+            batches,
+            translationFindings: [],
+            timestampIssues: timingAudit.issues,
+            timestampProposals: timingAudit.proposals,
+            updatedAt: new Date().toISOString()
+          };
+          this.persistJobState(state);
+          this.emitEvent('translation_batch_completed', 'gemini_translator', {
+            jobId: job.id,
+            status: 'COMPLETED',
+            progress: 100,
+            message: `${batches.length} batch(es) ready for Gemini Pro Reviewer`
+          });
+        }
       }
       return;
     }

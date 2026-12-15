@@ -635,8 +635,12 @@ export function WorkforceOfficeScene({
 
   const anyTranslatorWorking =
     translator?.status === 'WORKING' ||
-    translator?.status === 'COMPLETED' ||
-    Boolean(pool?.some((w) => w.status === 'WORKING' || w.status === 'COMPLETED'));
+    Boolean(pool?.some((w) => w.status === 'WORKING'));
+
+  const anyTranslatorCompleted =
+    !anyTranslatorWorking &&
+    (translator?.status === 'COMPLETED' ||
+      Boolean(pool?.some((w) => w.status === 'COMPLETED')));
 
   const handoffActive = anyTranslatorWorking || reviewer?.status === 'REVIEWING';
 
@@ -705,6 +709,8 @@ export function WorkforceOfficeScene({
             ? 'Translators sending Khmer drafts to Reviewer...'
             : reviewerWorking
             ? 'Reviewer checking Khmer quality & timing...'
+            : anyTranslatorCompleted
+            ? 'Translation complete — click "Review Drafts" to start QA'
             : hasMultipleTranslators
             ? `Ready — ${pool!.length} parallel Translators feed Reviewer`
             : 'Ready — Translator feeds Reviewer'}
