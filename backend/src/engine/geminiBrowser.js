@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -378,7 +379,11 @@ const NON_MODEL_MENU_ITEMS = new Set([
   'manage',
   'close',
   'settings',
-  'help'
+  'help',
+  'lock',
+  'lock_outline',
+  'check',
+  'arrow_right'
 ]);
 
 function maskEmailAddress(rawEmail) {
@@ -1216,11 +1221,14 @@ class GeminiBrowserController extends EventEmitter {
       });
 
       const classified = classifyAccountPlanFromDom(domSignals);
+      const accountKey = domSignals.email
+        ? crypto.createHash('sha256').update(domSignals.email.toLowerCase()).digest('hex').slice(0, 16)
+        : null;
       return {
         signedIn: Boolean(domSignals.signedIn),
         sessionExpired: Boolean(domSignals.sessionExpired),
         emailMasked: maskEmailAddress(domSignals.email),
-        accountKey: domSignals.email ? domSignals.email.toLowerCase() : null,
+        accountKey,
         plan: classified.plan,
         planVerified: classified.planVerified,
         verificationSource: classified.verificationSource,

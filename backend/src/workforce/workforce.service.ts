@@ -34,10 +34,14 @@ import {
   JobWorkforceState,
   TimestampProposal,
   TranslationQaFinding,
+  TranslatorPoolMember,
   WorkforceActivityEntry,
   WorkforceModelConfig,
   WorkforceSnapshot
 } from './workforce.types';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { maskEmailAddress } = require('../engine/geminiBrowser');
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { formatMsToSrtTime, parseBatchTranslationResponse } = require('../engine/subtitleParser');
@@ -97,6 +101,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   };
 
   private employees: Record<EmployeeId, EmployeeState>;
+  private translatorWorkers: TranslatorPoolMember[] = [];
   private jobStates = new Map<string, JobWorkforceState>();
   private activeJobId: string | null = null;
   private activityLog: WorkforceActivityEntry[] = [];
@@ -115,6 +120,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       gemini_translator: this.createInitialEmployee('gemini_translator'),
       gemini_pro_reviewer: this.createInitialEmployee('gemini_pro_reviewer')
     };
+    this.syncTranslatorPoolFromAccounts();
     this.loadPersistedJobStatesFromDisk();
     this.translationService.onJobProgressListeners.push((job: any) => this.syncFromTranslationJob(job));
     this.browserService.onBrowserReadyListeners.push((accountId: string) => {
@@ -127,6 +133,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   private isAutoMonitorDisabled(): boolean {
     return (
       process.env.STUDIO_DISABLE_AUTO_MONITOR === 'true' ||
+      process.env.STUDIO_DISABLE_RATE_LIMIT === 'true' ||
       process.env.NODE_ENV === 'test' ||
       process.env.STUDIO_AUTH_TOKEN?.startsWith('wf-test-') === true
     );
@@ -485,7 +492,83 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /**
+   * Build one Translator employee desk per connected Free Google account
+   * (e.g. 2 Free accounts -> Gemini Translator #1 + Gemini Translator #2).
+   * Falls back to 1 Translator on the primary account if no Free accounts exist.
+   */
+  public syncTranslatorPoolFromAccounts() {
+    const accountsPath = path.join(this.rootDir, 'backend', 'data', 'accounts.json');
+    let accounts: any[] = [];
+    try {
+      if (fs.existsSync(accountsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
+        if (Array.isArray(parsed)) accounts = parsed;
+      }
+    } catch (_) {}
+
+    const activeAccounts = accounts.filter((a) => a && a.id && a.status !== 'cooldown');
+    const freeAccounts = activeAccounts.filter(
+      (a) =>
+        String(a.plan || '').toUpperCase() === 'FREE' ||
+        String(a.tier || '').toUpperCase() === 'FREE'
+    );
+
+    const chosenAccounts = freeAccounts.length > 0 ? freeAccounts : activeAccounts.slice(0, 1);
+    const prevByAccount = new Map(this.translatorWorkers.map((w) => [w.accountId, w]));
+
+    this.translatorWorkers = chosenAccounts.map((acc, idx) => {
+      const prev = prevByAccount.get(acc.id);
+      const isReady = acc.status === 'ready' || acc.status === 'in_flight';
+      const unlockedModels: string[] = Array.isArray(acc.availableModels) ? acc.availableModels : [];
+      const modelName =
+        unlockedModels.find((m) => /^auto$/i.test(m)) ||
+        unlockedModels[0] ||
+        (acc.model && acc.model !== '3.8 Flash' && acc.model !== 'Detecting...' ? acc.model : null) ||
+        this.employees.gemini_translator.actualModelName ||
+        'Auto';
+      const modelSlug = String(modelName || 'auto')
+        .toLowerCase()
+        .replace(/[^a-z0-9.]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+      const isFree =
+        String(acc.plan || '').toUpperCase() === 'FREE' ||
+        String(acc.tier || '').toUpperCase() === 'FREE';
+
+      return {
+        accountId: acc.id,
+        workerName:
+          chosenAccounts.length > 1
+            ? `Gemini Translator #${idx + 1}`
+            : 'Gemini Translator',
+        emailMasked: maskEmailAddress(acc.email) || acc.maskedEmail || acc.id,
+        debugPort: Number(acc.debugPort) || (9223 + idx),
+        plan: acc.plan || (isFree ? 'FREE' : 'UNKNOWN'),
+        planLabel: acc.planLabel || (isFree ? 'Free' : 'Unknown'),
+        planVerified: Boolean(acc.planVerified),
+        actualModel: isReady ? modelSlug : null,
+        actualModelName: isReady ? modelName : null,
+        modelTier: modelSlug === 'auto' ? 'STANDARD' : 'UNKNOWN',
+        verificationSource: acc.lastDetectedAt ? 'LIVE' : this.employees.gemini_translator.verificationSource,
+        connectionStatus: isReady ? 'connected' : 'disconnected',
+        status: prev?.status && prev.status !== 'IDLE' ? prev.status : 'IDLE',
+        currentTask: prev?.currentTask ?? null,
+        currentBatchIndex: prev?.currentBatchIndex ?? null,
+        totalBatches: prev?.totalBatches ?? 0,
+        progress: prev?.progress ?? 0,
+        completedCount: prev?.completedCount ?? 0,
+        failedCount: prev?.failedCount ?? 0,
+        lastActivity: prev?.lastActivity ?? acc.lastDetectedAt ?? null,
+        lastError: prev?.lastError ?? null
+      };
+    });
+  }
+
   public getSnapshot(): WorkforceSnapshot {
+    if (this.translatorWorkers.length === 0) {
+      this.syncTranslatorPoolFromAccounts();
+    }
     const jobsObj: Record<string, JobWorkforceState> = {};
     for (const [k, v] of this.jobStates.entries()) {
       jobsObj[k] = v;
@@ -495,6 +578,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         gemini_translator: { ...this.employees.gemini_translator },
         gemini_pro_reviewer: { ...this.employees.gemini_pro_reviewer }
       },
+      translatorWorkers: this.translatorWorkers.map((w) => ({ ...w })),
       modelConfig: { ...this.modelConfig },
       discoveredModels: [...this.discoveredModels],
       fallbackSuggestions: [...this.fallbackSuggestions],
@@ -846,6 +930,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    this.syncTranslatorPoolFromAccounts();
     return detection;
   }
 
@@ -1397,14 +1482,36 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       let totalTranslated = 0;
       let totalFailedTrans = 0;
 
-      // ---- STAGE 1: Employee 1 (Gemini Translator) ----
+      // ---- STAGE 1: Employee 1 (Gemini Translator — 1 worker per Free account in parallel) ----
+      this.syncTranslatorPoolFromAccounts();
+      const connectedPoolWorkers =
+        !options.executorOverride && this.translatorWorkers.length > 1
+          ? this.translatorWorkers.filter((w) => w.connectionStatus === 'connected')
+          : [];
+
+      const activeWorkers = connectedPoolWorkers.length > 1 ? connectedPoolWorkers : null;
+      if (activeWorkers) {
+        for (const w of activeWorkers) {
+          w.status = 'WORKING';
+          w.totalBatches = batches.length;
+          w.progress = 0;
+          w.completedCount = 0;
+          w.failedCount = 0;
+          w.lastError = null;
+          w.currentTask = `Translating ${job.fileName} (parallel pool)`;
+          w.lastActivity = new Date().toISOString();
+        }
+      }
+
       this.updateEmployee(
         'gemini_translator',
         {
           status: 'WORKING',
           currentJobId: jobId,
           totalBatches: batches.length,
-          currentTask: `Translating ${job.fileName} (${batches.length} batch${batches.length === 1 ? '' : 'es'})`,
+          currentTask: activeWorkers
+            ? `Translating ${job.fileName} with ${activeWorkers.length} Free Translators (${batches.length} batches)`
+            : `Translating ${job.fileName} (${batches.length} batch${batches.length === 1 ? '' : 'es'})`,
           progress: 0,
           completedCount: 0,
           failedCount: 0,
@@ -1420,17 +1527,22 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         message: `Started translating ${job.cues.length} subtitle lines in ${batches.length} batch(es)`
       });
 
-      for (const batch of state.batches) {
-        if (this.cancelledJobs.has(jobId)) break;
+      let completedBatchesCount = 0;
 
-        // Skip already approved batches on retry
+      const processTranslatorBatch = async (
+        batch: BatchRecord,
+        assignedWorker: TranslatorPoolMember | null
+      ) => {
+        if (this.cancelledJobs.has(jobId)) return;
+
         if (options.retryOnlyFailed && batch.stage === 'approved') {
           totalTranslated += batch.translatedCount;
-          continue;
+          completedBatchesCount++;
+          return;
         }
 
         const lockKey = `${jobId}:trans:${batch.batchIndex}`;
-        if (this.inFlightBatches.has(lockKey)) continue;
+        if (this.inFlightBatches.has(lockKey)) return;
         this.inFlightBatches.add(lockKey);
 
         try {
@@ -1442,14 +1554,23 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           batch.lastError = null;
           batch.updatedAt = new Date().toISOString();
           this.employees.gemini_translator.currentBatchIndex = batch.batchIndex;
+          if (assignedWorker) {
+            assignedWorker.status = 'WORKING';
+            assignedWorker.currentBatchIndex = batch.batchIndex;
+            assignedWorker.currentTask = `Translating Batch #${batch.batchIndex + 1}/${batch.totalBatches}`;
+            assignedWorker.lastActivity = new Date().toISOString();
+          }
           this.persistJobState(state);
 
           if (!allAlreadyTranslated) {
-            const switchCheck = await this.switchAndVerifyModel('gemini_translator', translatorModel, exec);
-            if (!switchCheck.ok) {
-              throw new Error(
-                switchCheck.error || `Failed to switch and verify translator model "${translatorModel}"`
-              );
+            const batchModel = assignedWorker?.actualModel || translatorModel;
+            if (!assignedWorker) {
+              const switchCheck = await this.switchAndVerifyModel('gemini_translator', batchModel, exec);
+              if (!switchCheck.ok) {
+                throw new Error(
+                  switchCheck.error || `Failed to switch and verify translator model "${batchModel}"`
+                );
+              }
             }
 
             const prevCtx = job.cues
@@ -1472,8 +1593,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               `Return ONLY numbered lines [1]..[${slice.length}] in clean Khmer Unicode.`;
 
             const rawReply = await exec.enqueuePrompt(prompt, {
-              model: translatorModel,
-              statusLabel: `Translator Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+              model: batchModel,
+              ...(assignedWorker ? { accountId: assignedWorker.accountId } : {}),
+              statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
             });
             const parsedMap = parseBatchTranslationResponse(rawReply, slice.length);
 
@@ -1490,18 +1612,28 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             }
             batch.translatedCount = batchOk;
             totalTranslated += batchOk;
+            if (assignedWorker) {
+              assignedWorker.completedCount += batchOk;
+            }
           } else {
             batch.translatedCount = slice.length;
             totalTranslated += slice.length;
+            if (assignedWorker) {
+              assignedWorker.completedCount += slice.length;
+            }
           }
 
           batch.stage = 'translation_completed';
           batch.updatedAt = new Date().toISOString();
-          const pct = Math.round(((batch.batchIndex + 1) / batches.length) * 100);
+          completedBatchesCount++;
+          const pct = Math.round((completedBatchesCount / batches.length) * 100);
           this.employees.gemini_translator.progress = pct;
           this.employees.gemini_translator.completedCount = totalTranslated;
+          if (assignedWorker) {
+            assignedWorker.progress = pct;
+            assignedWorker.lastActivity = new Date().toISOString();
+          }
 
-          // Save draft immediately after each batch
           this.translationService.updateCues(jobId, job.cues);
           this.persistJobState(state);
 
@@ -1510,7 +1642,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             batchIndex: batch.batchIndex,
             status: 'WORKING',
             progress: pct,
-            message: `Translated batch ${batch.batchIndex + 1}/${batches.length} (${batch.translatedCount} lines)`
+            message: `${assignedWorker?.workerName || 'Translator'} translated batch ${batch.batchIndex + 1}/${batches.length} (${batch.translatedCount} lines)`
           });
           this.emitEvent('translation_batch_completed', 'gemini_translator', {
             jobId,
@@ -1527,6 +1659,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           totalFailedTrans += batch.cueIds.length;
           this.employees.gemini_translator.failedCount = totalFailedTrans;
           this.employees.gemini_translator.lastError = msg;
+          if (assignedWorker) {
+            assignedWorker.failedCount += batch.cueIds.length;
+            assignedWorker.lastError = msg;
+            assignedWorker.lastActivity = new Date().toISOString();
+          }
           this.persistJobState(state);
           this.emitEvent('employee_task_failed', 'gemini_translator', {
             jobId,
@@ -1536,6 +1673,28 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           });
         } finally {
           this.inFlightBatches.delete(lockKey);
+        }
+      };
+
+      if (activeWorkers) {
+        let nextBatchIdx = 0;
+        await Promise.all(
+          activeWorkers.map(async (worker) => {
+            while (!this.cancelledJobs.has(jobId)) {
+              const myIdx = nextBatchIdx++;
+              if (myIdx >= state.batches.length) break;
+              await processTranslatorBatch(state.batches[myIdx], worker);
+            }
+            worker.status = this.cancelledJobs.has(jobId) ? 'PAUSED' : 'COMPLETED';
+            worker.progress = 100;
+            worker.currentTask = `Completed ${worker.completedCount} lines`;
+            worker.lastActivity = new Date().toISOString();
+          })
+        );
+      } else {
+        for (const batch of state.batches) {
+          if (this.cancelledJobs.has(jobId)) break;
+          await processTranslatorBatch(batch, null);
         }
       }
 

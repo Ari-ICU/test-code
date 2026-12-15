@@ -154,11 +154,36 @@ export interface JobWorkforceState {
   updatedAt: string;
 }
 
+export interface TranslatorPoolMember {
+  accountId: string;
+  workerName: string;
+  emailMasked: string;
+  debugPort: number;
+  plan: string;
+  planLabel: string;
+  planVerified: boolean;
+  actualModel: string | null;
+  actualModelName: string | null;
+  modelTier: ModelTier;
+  verificationSource: VerificationSource;
+  connectionStatus: 'connected' | 'disconnected' | 'unavailable';
+  status: EmployeeStatus;
+  currentTask: string | null;
+  currentBatchIndex: number | null;
+  totalBatches: number;
+  progress: number;
+  completedCount: number;
+  failedCount: number;
+  lastActivity: string | null;
+  lastError: string | null;
+}
+
 export interface WorkforceSnapshot {
   employees: {
     gemini_translator: EmployeeState;
     gemini_pro_reviewer: EmployeeState;
   };
+  translatorWorkers: TranslatorPoolMember[];
   modelConfig: WorkforceModelConfig;
   discoveredModels: DiscoveredModel[];
   fallbackSuggestions: DiscoveredModel[];

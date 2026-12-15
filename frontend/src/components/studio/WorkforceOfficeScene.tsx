@@ -14,6 +14,7 @@ import {
 import {
   EmployeeCardData,
   ModelTier,
+  TranslatorPoolMemberData,
   VerificationSource,
   getStatusBadgeClasses,
   getTierBadgeClasses,
@@ -23,9 +24,11 @@ import {
 interface EmployeeDeskProps {
   employee?: EmployeeCardData;
   variant: 'translator' | 'reviewer';
+  accountSubtitle?: string | null;
+  compact?: boolean;
 }
 
-function EmployeeDesk({ employee, variant }: EmployeeDeskProps) {
+function EmployeeDesk({ employee, variant, accountSubtitle, compact = false }: EmployeeDeskProps) {
   const isTranslator = variant === 'translator';
   const status = employee?.status || 'IDLE';
   const tier: ModelTier = employee?.modelTier || 'UNKNOWN';
@@ -112,7 +115,10 @@ function EmployeeDesk({ employee, variant }: EmployeeDeskProps) {
               </span>
             )}
           </div>
-          <p className="text-[11px] text-zinc-400 mt-0.5">{displayRole}</p>
+          <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
+            {displayRole}
+            {accountSubtitle ? <span className="text-zinc-500 font-mono"> · {accountSubtitle}</span> : null}
+          </p>
         </div>
 
         <span
@@ -148,7 +154,7 @@ function EmployeeDesk({ employee, variant }: EmployeeDeskProps) {
 
         <svg
           viewBox="0 0 360 195"
-          className="w-full h-[185px] select-none"
+          className={`w-full ${compact ? 'h-[145px]' : 'h-[185px]'} select-none`}
           role="img"
           aria-label={`${displayName} animated desk workstation`}
         >
@@ -445,36 +451,91 @@ function EmployeeDesk({ employee, variant }: EmployeeDeskProps) {
 
 interface WorkforceOfficeSceneProps {
   translator?: EmployeeCardData;
+  translatorWorkers?: TranslatorPoolMemberData[];
   reviewer?: EmployeeCardData;
+  reviewerAccountSubtitle?: string | null;
   activeBatchCount?: number;
   approvedBatchCount?: number;
 }
 
 export function WorkforceOfficeScene({
   translator,
+  translatorWorkers,
   reviewer,
+  reviewerAccountSubtitle,
   activeBatchCount = 0,
   approvedBatchCount = 0
 }: WorkforceOfficeSceneProps) {
-  const handoffActive =
+  const pool = Array.isArray(translatorWorkers) && translatorWorkers.length > 0 ? translatorWorkers : null;
+  const hasMultipleTranslators = Boolean(pool && pool.length > 1);
+
+  const anyTranslatorWorking =
     translator?.status === 'WORKING' ||
     translator?.status === 'COMPLETED' ||
-    reviewer?.status === 'REVIEWING';
+    Boolean(pool?.some((w) => w.status === 'WORKING' || w.status === 'COMPLETED'));
+
+  const handoffActive = anyTranslatorWorking || reviewer?.status === 'REVIEWING';
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr] gap-4 items-stretch">
-      {/* Desk 1: Gemini Translator */}
-      <EmployeeDesk employee={translator} variant="translator" />
+    <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_auto_1fr] gap-4 items-stretch">
+      {/* Left: One Animated Translator Desk per Connected Free Account */}
+      {hasMultipleTranslators && pool ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {pool.map((w) => {
+            const cardEmployee: EmployeeCardData = {
+              workerId: 'gemini_translator',
+              name: w.workerName,
+              role: `Translator (${w.planLabel})`,
+              configuredModel: w.actualModel || 'auto',
+              actualModel: w.actualModel,
+              actualModelName: w.actualModelName,
+              modelTier: w.modelTier,
+              verificationSource: w.verificationSource,
+              verifiedAt: w.lastActivity,
+              isExplicitFallback: false,
+              connectionStatus: w.connectionStatus,
+              status: w.status,
+              currentTask: w.currentTask,
+              currentJobId: translator?.currentJobId || null,
+              currentBatchIndex: w.currentBatchIndex,
+              totalBatches: w.totalBatches,
+              progress: w.progress,
+              completedCount: w.completedCount,
+              failedCount: w.failedCount,
+              approvedLines: 0,
+              rejectedLines: 0,
+              correctedLines: 0,
+              timestampIssuesFound: 0,
+              lastActivity: w.lastActivity,
+              lastError: w.lastError,
+              unavailableReason: null
+            };
+            return (
+              <EmployeeDesk
+                key={w.accountId}
+                employee={cardEmployee}
+                variant="translator"
+                accountSubtitle={`${w.emailMasked} :${w.debugPort}`}
+                compact
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <EmployeeDesk
+          employee={translator}
+          variant="translator"
+          accountSubtitle={pool?.[0] ? `${pool[0].emailMasked} :${pool[0].debugPort}` : null}
+        />
+      )}
 
-      {/* Animated Handoff Conveyor between Desk 1 and Desk 2 */}
+      {/* Animated Handoff Conveyor between Translator Desks and Pro Reviewer Desk */}
       <div className="flex lg:flex-col items-center justify-center gap-2 py-2 lg:py-0 lg:px-1">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 text-center">
           Batch Handoff
         </div>
         <div className="relative w-36 h-8 lg:w-16 lg:h-32 rounded-full bg-[#12141a] border border-[#262b36] flex items-center justify-center overflow-hidden">
-          {/* Track rail */}
           <div className="absolute inset-x-3 h-px lg:inset-x-auto lg:inset-y-3 lg:w-px bg-[#2c3344]" />
-          {/* Traveling batch packet */}
           <motion.div
             className={`relative z-10 w-7 h-7 rounded-full border flex items-center justify-center shadow-lg ${
               handoffActive
@@ -500,8 +561,12 @@ export function WorkforceOfficeScene({
         </div>
       </div>
 
-      {/* Desk 2: Gemini Pro Reviewer */}
-      <EmployeeDesk employee={reviewer} variant="reviewer" />
+      {/* Right: Gemini Pro Reviewer Desk */}
+      <EmployeeDesk
+        employee={reviewer}
+        variant="reviewer"
+        accountSubtitle={reviewerAccountSubtitle}
+      />
     </div>
   );
 }

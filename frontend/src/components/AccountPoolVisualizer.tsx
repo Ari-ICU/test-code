@@ -25,13 +25,36 @@ export interface PoolAccount {
   requestsServed: number;
   inFlight: number;
   model: string;
-  tier: 'PRO' | 'FLASH' | 'ULTRA';
+  tier: 'PRO' | 'FLASH' | 'ULTRA' | 'FREE' | 'UNKNOWN';
+  plan?: 'FREE' | 'GOOGLE_AI_PLUS' | 'GOOGLE_AI_PRO' | 'GOOGLE_AI_ULTRA' | 'WORKSPACE_OR_ORGANIZATION' | 'UNKNOWN';
+  planLabel?: string;
+  planVerified?: boolean;
+  availableModels?: string[];
+  lastDetectedAt?: string;
   latencyMs: number;
   successRate: number;
   lastActive: string;
   isPrimary?: boolean;
   debugPort?: number;
   profileDir?: string;
+}
+
+function getPlanBadgeClasses(plan?: string, planVerified?: boolean): string {
+  if (!planVerified || !plan || plan === 'UNKNOWN') {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  }
+  switch (plan) {
+    case 'GOOGLE_AI_ULTRA':
+      return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35';
+    case 'GOOGLE_AI_PRO':
+      return 'bg-purple-500/20 text-purple-200 border-purple-500/40';
+    case 'GOOGLE_AI_PLUS':
+    case 'WORKSPACE_OR_ORGANIZATION':
+      return 'bg-blue-500/15 text-blue-300 border-blue-500/35';
+    case 'FREE':
+    default:
+      return 'bg-zinc-700/40 text-zinc-300 border-zinc-600/40';
+  }
 }
 
 export interface PoolSummary {
@@ -62,13 +85,30 @@ export default function AccountPoolVisualizer() {
   const [isLaunchingChrome, setIsLaunchingChrome] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [detectingAll, setDetectingAll] = useState(false);
+  const autoDetectedRef = React.useRef(false);
 
   const fetchPoolData = async () => {
     try {
-      const res = await fetch('/api/accounts');
+      const res = await fetch('/api/accounts', { credentials: 'include' });
       if (res.ok) {
-        const json = await res.json();
+        const json = (await res.json()) as PoolSummary;
         setData(json);
+        const needsDetect =
+          !autoDetectedRef.current &&
+          Array.isArray(json?.accounts) &&
+          json.accounts.some((a) => !a.lastDetectedAt || a.model === '3.8 Flash');
+        if (needsDetect) {
+          autoDetectedRef.current = true;
+          setDetectingAll(true);
+          fetch('/api/accounts/detect-all', { method: 'POST', credentials: 'include' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((updated) => {
+              if (updated) setData(updated);
+            })
+            .catch(() => {})
+            .finally(() => setDetectingAll(false));
+        }
       }
     } catch (_) {
     } finally {
@@ -307,7 +347,7 @@ export default function AccountPoolVisualizer() {
                     />
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-medium text-white truncate">
                         {acc.email}
                       </span>
@@ -316,8 +356,15 @@ export default function AccountPoolVisualizer() {
                           Primary
                         </span>
                       )}
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded border font-medium ${getPlanBadgeClasses(acc.plan, acc.planVerified)}`}
+                      >
+                        {detectingAll && !acc.lastDetectedAt
+                          ? 'Detecting...'
+                          : `${acc.planLabel || (acc.tier === 'FREE' ? 'Free' : 'Unknown')}${acc.planVerified ? ' · Verified' : ''}`}
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 font-mono mt-0.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 font-mono mt-1">
                       <span>:{acc.debugPort || 9222}</span>
                       <span>·</span>
                       <span className="capitalize font-sans">
@@ -327,13 +374,25 @@ export default function AccountPoolVisualizer() {
                       <span>{acc.requestsServed || 0} tasks</span>
                       <span>·</span>
                       <span>{formatLatency(acc.latencyMs)}</span>
-                      {acc.model && (
+                      {acc.model && acc.model !== '3.8 Flash' && (
                         <>
                           <span>·</span>
-                          <span className="font-sans">{acc.model}</span>
+                          <span className="font-sans text-zinc-300">Active: {acc.model}</span>
                         </>
                       )}
                     </div>
+                    {Array.isArray(acc.availableModels) && acc.availableModels.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                        {acc.availableModels.map((mName) => (
+                          <span
+                            key={mName}
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-zinc-300"
+                          >
+                            {mName}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

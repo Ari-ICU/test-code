@@ -2,6 +2,10 @@ import { Injectable, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserService } from '../browser/browser.service';
+import {
+  formatSubscriptionPlanLabel,
+  GoogleSubscriptionPlan
+} from '../workforce/gemini-account-detection.service';
 
 export interface PoolAccount {
   id: string;
@@ -12,7 +16,12 @@ export interface PoolAccount {
   requestsServed: number;
   inFlight: number;
   model: string;
-  tier: 'PRO' | 'FLASH' | 'ULTRA';
+  tier: 'PRO' | 'FLASH' | 'ULTRA' | 'FREE' | 'UNKNOWN';
+  plan?: GoogleSubscriptionPlan;
+  planLabel?: string;
+  planVerified?: boolean;
+  availableModels?: string[];
+  lastDetectedAt?: string;
   latencyMs: number;
   successRate: number;
   lastActive: string;
@@ -50,8 +59,12 @@ export class AccountsService {
     status: 'ready',
     requestsServed: 1,
     inFlight: 0,
-    model: '3.8 Flash',
-    tier: 'PRO',
+    model: 'Detecting...',
+    tier: 'UNKNOWN',
+    plan: 'UNKNOWN',
+    planLabel: 'Unknown',
+    planVerified: false,
+    availableModels: [],
     latencyMs: 720,
     successRate: 100,
     lastActive: 'Active now',
@@ -59,6 +72,21 @@ export class AccountsService {
     debugPort: 9223,
     profileDir: path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary')
   };
+
+  private mapPlanToShortTier(plan: GoogleSubscriptionPlan): PoolAccount['tier'] {
+    switch (plan) {
+      case 'GOOGLE_AI_ULTRA':
+        return 'ULTRA';
+      case 'GOOGLE_AI_PRO':
+      case 'GOOGLE_AI_PLUS':
+      case 'WORKSPACE_OR_ORGANIZATION':
+        return 'PRO';
+      case 'FREE':
+        return 'FREE';
+      default:
+        return 'UNKNOWN';
+    }
+  }
 
   constructor(@Optional() private readonly browserService?: BrowserService) {
     this.ensureInitialized();
@@ -208,8 +236,12 @@ export class AccountsService {
       status: 'login_required',
       requestsServed: 0,
       inFlight: 0,
-      model: params?.model || '3.8 Flash',
-      tier: params?.tier || 'PRO',
+      model: params?.model || 'Detecting...',
+      tier: params?.tier || 'UNKNOWN',
+      plan: 'UNKNOWN',
+      planLabel: 'Unknown',
+      planVerified: false,
+      availableModels: [],
       latencyMs: 750,
       successRate: 100,
       lastActive: 'Chrome window opening...',
@@ -292,6 +324,73 @@ export class AccountsService {
     return target;
   }
 
+  /**
+   * Automatically detect live subscription plan & unlocked models for a specific account's Chrome session.
+   */
+  async detectAccountLive(target: PoolAccount): Promise<void> {
+    if (!this.browserService) return;
+    const ctrl = this.browserService.getOrCreateController(
+      target.id,
+      target.debugPort || 9223,
+      target.profileDir
+    );
+    if (!ctrl || ctrl.isProcessingQueue) return;
+
+    try {
+      const sub = await this.browserService.getAccountSubscriptionInfo(target.id);
+      if (sub.sessionExpired) {
+        target.status = 'login_required';
+        target.plan = 'UNKNOWN';
+        target.planLabel = 'Unknown';
+        target.planVerified = false;
+        target.tier = 'UNKNOWN';
+        target.availableModels = [];
+        target.model = 'Sign-in required';
+        target.lastDetectedAt = sub.lastCheckedAt;
+        return;
+      }
+
+      if (!sub.signedIn) {
+        if (target.status !== 'cooldown') {
+          target.status = 'disconnected';
+        }
+        target.lastDetectedAt = sub.lastCheckedAt;
+        return;
+      }
+
+      target.plan = sub.plan;
+      target.planLabel = formatSubscriptionPlanLabel(sub.plan);
+      target.planVerified = sub.planVerified;
+      target.tier = this.mapPlanToShortTier(sub.plan);
+      target.lastDetectedAt = sub.lastCheckedAt;
+
+      if (target.status !== 'cooldown') {
+        target.status = 'ready';
+      }
+
+      // Discover unlocked live models directly from this account's own Gemini picker
+      if (typeof ctrl.getAvailableModels === 'function' && ctrl.page && !ctrl.page.isClosed()) {
+        const modelsRes = await ctrl.getAvailableModels();
+        if (modelsRes && Array.isArray(modelsRes.models) && modelsRes.models.length > 0) {
+          target.availableModels = modelsRes.models.map((m: any) => String(m.name || m.value));
+          const activeModelObj = modelsRes.models.find((m: any) => m.selected) || modelsRes.models[0];
+          target.model = activeModelObj ? String(activeModelObj.name || activeModelObj.value) : target.availableModels[0];
+        }
+      }
+    } catch (_) {}
+  }
+
+  async detectAllAccounts(): Promise<PoolSummary> {
+    const summary = await this.getPoolSummary();
+    if (this.browserService) {
+      for (const acc of summary.accounts) {
+        await this.detectAccountLive(acc);
+      }
+      this.saveAccounts(summary.accounts);
+    }
+    return await this.getPoolSummary();
+  }
+
   async checkAccountAuth(id: string) {
     const summary = await this.getPoolSummary();
     const target = summary.accounts.find((a) => a.id === id);
@@ -313,9 +412,13 @@ export class AccountsService {
       if (status && status.status === 'ready') {
         target.status = 'ready';
         target.lastActive = 'Active now';
+        await this.detectAccountLive(target);
       } else if (status && status.status === 'login_required') {
         target.status = 'login_required';
         target.lastActive = 'Sign-in required';
+      } else if (status && status.status === 'disconnected') {
+        target.status = 'disconnected';
+        target.lastActive = 'Chrome closed';
       }
       this.saveAccounts(summary.accounts);
       return { account: target, status, info };

@@ -11,6 +11,11 @@ export class AccountsController {
     return await this.accountsService.getPoolSummary();
   }
 
+  @Post('detect-all')
+  async detectAllAccounts() {
+    return await this.accountsService.detectAllAccounts();
+  }
+
   @Post('launch-new')
   async launchNewAccount(@Body() body: { email?: string; tier?: 'PRO' | 'FLASH' | 'ULTRA'; model?: string }) {
     return await this.accountsService.launchNewAccount(body);

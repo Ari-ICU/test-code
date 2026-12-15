@@ -413,11 +413,17 @@ export default function WorkforcePage() {
           </div>
         )}
 
-        {/* Animated Two-Desk AI Office Floor */}
+        {/* Animated Multi-Desk AI Office Floor (1 Translator Desk per Free Account + Pro Reviewer Desk) */}
         <section>
           <WorkforceOfficeScene
             translator={translator}
+            translatorWorkers={snapshot?.translatorWorkers}
             reviewer={reviewer}
+            reviewerAccountSubtitle={
+              detection?.account?.emailMasked
+                ? `${detection.account.emailMasked} (${detection.account.planLabel})`
+                : null
+            }
             activeBatchCount={jobState?.batches?.length || 0}
             approvedBatchCount={approvedBatches}
           />
