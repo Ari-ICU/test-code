@@ -496,16 +496,20 @@ function modelsExactlyMatch(requested, observed, observedLabel = '') {
   const reqSlug = normalizeModelSlug(requested);
   if (!reqSlug) return false;
 
+  const stripThinkingLevel = (slug) => slug.replace(/-(?:low|medium|high|minimal)$/, '');
   const stripLeadingVersion = (slug) => slug.replace(/^\d+(?:\.\d+)?-/, '');
   const hasLeadingVersion = (slug) => /^\d+(?:\.\d+)?-/.test(slug);
+
+  const reqBase = stripThinkingLevel(reqSlug);
 
   const checkOne = (candidate) => {
     const obsSlug = normalizeModelSlug(candidate);
     if (!obsSlug) return false;
-    if (obsSlug === reqSlug) return true;
-    if (hasLeadingVersion(reqSlug) !== hasLeadingVersion(obsSlug)) {
-      const reqShort = stripLeadingVersion(reqSlug);
-      const obsShort = stripLeadingVersion(obsSlug);
+    const obsBase = stripThinkingLevel(obsSlug);
+    if (obsSlug === reqSlug || obsBase === reqBase) return true;
+    if (hasLeadingVersion(reqBase) !== hasLeadingVersion(obsBase)) {
+      const reqShort = stripLeadingVersion(reqBase);
+      const obsShort = stripLeadingVersion(obsBase);
       if (reqShort.length >= 3 && reqShort === obsShort) return true;
     }
     return false;
@@ -1541,50 +1545,56 @@ class GeminiBrowserController extends EventEmitter {
         };
       }
 
-      // 1. Open the live Gemini model picker
-      const openRes = await this.page.evaluate(() => {
-        const inputArea =
-          document.querySelector('input-area-v2') ||
-          document.querySelector('.input-area') ||
-          document.querySelector('rich-textarea')?.closest('.input-area-container') ||
-          document.body;
+      // 1. Open the live Gemini model picker (retry briefly after newChat navigation)
+      let openRes = { found: false, currentText: null };
+      for (let attempt = 0; attempt < 8; attempt++) {
+        openRes = await this.page.evaluate(() => {
+          const inputArea =
+            document.querySelector('input-area-v2') ||
+            document.querySelector('.input-area') ||
+            document.querySelector('rich-textarea')?.closest('.input-area-container') ||
+            document.body;
 
-        const modelBtn =
-          document.querySelector('button[aria-label*="mode picker"]') ||
-          document.querySelector('button[aria-label*="model"]') ||
-          document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
-          Array.from(inputArea.querySelectorAll('button')).find((btn) => {
-            const r = btn.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return false;
-            const text = (btn.innerText || '').trim().toLowerCase();
-            const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
-            return (
-              aria.includes('mode') ||
-              aria.includes('model') ||
-              /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(text)
-            );
+          const modelBtn =
+            document.querySelector('button[aria-label*="mode picker"]') ||
+            document.querySelector('button[aria-label*="model"]') ||
+            document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
+            Array.from(inputArea.querySelectorAll('button')).find((btn) => {
+              const r = btn.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) return false;
+              const text = (btn.innerText || '').trim().toLowerCase();
+              const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+              return (
+                aria.includes('mode') ||
+                aria.includes('model') ||
+                /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(text)
+              );
+            });
+
+          if (!modelBtn) return { found: false, currentText: null };
+
+          const currentText = (modelBtn.innerText || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+
+          const hasVisibleOverlay = Array.from(
+            document.querySelectorAll('.cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="menuitemradio"], .cdk-overlay-pane button')
+          ).some((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
           });
-
-        if (!modelBtn) return { found: false, currentText: null };
-
-        const currentText = (modelBtn.innerText || '')
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .join(' ')
-          .trim();
-
-        const hasVisibleOverlay = Array.from(
-          document.querySelectorAll('.cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="menuitemradio"], .cdk-overlay-pane button')
-        ).some((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
+          if (!hasVisibleOverlay) {
+            modelBtn.click();
+          }
+          return { found: true, currentText };
         });
-        if (!hasVisibleOverlay) {
-          modelBtn.click();
-        }
-        return { found: true, currentText };
-      });
+
+        if (openRes?.found) break;
+        await this.page.waitForTimeout(350);
+      }
 
       if (!openRes?.found) {
         return {
@@ -2705,6 +2715,7 @@ class GeminiBrowserController extends EventEmitter {
             const lower = snapshot.extractedText.toLowerCase();
             if (
               lower.includes('i encountered an error') ||
+              lower.includes('encountering an error') ||
               lower.includes('sorry, something went wrong') ||
               lower.includes('audio processing error') ||
               lower.includes("can't help with that") ||

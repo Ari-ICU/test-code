@@ -496,34 +496,85 @@ export default function WorkforcePage() {
             </div>
 
             {activeTab === 'queue' && (
-              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                {jobState?.batches?.length ? (
-                  jobState.batches.map((b) => {
-                    const st = getBatchBadge(b.stage);
-                    return (
-                      <div
-                        key={b.batchIndex}
-                        className="rounded-lg bg-[#161922] border border-[#242936] px-3 py-2.5 flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div>
-                          <div className="font-medium text-zinc-100">
-                            Batch #{b.batchIndex + 1}{' '}
-                            <span className="font-mono text-[11px] text-zinc-500">
-                              (Lines {b.startCueIndex + 1}–{b.endCueIndex + 1})
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-zinc-400 mt-0.5">
-                            Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
-                          </div>
-                          {b.lastError && <div className="text-[11px] text-red-400 mt-1">{b.lastError}</div>}
+              <div className="space-y-2.5">
+                {jobState?.batches?.length ? (() => {
+                  const batches = jobState.batches;
+                  const approvedCnt = batches.filter((b) => b.stage === 'approved').length;
+                  const draftCnt = batches.filter((b) => b.stage === 'translation_completed').length;
+                  const failedCnt = batches.filter((b) => b.stage === 'failed').length;
+                  const activeCnt = batches.filter(
+                    (b) => b.stage === 'translating' || b.stage === 'reviewing' || b.stage === 'rechecking'
+                  ).length;
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#161922] border border-[#242936] px-3 py-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-emerald-400 font-medium">{approvedCnt} Approved</span>
+                          <span className="text-zinc-600">·</span>
+                          <span className="text-sky-300">{draftCnt} Draft Ready</span>
+                          {activeCnt > 0 && (
+                            <>
+                              <span className="text-zinc-600">·</span>
+                              <span className="text-blue-400">{activeCnt} Active</span>
+                            </>
+                          )}
+                          {failedCnt > 0 && (
+                            <>
+                              <span className="text-zinc-600">·</span>
+                              <span className="text-red-400 font-medium">{failedCnt} Failed</span>
+                            </>
+                          )}
                         </div>
-                        <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${st.cls}`}>
-                          {st.label}
-                        </span>
+                        {failedCnt > 0 && !isRunning && (
+                          <button
+                            type="button"
+                            onClick={() => handleJobAction('retry', { batchSize: 20 })}
+                            disabled={busy}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-200 text-[10px] font-medium disabled:opacity-40 transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Retry {failedCnt} Failed
+                          </button>
+                        )}
                       </div>
-                    );
-                  })
-                ) : (
+                      <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                        {batches.map((b) => {
+                          const st = getBatchBadge(b.stage);
+                          return (
+                            <div
+                              key={b.batchIndex}
+                              className={`rounded-lg bg-[#161922] border px-3 py-2.5 flex items-start justify-between gap-3 text-xs ${
+                                b.stage === 'failed'
+                                  ? 'border-red-500/35'
+                                  : b.stage === 'approved'
+                                  ? 'border-emerald-500/25'
+                                  : 'border-[#242936]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-zinc-100">
+                                  Batch #{b.batchIndex + 1}{' '}
+                                  <span className="font-mono text-[11px] text-zinc-500">
+                                    (Lines {b.startCueIndex + 1}–{b.endCueIndex + 1})
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-zinc-400 mt-0.5">
+                                  Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
+                                </div>
+                                {b.lastError && (
+                                  <div className="text-[11px] text-red-400 mt-1 break-words">{b.lastError}</div>
+                                )}
+                              </div>
+                              <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium flex-shrink-0 ${st.cls}`}>
+                                {st.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })() : (
                   <div className="py-10 text-center text-xs text-zinc-500">
                     No active batches yet. Select an episode with subtitle cues and click <strong>Run Full Pipeline</strong>.
                   </div>
@@ -723,7 +774,7 @@ export default function WorkforcePage() {
             <div className="pt-2 border-t border-[#232732] space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Available Models ({selectableModels.length} unlocked
+                  Available Models ({selectableModels.length} available
                   {allDiscoveredModels.length > selectableModels.length
                     ? ` / ${allDiscoveredModels.length} seen`
                     : ''}

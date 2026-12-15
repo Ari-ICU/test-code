@@ -1756,9 +1756,24 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               if (myIdx >= state.batches.length) break;
               await processTranslatorBatch(state.batches[myIdx], worker);
             }
-            worker.status = this.cancelledJobs.has(jobId) ? 'PAUSED' : 'COMPLETED';
-            worker.progress = 100;
-            worker.currentTask = `Completed ${worker.completedCount} lines`;
+            if (this.cancelledJobs.has(jobId)) {
+              worker.status = 'PAUSED';
+              worker.currentTask = `Paused (${worker.completedCount} lines)`;
+            } else if (worker.completedCount === 0 && worker.failedCount > 0) {
+              worker.status = 'ERROR';
+              worker.progress = 0;
+              worker.currentTask = `Failed (${worker.failedCount} lines failed)`;
+            } else if (worker.failedCount > 0) {
+              worker.status = 'COMPLETED';
+              worker.progress = Math.round(
+                (worker.completedCount / (worker.completedCount + worker.failedCount)) * 100
+              );
+              worker.currentTask = `Completed ${worker.completedCount} lines (${worker.failedCount} failed)`;
+            } else {
+              worker.status = 'COMPLETED';
+              worker.progress = 100;
+              worker.currentTask = `Completed ${worker.completedCount} lines`;
+            }
             worker.lastActivity = new Date().toISOString();
           })
         );
@@ -1962,11 +1977,36 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
           `Batch:\n${JSON.stringify(batchPayload)}`;
 
-        const rawReview = await exec.enqueuePrompt(reviewPrompt, {
-          model: reviewerModel,
-          accountId: 'acc_primary',
-          statusLabel: `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-        });
+        let rawReview = '';
+        let lastReviewErr: any = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            rawReview = await exec.enqueuePrompt(reviewPrompt, {
+              model: reviewerModel,
+              accountId: 'acc_primary',
+              newChat: attempt > 1,
+              statusLabel:
+                attempt > 1
+                  ? `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
+                  : `Reviewer QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+            });
+            lastReviewErr = null;
+            break;
+          } catch (revErr: any) {
+            lastReviewErr = revErr;
+            const errMsg = String(revErr?.message || '').toLowerCase();
+            const isTransient =
+              errMsg.includes('encountered an error') ||
+              errMsg.includes('encountering an error') ||
+              errMsg.includes('try again') ||
+              errMsg.includes('timed out');
+            if (!isTransient || attempt >= 2 || this.cancelledJobs.has(job.id)) {
+              throw revErr;
+            }
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+        if (lastReviewErr) throw lastReviewErr;
 
         const parsedReviews = this.parseReviewerJson(rawReview, batchPayload.map((x: any) => x.id));
         let bApproved = 0;

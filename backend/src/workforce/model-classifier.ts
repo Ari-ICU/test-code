@@ -74,18 +74,22 @@ export function modelsMatch(
   const reqNorm = normalizeModelIdentifier(requested);
   if (!reqNorm) return false;
 
+  const stripThinkingLevel = (slug: string) => slug.replace(/-(?:low|medium|high|minimal)$/, '');
   const stripLeadingVersion = (slug: string) => slug.replace(/^\d+(?:\.\d+)?-/, '');
   const hasLeadingVersion = (slug: string) => /^\d+(?:\.\d+)?-/.test(slug);
+
+  const reqBase = stripThinkingLevel(reqNorm);
 
   const checkOne = (candidate: string | null | undefined): boolean => {
     const obsNorm = normalizeModelIdentifier(candidate);
     if (!obsNorm) return false;
-    if (obsNorm === reqNorm) return true;
+    const obsBase = stripThinkingLevel(obsNorm);
+    if (obsNorm === reqNorm || obsBase === reqBase) return true;
     // Allow exact short-label match when one side has a leading version prefix and the other does not
-    // (e.g. "4-hydrogen" <-> "hydrogen", "4-neon" <-> "neon")
-    if (hasLeadingVersion(reqNorm) !== hasLeadingVersion(obsNorm)) {
-      const reqShort = stripLeadingVersion(reqNorm);
-      const obsShort = stripLeadingVersion(obsNorm);
+    // (e.g. "4-hydrogen" <-> "hydrogen", "4-neon" <-> "neon" / "Neon High")
+    if (hasLeadingVersion(reqBase) !== hasLeadingVersion(obsBase)) {
+      const reqShort = stripLeadingVersion(reqBase);
+      const obsShort = stripLeadingVersion(obsBase);
       if (reqShort.length >= 3 && reqShort === obsShort) return true;
     }
     return false;
