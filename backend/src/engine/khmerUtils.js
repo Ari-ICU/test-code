@@ -290,7 +290,15 @@ function isLikelyOcrNoiseSegment(rawText) {
   if (/^(?:出品人|总制片人|总监制|总导演|联合出品|后期导演|声音总监|配音导演)[：:\s]*$/i.test(t)) {
     return true;
   }
-  if (/(?:声音总监|后期制作|配音|音演员|文化传|有限公|动画制作|承制|渲染合成|角色设计|场景设计|出品人|总制片|总监制|美术指导|特效制作)/.test(t) && t.length >= 4) {
+  if (/(?:声音总监|后期制作|配音|音演员|音滨员|文化传|有限公|动画制作|承制|渲染合成|角色设计|场景设计|出品人|总制片|总监制|美术指导|特效制作)/.test(t) && t.length >= 4) {
+    return true;
+  }
+  // Glowing VFX rune / credit symbol OCR sparks (e.g. "醬家 ★ゃ", "音滨员 ※ 孙 超")
+  if (/[★☆■□◆◇●○▲△※]/.test(t)) {
+    return true;
+  }
+  // Garbled Japanese Hiragana mixed into Chinese OCR (Chinese Donghua hardsubs never contain Hiragana)
+  if (/[\u3040-\u309F]/.test(t) && /[\u4E00-\u9FFF]/.test(t)) {
     return true;
   }
   // Dense end-credits staff name walls (>= 8 space-separated name tokens, >= 24 chars, no sentence punctuation)
@@ -298,12 +306,13 @@ function isLikelyOcrNoiseSegment(rawText) {
   if (spaceTokens.length >= 8 && t.length >= 24 && !/[，。？！?!,.;；：:]/.test(t)) {
     return true;
   }
-  // Short multi-token CJK/Latin credit-name rows (e.g. "刘 瑶璇 向質", "陈杨 延漿 持一")
+  // Short multi-token CJK/Latin credit-name rows (e.g. "刘 瑶璇 向質", "1徐 晓琦", "玄 陈扬")
   if (
-    spaceTokens.length >= 3 &&
+    spaceTokens.length >= 2 &&
     t.length <= 28 &&
     !/[，。？！?!,.;；：:]/.test(t) &&
-    spaceTokens.every((tok) => tok.length <= 5 && /^[\u4E00-\u9FFFA-Za-z0-9]+$/.test(tok))
+    spaceTokens.every((tok) => tok.length <= 4 && /^[\u4E00-\u9FFFA-Za-z0-9]+$/.test(tok)) &&
+    (spaceTokens.length >= 3 || /^\d/.test(spaceTokens[0]) || spaceTokens.every((tok) => tok.length <= 2))
   ) {
     return true;
   }

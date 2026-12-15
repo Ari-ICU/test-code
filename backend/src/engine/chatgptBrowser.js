@@ -405,16 +405,21 @@ class ChatGPTBrowserController extends GeminiBrowserController {
           return txt.length > 20;
         }, initCount);
 
-      // Attempt 1: Click ChatGPT send button via CDP mouse event
-      const sendPos = await this.page.evaluate(() => {
-        const btn =
-          document.querySelector('button[data-testid="send-button"]:not([disabled])') ||
-          document.querySelector('button[aria-label*="Send prompt" i]:not([disabled])') ||
-          document.querySelector('button[aria-label*="Send message" i]:not([disabled])');
-        if (!btn || btn.offsetParent === null) return null;
-        const r = btn.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
-      });
+      // Wait up to 2.5s for ChatGPT's Send button to finish enabling after inserting prompt text
+      let sendPos = null;
+      for (let waitIdx = 0; waitIdx < 8; waitIdx++) {
+        sendPos = await this.page.evaluate(() => {
+          const btn =
+            document.querySelector('button[data-testid="send-button"]:not([disabled])') ||
+            document.querySelector('button[aria-label*="Send prompt" i]:not([disabled])') ||
+            document.querySelector('button[aria-label*="Send message" i]:not([disabled])');
+          if (!btn || btn.offsetParent === null) return null;
+          const r = btn.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+        });
+        if (sendPos) break;
+        await this.page.waitForTimeout(300);
+      }
 
       if (sendPos) {
         await this.page.clickAt(sendPos.x, sendPos.y);
