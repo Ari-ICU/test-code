@@ -103,6 +103,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   private employees: Record<EmployeeId, EmployeeState>;
   private translatorWorkers: TranslatorPoolMember[] = [];
   private activeChatGptAccountId: string | null = null;
+  private autoReviewedJobs = new Set<string>();
   private jobStates = new Map<string, JobWorkforceState>();
   private activeJobId: string | null = null;
   private activityLog: WorkforceActivityEntry[] = [];
@@ -219,6 +220,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.inFlightBatches.clear();
     this.activeJobId = null;
     this.activeChatGptAccountId = null;
+    this.autoReviewedJobs.clear();
     this.activityLog = [];
 
     for (const w of this.translatorWorkers) {
@@ -385,8 +387,24 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             jobId: job.id,
             status: 'COMPLETED',
             progress: 100,
-            message: `${batches.length} batch(es) ready for Gemini Pro Reviewer`
+            message: `${batches.length} batch(es) ready — auto-starting Stage 2 (Gemini Pro QA) → Stage 3 (ChatGPT Final QA)`
           });
+
+          // Automatically hand off freshly translated episodes to Stage 2 (Gemini Pro QA) -> Stage 3 (ChatGPT Final QA)
+          const wasJustLoadedFromSrt = /^loaded\s+\d+/i.test(String(job.message || '').trim());
+          if (!wasJustLoadedFromSrt && !this.autoReviewedJobs.has(job.id) && !this.activeJobRuns.has(job.id)) {
+            this.autoReviewedJobs.add(job.id);
+            void this.runWorkforcePipeline(job.id, {
+              batchSize: Number(job.batchSize) || 25,
+              skipTranslationIfPresent: true
+            }).catch((err: any) => {
+              this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+                jobId: job.id,
+                status: 'ERROR',
+                message: `Auto QA handoff failed: ${err?.message || 'unknown error'}`
+              });
+            });
+          }
         }
       }
       return;
