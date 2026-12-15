@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { ApiError, browserService, jobsService, workforceService } from '@/services';
 import {
   Film,
   Globe,
@@ -349,17 +350,14 @@ export default function DashboardPage() {
 
   const fetchWorkforceState = async () => {
     try {
-      const res = await fetch('/api/workforce/state', { credentials: 'include' });
-      if (res.ok) {
-        const data = await res.json();
-        setWorkforceSnapshot(data);
-        const wfTranslatorModel =
-          data?.employees?.gemini_translator?.actualModel ||
-          data?.modelConfig?.translatorModel ||
-          null;
-        if (!userPickedModelRef.current && wfTranslatorModel) {
-          setSelectedModel(wfTranslatorModel);
-        }
+      const data = await workforceService.getState();
+      setWorkforceSnapshot(data);
+      const wfTranslatorModel =
+        data?.employees?.gemini_translator?.actualModel ||
+        data?.modelConfig?.translatorModel ||
+        null;
+      if (!userPickedModelRef.current && wfTranslatorModel) {
+        setSelectedModel(wfTranslatorModel);
       }
     } catch (_) {}
   };
@@ -617,14 +615,14 @@ export default function DashboardPage() {
     connect();
 
     // Check initial browser status & logs
-    fetch('/api/browser/status')
-      .then((res) => res.json())
+    browserService
+      .getStatus()
       .then((data) => setBrowserStatus(data))
       .catch(() => {});
 
     // Sync current active / completed jobs from backend
-    fetch('/api/jobs')
-      .then((res) => res.json())
+    jobsService
+      .listJobs()
       .then((data) => {
         if (Array.isArray(data.jobs) && data.jobs.length > 0) {
           const activeOrLast = data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
@@ -638,8 +636,8 @@ export default function DashboardPage() {
 
     // Fetch dynamic Gemini models from live browser without overriding the Workforce Translator model
     // with the Reviewer account's active model (e.g. 4-neon).
-    fetch('/api/browser/models')
-      .then((res) => res.json())
+    browserService
+      .getModels()
       .then((data) => {
         if (Array.isArray(data?.models) && data.models.length > 0) {
           setModelOptions(data.models);
@@ -666,12 +664,7 @@ export default function DashboardPage() {
       return;
     }
     try {
-      const res = await fetch('/api/jobs/find-existing-srt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName, targetLanguage: lang })
-      });
-      const data = await res.json().catch(() => ({}));
+      const data = await jobsService.findExistingSrt({ fileName, targetLanguage: lang });
       if (data?.found && data?.srtPath) {
         setExistingSrtInfo({
           srtPath: data.srtPath,
@@ -718,12 +711,7 @@ export default function DashboardPage() {
     }
 
     try {
-      const res = await fetch('/api/jobs/find-local', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName: file.name, fileSize: file.size })
-      });
-      const data = await res.json();
+      const data = await jobsService.findLocal({ fileName: file.name, fileSize: file.size });
       if (data.foundPath) {
         setDetectedLocalPath(data.foundPath);
         setLocalPathInput(data.foundPath);
@@ -735,8 +723,7 @@ export default function DashboardPage() {
   const handleLaunchBrowser = async () => {
     setBrowserStatus((prev) => ({ ...prev, status: 'launching', currentAction: 'Launching Chrome...' }));
     try {
-      const res = await fetch('/api/browser/launch', { method: 'POST' });
-      const data = await parseJsonSafely(res, 'Failed to launch Chrome');
+      const data = await browserService.launch();
       setBrowserStatus(data);
       showToast('Connected to Gemini Chrome', 'success');
     } catch (err: any) {
@@ -747,8 +734,7 @@ export default function DashboardPage() {
   // New Chat
   const handleNewChat = async () => {
     try {
-      const res = await fetch('/api/browser/new-chat', { method: 'POST' });
-      const data = await parseJsonSafely(res, 'Failed to reset chat');
+      const data = await browserService.newChat();
       setBrowserStatus(data);
       showToast('Started a fresh Gemini chat', 'success');
     } catch (err: any) {
@@ -761,22 +747,16 @@ export default function DashboardPage() {
     userPickedModelRef.current = true;
     setSelectedModel(newModel);
     try {
-      await fetch('/api/workforce/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ translatorModel: newModel })
-      });
+      await workforceService.updateConfig({ translatorModel: newModel });
     } catch (_) {}
   };
 
   const handleSyncJobs = async () => {
     try {
-      const [jobsRes, modelsRes] = await Promise.all([
-        fetch('/api/jobs'),
-        fetch('/api/browser/models?refresh=true')
+      const [data, modelsData] = await Promise.all([
+        jobsService.listJobs(),
+        browserService.getModels(true)
       ]);
-      const data = await jobsRes.json();
       if (Array.isArray(data.jobs) && data.jobs.length > 0) {
         const activeOrLast = data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
         if (activeOrLast) {
@@ -784,7 +764,6 @@ export default function DashboardPage() {
           setIsTranslating(activeOrLast.status === 'running' || activeOrLast.status === 'starting');
         }
       }
-      const modelsData = await modelsRes.json();
       if (Array.isArray(modelsData?.models) && modelsData.models.length > 0) {
         setModelOptions(modelsData.models);
       }
@@ -797,7 +776,7 @@ export default function DashboardPage() {
   // Remove all active & cached jobs on backend and reset Studio to clean state
   const handleClearAllJobs = async () => {
     try {
-      await fetch('/api/jobs/clear', { method: 'POST' });
+      await jobsService.clearAllJobs();
     } catch (_) {}
     cuesRef.current = [];
     activeIdxRef.current = null;
@@ -820,8 +799,7 @@ export default function DashboardPage() {
   // Live Screenshot Peek
   const handlePeekScreenshot = async () => {
     try {
-      const res = await fetch('/api/browser/screenshot');
-      const data = await parseJsonSafely(res, 'Failed to capture screenshot');
+      const data = await browserService.getScreenshot();
       if (data?.image) {
         setScreenshotSrc(data.image);
         setScreenshotModalOpen(true);
@@ -847,26 +825,16 @@ export default function DashboardPage() {
       audioChunkDurationSec,
       movieContext
     };
-    const restartRes = await fetch(`/api/jobs/${job.id}/restart`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (restartRes.status !== 404) return restartRes;
+    try {
+      return await jobsService.restartJob(job.id, payload);
+    } catch (err: any) {
+      if (!(err instanceof ApiError) || err.status !== 404) throw err;
+    }
 
     // Fallback for an already-running backend instance before server restart: resolve local path by fileName
-    const findRes = await fetch('/api/jobs/find-local', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fileName: job.fileName })
-    });
-    const findData = await findRes.json().catch(() => ({}));
+    const findData = await jobsService.findLocal({ fileName: job.fileName }).catch(() => ({}));
     if (findData?.foundPath) {
-      return await fetch('/api/jobs/local-path', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath: findData.foundPath, ...payload })
-      });
+      return await jobsService.startLocalPath({ filePath: findData.foundPath, ...payload });
     }
     throw new Error(
       'Please restart the backend server (`npm run dev`) to enable restarting loaded jobs, or click Switch movie to pick the file again.'
@@ -913,18 +881,13 @@ export default function DashboardPage() {
     setIsLoadingSrt(true);
     try {
       const videoTarget = await ensureVideoFilePathForSrt();
-      const res = await fetch('/api/jobs/load-with-srt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...videoTarget,
-          srtPath: opts.srtPath,
-          srtContent: opts.srtContent,
-          targetLanguage,
-          translationStyle
-        })
+      const data = await jobsService.loadWithSrt({
+        ...videoTarget,
+        srtPath: opts.srtPath,
+        srtContent: opts.srtContent,
+        targetLanguage,
+        translationStyle
       });
-      const data = await parseJsonSafely(res, 'Failed to load SRT subtitles');
       setCurrentJob({
         id: data.jobId,
         fileName: data.fileName,
@@ -966,31 +929,27 @@ export default function DashboardPage() {
   const handleStartTranslate = async () => {
     try {
       setIsTranslating(true);
-      let res: Response;
+      let data: any;
 
       if (inputMode === 'upload') {
         if (!selectedFile) {
           if (currentJob?.id) {
-            res = await restartExistingJobOrLocalFallback(currentJob);
+            data = await restartExistingJobOrLocalFallback(currentJob);
           } else {
             showPopup('No File Selected', 'Please select or drop a movie or subtitle file first.', 'warning');
             setIsTranslating(false);
             return;
           }
         } else if (detectedLocalPath) {
-          res = await fetch('/api/jobs/local-path', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              filePath: detectedLocalPath,
-              targetLanguage,
-              translationStyle,
-              model: selectedModel,
-              batchSize,
-              videoMode,
-              audioChunkDurationSec,
-              movieContext
-            })
+          data = await jobsService.startLocalPath({
+            filePath: detectedLocalPath,
+            targetLanguage,
+            translationStyle,
+            model: selectedModel,
+            batchSize,
+            videoMode,
+            audioChunkDurationSec,
+            movieContext
           });
         } else {
           const query = new URLSearchParams({
@@ -1011,41 +970,36 @@ export default function DashboardPage() {
               ? `${window.location.protocol}//${window.location.hostname}:3456`
               : 'http://localhost:3456');
 
-          res = await fetch(`${backendPort}/api/jobs/upload-stream?${query.toString()}`, {
+          const res = await fetch(`${backendPort}/api/jobs/upload-stream?${query.toString()}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream' },
             body: selectedFile
           });
+          data = await parseJsonSafely(res, 'Failed to start translation job');
         }
       } else {
         const p = localPathInput.trim();
         if (!p) {
           if (currentJob?.id) {
-            res = await restartExistingJobOrLocalFallback(currentJob);
+            data = await restartExistingJobOrLocalFallback(currentJob);
           } else {
             showPopup('Path Required', 'Please enter the full file path on your Mac.', 'warning');
             setIsTranslating(false);
             return;
           }
         } else {
-          res = await fetch('/api/jobs/local-path', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              filePath: p,
-              targetLanguage,
-              translationStyle,
-              model: selectedModel,
-              batchSize,
-              videoMode,
-              audioChunkDurationSec,
-              movieContext
-            })
+          data = await jobsService.startLocalPath({
+            filePath: p,
+            targetLanguage,
+            translationStyle,
+            model: selectedModel,
+            batchSize,
+            videoMode,
+            audioChunkDurationSec,
+            movieContext
           });
         }
       }
-
-      const data = await parseJsonSafely(res, 'Failed to start translation job');
 
       setCurrentJob({
         id: data.jobId,
@@ -1068,7 +1022,7 @@ export default function DashboardPage() {
   const handleCancelJob = async () => {
     if (!currentJob) return;
     try {
-      await fetch(`/api/jobs/${currentJob.id}/cancel`, { method: 'POST' });
+      await jobsService.cancelJob(currentJob.id);
       setIsTranslating(false);
     } catch (_) {}
   };
@@ -1099,24 +1053,19 @@ export default function DashboardPage() {
       message: isMkv ? 'Muxing Khmer soft subtitles into MKV...' : 'Preparing Khmer subtitles for MP4...'
     });
     try {
-      const res = await fetch(`/api/jobs/${currentJob.id}/mux-video`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          format,
-          burnSubtitles: !isMkv,
-          voiceover: false,
-          coverHardsubs: false,
-          async: true
-        })
-      });
-      const data = await parseJsonSafely<{
+      const data = await jobsService.muxVideo<{
         ok?: boolean;
         status?: 'ready' | 'processing';
         downloadUrl?: string;
         muxedVideoUrl?: string;
         fileName?: string;
-      }>(res, 'Exporting MP4 failed');
+      }>(currentJob.id, {
+        format,
+        burnSubtitles: !isMkv,
+        voiceover: false,
+        coverHardsubs: false,
+        async: true
+      });
 
       const relUrl = data.downloadUrl || data.muxedVideoUrl;
       const dlName = data.fileName || `${currentJob.fileName}.mp4`;
@@ -1137,9 +1086,7 @@ export default function DashboardPage() {
           return;
         }
         try {
-          const jr = await fetch(`/api/jobs/${startedJobId}`);
-          if (!jr.ok) return;
-          const jdata = await jr.json();
+          const jdata = await jobsService.getJob(startedJobId);
           const st = jdata?.exportState;
           if (!st) return;
           if (st.status === 'ready' && (st.downloadUrl || relUrl)) {
@@ -1551,16 +1498,7 @@ export default function DashboardPage() {
     setSaveError(null);
 
     try {
-      const res = await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ cues: updated })
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody?.message || `Save rejected (${res.status})`);
-      }
+      await jobsService.updateCues(currentJob.id, updated);
       setSaveState('saved');
     } catch (err: any) {
       setSaveState('error');
@@ -1587,16 +1525,7 @@ export default function DashboardPage() {
     setSaveState('saving');
     setSaveError(null);
     try {
-      const res = await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ cues: updated })
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody?.message || `Save rejected (${res.status})`);
-      }
+      await jobsService.updateCues(currentJob.id, updated);
       setSaveState('saved');
     } catch (err: any) {
       setSaveState('error');
@@ -1607,13 +1536,7 @@ export default function DashboardPage() {
   const handleWorkforceVerify = async () => {
     setWorkforceBusy(true);
     try {
-      const res = await fetch('/api/workforce/models/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ refresh: true })
-      });
-      await parseJsonSafely(res, 'Model verification failed');
+      await workforceService.verifyModels({ refresh: true });
       await fetchWorkforceState();
     } catch (err: any) {
       showPopup('Model Verification Failed', err?.message || 'Could not verify models', 'error');
@@ -1625,13 +1548,7 @@ export default function DashboardPage() {
   const handleWorkforceConfig = async (cfg: { translatorModel?: string; reviewerModel?: string; explicitFallbackModel?: string | null }) => {
     setWorkforceBusy(true);
     try {
-      const res = await fetch('/api/workforce/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(cfg)
-      });
-      await parseJsonSafely(res, 'Could not update workforce config');
+      await workforceService.updateConfig(cfg);
       await handleWorkforceVerify();
     } catch (err: any) {
       showPopup('Config Update Failed', err?.message || 'Could not update model config', 'error');
@@ -1644,13 +1561,7 @@ export default function DashboardPage() {
     if (!currentJob?.id) return;
     setWorkforceBusy(true);
     try {
-      const res = await fetch(`/api/workforce/jobs/${currentJob.id}/${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: body ? JSON.stringify(body) : '{}'
-      });
-      await parseJsonSafely(res, 'Workforce action failed');
+      await workforceService.runJobAction(currentJob.id, endpoint, body || {});
       await fetchWorkforceState();
       await handleSyncJobs();
     } catch (err: any) {
@@ -1664,12 +1575,7 @@ export default function DashboardPage() {
     if (!currentJob?.id || repairingTiming) return;
     setRepairingTiming(true);
     try {
-      const res = await fetch(`/api/jobs/${currentJob.id}/quality-check`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autoFix: true })
-      });
-      const data = await parseJsonSafely<any>(res, 'Quality check failed');
+      const data = await jobsService.runQualityCheck<any>(currentJob.id, { autoFix: true });
       await handleSyncJobs();
       const score = data?.report?.score ?? 100;
       const fixes = data?.fixesApplied?.length ?? 0;
@@ -1695,11 +1601,7 @@ export default function DashboardPage() {
     setCurrentJob({ ...currentJob, cues: updated });
 
     try {
-      await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cues: updated })
-      });
+      await jobsService.updateCues(currentJob.id, updated);
     } catch (_) {}
   };
 
@@ -1718,13 +1620,9 @@ export default function DashboardPage() {
     setAligningVoice(true);
     activeIdxRef.current = -2 as any;
     try {
-      const data = await parseJsonSafely<{ ok?: boolean; count?: number; cues?: SubtitleCue[] }>(
-        await fetch(`/api/jobs/${currentJob.id}/align-voice`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ force: false })
-        }),
-        'Failed to synchronize subtitles'
+      const data = await jobsService.alignVoice<{ ok?: boolean; count?: number; cues?: SubtitleCue[] }>(
+        currentJob.id,
+        { force: false }
       );
       if (Array.isArray(data.cues) && data.cues.length > 0) {
         cuesRef.current = data.cues;
@@ -1763,11 +1661,7 @@ export default function DashboardPage() {
 
     if (currentJob.id) {
       try {
-        await fetch(`/api/jobs/${currentJob.id}/update-cues`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cues: updated })
-        });
+        await jobsService.updateCues(currentJob.id, updated);
       } catch (_) {}
     }
   };
@@ -1778,16 +1672,12 @@ export default function DashboardPage() {
     setPolishingTranslation(true);
     activeIdxRef.current = -2 as any;
     try {
-      const data = await parseJsonSafely<{ ok?: boolean; started?: boolean; cues?: SubtitleCue[] }>(
-        await fetch(`/api/jobs/${currentJob.id}/polish-translation`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            translationStyle,
-            model: selectedModel
-          })
-        }),
-        'Failed to modernize Khmer translation'
+      const data = await jobsService.polishTranslation<{ ok?: boolean; started?: boolean; cues?: SubtitleCue[] }>(
+        currentJob.id,
+        {
+          translationStyle,
+          model: selectedModel
+        }
       );
       if (Array.isArray(data.cues) && data.cues.length > 0) {
         setCurrentJob((prev) => (prev ? { ...prev, cues: data.cues } : null));

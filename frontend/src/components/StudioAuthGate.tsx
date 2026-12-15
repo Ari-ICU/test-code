@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { authService } from '@/services';
 
 export function StudioAuthGate() {
   const [authRequired, setAuthRequired] = useState(false);
@@ -11,8 +12,8 @@ export function StudioAuthGate() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/status', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : null))
+    authService
+      .getStatus()
       .then((data) => {
         if (!active || !data) return;
         setAuthRequired(Boolean(data.authRequired));
@@ -34,21 +35,11 @@ export function StudioAuthGate() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ token: token.trim() })
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        setError(errData?.message || 'Invalid studio access token');
-        return;
-      }
+      await authService.login(token.trim());
       setAuthenticated(true);
       window.location.reload();
-    } catch (_) {
-      setError('Could not connect to Studio backend');
+    } catch (err: any) {
+      setError(err?.message || 'Invalid studio access token');
     } finally {
       setSubmitting(false);
     }

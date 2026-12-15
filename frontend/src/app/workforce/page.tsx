@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { getWebSocketUrl, jobsService, workforceService } from '@/services';
 import {
   Activity,
   AlertTriangle,
@@ -107,27 +108,32 @@ export default function WorkforcePage() {
 
   const fetchState = useCallback(async () => {
     try {
-      const [wfRes, jobsRes] = await Promise.all([
-        fetch('/api/workforce/state', { credentials: 'include' }),
-        fetch('/api/jobs', { credentials: 'include' })
+      const [wfResult, jobsResult] = await Promise.allSettled([
+        workforceService.getState<WorkforceSnapshotData>(),
+        jobsService.listJobs<{ jobs?: JobSummary[] }>()
       ]);
-      if (wfRes.ok) {
-        const data = (await wfRes.json()) as WorkforceSnapshotData;
+      let latestActiveJobId = '';
+      if (wfResult.status === 'fulfilled' && wfResult.value) {
+        const data = wfResult.value;
         setSnapshot(data);
-        setSelectedJobId((prev) => prev || data.activeJobId || Object.keys(data.jobs || {})[0] || '');
+        latestActiveJobId = data.activeJobId || '';
 
-        // Automatically run detection on page open if not yet detected
-        if (!autoDetectedRef.current && (!data.detection || data.modelDiscoverySource === 'none')) {
+        // Automatically run detection if not yet detected OR if previously UNAVAILABLE while any worker is now connected
+        const anyWorkerConnected = Boolean(
+          data.translatorWorkers?.some((w) => w.connectionStatus === 'connected') ||
+            data.employees?.gemini_translator?.connectionStatus === 'connected'
+        );
+        const needsDetection =
+          !data.detection ||
+          data.modelDiscoverySource === 'none' ||
+          (data.detection.status === 'UNAVAILABLE' && anyWorkerConnected);
+
+        if (!autoDetectedRef.current && needsDetection) {
           autoDetectedRef.current = true;
           setDetecting(true);
-          fetch('/api/workforce/detection/refresh', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({})
-          })
-            .then((r) => (r.ok ? fetch('/api/workforce/state', { credentials: 'include' }) : null))
-            .then((r) => (r && r.ok ? r.json() : null))
+          workforceService
+            .refreshDetection()
+            .then(() => workforceService.getState<WorkforceSnapshotData>())
             .then((updated) => {
               if (updated) setSnapshot(updated);
             })
@@ -135,13 +141,17 @@ export default function WorkforcePage() {
             .finally(() => setDetecting(false));
         }
       }
-      if (jobsRes.ok) {
-        const jData = await jobsRes.json();
-        const list: JobSummary[] = Array.isArray(jData?.jobs) ? jData.jobs : [];
+      if (jobsResult.status === 'fulfilled' && jobsResult.value) {
+        const list: JobSummary[] = Array.isArray(jobsResult.value?.jobs) ? jobsResult.value.jobs : [];
         setJobs(list);
-        if (list.length > 0) {
-          setSelectedJobId((prev) => prev || list[0].id);
-        }
+        const validIds = new Set(list.map((j) => j.id));
+        const runningJob = list.find((j) => j.status === 'running' || j.status === 'starting');
+        setSelectedJobId((prev) => {
+          if (runningJob) return runningJob.id;
+          if (latestActiveJobId && validIds.has(latestActiveJobId)) return latestActiveJobId;
+          if (prev && validIds.has(prev)) return prev;
+          return list[0]?.id || '';
+        });
       }
     } catch (_) {}
   }, []);
@@ -163,8 +173,7 @@ export default function WorkforcePage() {
     const connectWs = () => {
       if (closed) return;
       try {
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+        ws = new WebSocket(getWebSocketUrl('/ws'));
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
@@ -209,16 +218,7 @@ export default function WorkforcePage() {
     setDetecting(true);
     setBannerError(null);
     try {
-      const res = await fetch('/api/workforce/detection/refresh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({})
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.message || `Detection refresh failed (${res.status})`);
-      }
+      await workforceService.refreshDetection();
       await fetchState();
     } catch (err: any) {
       setBannerError(err?.message || 'Could not refresh Gemini detection');
@@ -236,16 +236,7 @@ export default function WorkforcePage() {
     setBusy(true);
     setBannerError(null);
     try {
-      const res = await fetch('/api/workforce/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(cfg)
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.message || `Override failed (${res.status})`);
-      }
+      await workforceService.updateConfig(cfg);
       await handleDiagnosticRefresh();
     } catch (err: any) {
       setBannerError(err?.message || 'Could not update override');
@@ -258,16 +249,7 @@ export default function WorkforcePage() {
     setBusy(true);
     setBannerError(null);
     try {
-      const res = await fetch(`/api/workforce/jobs/${selectedJobId}/${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(body || {})
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.message || `Action failed (${res.status})`);
-      }
+      await workforceService.runJobAction(selectedJobId, endpoint, body || {});
       await fetchState();
     } catch (err: any) {
       setBannerError(err?.message || 'Workforce request failed');

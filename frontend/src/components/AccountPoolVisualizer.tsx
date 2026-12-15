@@ -15,6 +15,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { accountsService } from '@/services';
 
 export interface PoolAccount {
   id: string;
@@ -93,25 +94,22 @@ export default function AccountPoolVisualizer() {
 
   const fetchPoolData = async () => {
     try {
-      const res = await fetch('/api/accounts', { credentials: 'include' });
-      if (res.ok) {
-        const json = (await res.json()) as PoolSummary;
-        setData(json);
-        const needsDetect =
-          !autoDetectedRef.current &&
-          Array.isArray(json?.accounts) &&
-          json.accounts.some((a) => !a.lastDetectedAt || a.model === 'Detecting...' || a.model === 'Unavailable');
-        if (needsDetect) {
-          autoDetectedRef.current = true;
-          setDetectingAll(true);
-          fetch('/api/accounts/detect-all', { method: 'POST', credentials: 'include' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((updated) => {
-              if (updated) setData(updated);
-            })
-            .catch(() => {})
-            .finally(() => setDetectingAll(false));
-        }
+      const json = await accountsService.getPool<PoolSummary>();
+      setData(json);
+      const needsDetect =
+        !autoDetectedRef.current &&
+        Array.isArray(json?.accounts) &&
+        json.accounts.some((a) => !a.lastDetectedAt || a.model === 'Detecting...' || a.model === 'Unavailable');
+      if (needsDetect) {
+        autoDetectedRef.current = true;
+        setDetectingAll(true);
+        accountsService
+          .detectAll<PoolSummary>()
+          .then((updated) => {
+            if (updated) setData(updated);
+          })
+          .catch(() => {})
+          .finally(() => setDetectingAll(false));
       }
     } catch (_) {
     } finally {
@@ -133,20 +131,13 @@ export default function AccountPoolVisualizer() {
         : 'Opening new Gemini account tab in Chrome…'
     );
     try {
-      const res = await fetch('/api/accounts/launch-new', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider })
-      });
-      if (res.ok) {
-        const acc = await res.json();
-        setActionMessage(
-          provider === 'chatgpt'
-            ? `Opened ChatGPT tab in Chrome :${acc.debugPort}. Sign in to ChatGPT (Reviewer QA only).`
-            : `Opened Gemini /u/${acc.googleAccountIndex ?? 0} tab in Chrome :${acc.debugPort}. Use "Add another account" in Google if needed.`
-        );
-        await fetchPoolData();
-      }
+      const acc = await accountsService.launchNew({ provider });
+      setActionMessage(
+        provider === 'chatgpt'
+          ? `Opened ChatGPT tab in Chrome :${acc.debugPort}. Sign in to ChatGPT (Reviewer QA only).`
+          : `Opened Gemini /u/${acc.googleAccountIndex ?? 0} tab in Chrome :${acc.debugPort}. Use "Add another account" in Google if needed.`
+      );
+      await fetchPoolData();
     } catch (err: any) {
       setActionMessage(`Failed to open tab: ${err.message}`);
     } finally {
@@ -157,7 +148,7 @@ export default function AccountPoolVisualizer() {
   const handleLaunchAccountChrome = async (accountId: string) => {
     try {
       setActionMessage('Bringing Chrome window to front…');
-      await fetch(`/api/accounts/${accountId}/launch`, { method: 'POST' });
+      await accountsService.launchBrowser(accountId);
       await fetchPoolData();
       setTimeout(() => setActionMessage(null), 3500);
     } catch (_) {}
@@ -166,25 +157,22 @@ export default function AccountPoolVisualizer() {
   const handleCheckAccountAuth = async (accountId: string) => {
     try {
       setActionMessage('Verifying Google session…');
-      const res = await fetch(`/api/accounts/${accountId}/check-auth`, { method: 'POST' });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.info?.email) {
-          setActionMessage(`Verified: ${json.info.email}`);
-        } else if (json.status?.status === 'ready') {
-          setActionMessage('Gemini session is active and ready.');
-        } else {
-          setActionMessage('Sign-in required inside the opened Chrome window.');
-        }
-        await fetchPoolData();
-        setTimeout(() => setActionMessage(null), 4500);
+      const json = await accountsService.checkAuth(accountId);
+      if (json.info?.email) {
+        setActionMessage(`Verified: ${json.info.email}`);
+      } else if (json.status?.status === 'ready') {
+        setActionMessage('Session is active and ready.');
+      } else {
+        setActionMessage('Sign-in required inside the opened Chrome window.');
       }
+      await fetchPoolData();
+      setTimeout(() => setActionMessage(null), 4500);
     } catch (_) {}
   };
 
   const handleToggleStatus = async (id: string) => {
     try {
-      await fetch(`/api/accounts/${id}/toggle`, { method: 'POST' });
+      await accountsService.toggleStatus(id);
       await fetchPoolData();
     } catch (_) {}
   };
@@ -194,7 +182,7 @@ export default function AccountPoolVisualizer() {
     const id = confirmDeleteId;
     setConfirmDeleteId(null);
     try {
-      await fetch(`/api/accounts/${id}`, { method: 'DELETE' });
+      await accountsService.deleteAccount(id);
       await fetchPoolData();
     } catch (_) {}
   };
