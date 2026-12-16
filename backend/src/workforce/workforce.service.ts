@@ -1893,13 +1893,21 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (detection.account.plan !== 'GOOGLE_AI_PRO' && detection.account.plan !== 'GOOGLE_AI_ULTRA') {
       return null;
     }
-    const candidates = detection.models.verifiedSelectable.filter(
-      (m) => m.value !== 'auto' && m.tier !== 'STANDARD'
-    );
+    const freeStandardPattern = /\b(hydrogen|flash|everyday|fast|lightweight)\b/i;
+    const candidates = detection.models.verifiedSelectable.filter((m) => {
+      if (m.value === 'auto' || m.tier === 'STANDARD') return false;
+      // Gemini 4 Hydrogen ("Everyday help") is Google's official Free/standard tier model — never auto-assign as Pro Reviewer
+      if (m.tier !== 'PRO' && freeStandardPattern.test(`${m.value} ${m.name} ${m.description || ''}`)) {
+        return false;
+      }
+      return true;
+    });
     if (candidates.length === 0) return null;
 
-    const deeperPattern = /\b(deeper|deep|analysis|thinking|reason|reasoning|complex|advanced|research|pro)\b/i;
-    const deeperMatches = candidates.filter((m) => deeperPattern.test(`${m.description || ''} ${m.label || ''}`));
+    const deeperPattern = /\b(neon|carbon|deeper|deep|analysis|thinking|reason|reasoning|complex|advanced|research|pro)\b/i;
+    const deeperMatches = candidates.filter((m) =>
+      deeperPattern.test(`${m.value} ${m.name} ${m.description || ''} ${m.label || ''}`)
+    );
     if (deeperMatches.length > 0) {
       return (
         deeperMatches.find((m) => m.selected) ||

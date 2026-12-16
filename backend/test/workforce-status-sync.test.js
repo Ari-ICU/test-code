@@ -973,7 +973,7 @@ test('Automatic Pro reviewer detection: verified Google AI Pro auto-selects deep
     assert.equal(plusSnap.employees.gemini_pro_reviewer.actualModel, null);
     assert.equal(plusSnap.employees.gemini_pro_reviewer.derivedStatus, 'WAITING_FOR_MODEL');
 
-    // Case 3: Verified Google AI Pro with ONLY explicitly STANDARD models stays WAITING_FOR_MODEL
+    // Case 3: Verified Google AI Pro with ONLY Auto + Free-tier 4 Hydrogen ("Everyday help") stays WAITING_FOR_MODEL
     await wf.detectAndApply({
       refresh: true,
       probeOverride: {
@@ -992,8 +992,8 @@ test('Automatic Pro reviewer detection: verified Google AI Pro auto-selects deep
         }),
         getAvailableModels: async () => ({
           models: [
-            { value: 'auto', name: 'Auto', badge: 'STANDARD', selected: true },
-            { value: '4-hydrogen', name: '4 Hydrogen', badge: 'STANDARD', selected: false }
+            { value: 'auto', name: 'Auto', description: 'Adapts to your needs', selected: true },
+            { value: '4-hydrogen', name: '4 Hydrogen', description: 'Everyday help', selected: false }
           ],
           currentModel: 'auto',
           source: 'live',
