@@ -180,7 +180,14 @@ function streamUploadToDisk(req, uploadsDir, originalName, options = {}) {
       } catch (_) {}
     };
 
-    const writeStream = fs.createWriteStream(tempPath, { flags: 'wx', mode: 0o600 });
+    let fd;
+    try {
+      fd = fs.openSync(tempPath, 'wx', 0o600);
+    } catch (err) {
+      activeUploadCount = Math.max(0, activeUploadCount - 1);
+      return reject(err);
+    }
+    const writeStream = fs.createWriteStream(tempPath, { fd, autoClose: true });
 
     const fail = (err) => {
       if (settled) return;
@@ -202,15 +209,6 @@ function streamUploadToDisk(req, uploadsDir, originalName, options = {}) {
       cleanupTempFile();
       reject(err);
     };
-
-    writeStream.once('open', () => {
-      if (settled) {
-        try {
-          writeStream.destroy();
-        } catch (_) {}
-        cleanupTempFile();
-      }
-    });
 
     const byteLimiter = new Transform({
       transform(chunk, _encoding, callback) {

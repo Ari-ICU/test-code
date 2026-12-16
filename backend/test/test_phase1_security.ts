@@ -375,9 +375,17 @@ async function runPhase1Tests() {
       req.write(Buffer.alloc(4096, 0x44));
       setTimeout(() => {
         req.destroy();
-        setTimeout(resolve, 120);
+        setTimeout(resolve, 60);
       }, 40);
     });
+    // Wait briefly for server socket close handler to settle under high CPU load
+    const waitDeadline = Date.now() + 2000;
+    while (
+      Date.now() < waitDeadline &&
+      (getActiveUploadCount() > 0 || fs.readdirSync(uploadsDir).some((f) => !filesBeforeAbort.has(f)))
+    ) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
     const leftoverAbort = fs.readdirSync(uploadsDir).filter((f) => !filesBeforeAbort.has(f));
     assert.strictEqual(leftoverAbort.length, 0, `Aborted upload must leave no partial files, found: ${leftoverAbort.join(', ')}`);
     assert.strictEqual(getActiveUploadCount(), 0, 'Active upload count must return to 0 after abort');
