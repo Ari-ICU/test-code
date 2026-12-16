@@ -260,7 +260,12 @@ export default function DashboardPage() {
     variant: 'info' | 'warning' | 'error' | 'success';
   } | null>(null);
   const [toasts, setToasts] = useState<
-    Array<{ id: number; message: string; variant: 'info' | 'success' | 'warning' | 'error' }>
+    Array<{
+      id: number;
+      message: string;
+      variant: 'info' | 'success' | 'warning' | 'error';
+      action?: { label: string; onClick: () => void };
+    }>
   >([]);
   const toastIdRef = useRef(0);
 
@@ -274,13 +279,14 @@ export default function DashboardPage() {
 
   const showToast = (
     message: string,
-    variant: 'info' | 'success' | 'warning' | 'error' = 'info'
+    variant: 'info' | 'success' | 'warning' | 'error' = 'info',
+    action?: { label: string; onClick: () => void }
   ) => {
     const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
+    setToasts((prev) => [...prev.slice(-3), { id, message, variant, action }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
+    }, action ? 5500 : 3600);
   };
 
   useEffect(() => {
@@ -1609,6 +1615,86 @@ export default function DashboardPage() {
     } catch (_) {}
   };
 
+  // Delete a single subtitle cue inline (with instant persistence and Undo toast)
+  const handleDeleteCue = async (index: number) => {
+    if (!currentJob || !currentJob.cues || index < 0 || index >= currentJob.cues.length) return;
+    const jobId = currentJob.id;
+    const deletedCue = currentJob.cues[index];
+    const updated = currentJob.cues.filter((_, i) => i !== index);
+
+    cuesRef.current = updated;
+    activeIdxRef.current = -2 as any;
+    setCurrentJob((prev) => (prev ? { ...prev, cues: updated } : null));
+    setActiveCueIndex((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+    syncTick();
+
+    let undone = false;
+    const handleUndoDelete = async () => {
+      if (undone) return;
+      undone = true;
+      const base = [...cuesRef.current];
+      const insertAt = Math.min(index, base.length);
+      base.splice(insertAt, 0, deletedCue);
+      cuesRef.current = base;
+      activeIdxRef.current = -2 as any;
+      setCurrentJob((prev) => (prev ? { ...prev, cues: base } : null));
+      syncTick();
+
+      if (jobId) {
+        setSaveState('saving');
+        setSaveError(null);
+        try {
+          await jobsService.updateCues(jobId, base);
+          setSaveState('saved');
+          setExistingSrtInfo((prev) => (prev ? { ...prev, cueCount: base.length } : null));
+          showToast(`Restored subtitle #${insertAt + 1}`, 'success');
+        } catch (err: any) {
+          setSaveState('error');
+          setSaveError(err?.message || 'Failed to restore subtitle line');
+          showToast('Failed to restore subtitle line', 'error');
+        }
+      } else {
+        showToast(`Restored subtitle #${insertAt + 1}`, 'success');
+      }
+    };
+
+    if (!jobId) {
+      showToast(`Deleted subtitle #${index + 1}`, 'info', {
+        label: 'Undo',
+        onClick: handleUndoDelete
+      });
+      return;
+    }
+
+    setSaveState('saving');
+    setSaveError(null);
+    try {
+      await jobsService.updateCues(jobId, updated);
+      setSaveState('saved');
+      setExistingSrtInfo((prev) => (prev ? { ...prev, cueCount: updated.length } : null));
+      showToast(`Deleted subtitle #${index + 1}`, 'info', {
+        label: 'Undo',
+        onClick: handleUndoDelete
+      });
+    } catch (err: any) {
+      // Roll back optimistic delete if backend save failed
+      const rollback = [...cuesRef.current];
+      const insertAt = Math.min(index, rollback.length);
+      rollback.splice(insertAt, 0, deletedCue);
+      cuesRef.current = rollback;
+      activeIdxRef.current = -2 as any;
+      setCurrentJob((prev) => (prev ? { ...prev, cues: rollback } : null));
+      syncTick();
+      setSaveState('error');
+      setSaveError(err?.message || 'Failed to delete subtitle line');
+      showToast('Failed to delete subtitle line', 'error');
+    }
+  };
+
   const formatCueMsToSrt = (msRaw: number) => {
     const ms = Math.max(0, Math.round(msRaw));
     const h = Math.floor(ms / 3600000);
@@ -2373,6 +2459,7 @@ export default function DashboardPage() {
               onOriginalTextChange={handleOriginalTextChange}
               onCueTimestampChange={handleCueTimestampChange}
               onRetranslateCue={handleRetranslateCue}
+              onDeleteCue={handleDeleteCue}
             />
           ) : (
             currentJob?.inputType === 'video' && (
@@ -2877,6 +2964,18 @@ export default function DashboardPage() {
                 <Info className="w-4 h-4 text-blue-400 flex-shrink-0" />
               )}
               <span className="flex-1 leading-snug">{t.message}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToasts((prev) => prev.filter((item) => item.id !== t.id));
+                    t.action?.onClick();
+                  }}
+                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-medium transition-colors flex-shrink-0"
+                >
+                  {t.action.label}
+                </button>
+              )}
               <button
                 onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
                 className="text-zinc-400 hover:text-white p-0.5"

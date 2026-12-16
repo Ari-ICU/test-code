@@ -8,6 +8,7 @@ import {
   Play,
   Search,
   Sparkles,
+  Trash2,
   Volume2,
   X,
   Zap
@@ -28,6 +29,7 @@ interface StudioSubtitleEditorProps {
   onOriginalTextChange: (idx: number, newVal: string) => void;
   onCueTimestampChange: (idx: number, field: 'start' | 'end', newMs: number) => void;
   onRetranslateCue: (idx: number, styleOverride?: string) => void;
+  onDeleteCue: (idx: number) => void;
 }
 
 type FilterMode = 'all' | 'untranslated' | 'issues';
@@ -55,7 +57,8 @@ export function StudioSubtitleEditor({
   onCueTextChange,
   onOriginalTextChange,
   onCueTimestampChange,
-  onRetranslateCue
+  onRetranslateCue,
+  onDeleteCue
 }: StudioSubtitleEditorProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
 
@@ -169,7 +172,7 @@ export function StudioSubtitleEditor({
 
             return (
               <div
-                key={idx}
+                key={`${cue.index}-${idx}`}
                 data-idx={idx}
                 className={`p-3 space-y-2 border-l-2 transition-colors ${
                   active
@@ -197,7 +200,7 @@ export function StudioSubtitleEditor({
                     <input
                       type="text"
                       defaultValue={(cue.startTime || formatMsToSrtShort(cue.startMs)).slice(0, 12)}
-                      key={`s-${idx}-${cue.startMs}`}
+                      key={`s-${cue.index}-${idx}-${cue.startMs}`}
                       onBlur={(e) => {
                         const parsed = parseSrtTimestampToMs(e.target.value);
                         if (parsed !== null && parsed !== cue.startMs) {
@@ -211,7 +214,7 @@ export function StudioSubtitleEditor({
                     <input
                       type="text"
                       defaultValue={(cue.endTime || formatMsToSrtShort(cue.endMs)).slice(0, 12)}
-                      key={`e-${idx}-${cue.endMs}`}
+                      key={`e-${cue.index}-${idx}-${cue.endMs}`}
                       onBlur={(e) => {
                         const parsed = parseSrtTimestampToMs(e.target.value);
                         if (parsed !== null && parsed !== cue.endMs) {
@@ -243,6 +246,16 @@ export function StudioSubtitleEditor({
                       className="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors"
                     >
                       <Zap className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCue(idx)}
+                      disabled={retranslatingIndex !== null}
+                      title="Delete this subtitle line"
+                      aria-label={`Delete subtitle #${idx + 1}`}
+                      className="p-1 rounded text-zinc-400 hover:text-red-400 hover:bg-red-500/15 disabled:opacity-40 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
