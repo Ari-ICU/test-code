@@ -283,8 +283,14 @@ export default function WorkforcePage() {
     reviewer?.status === 'REVIEWING' ||
     jobState?.approvalStatus === 'in_progress';
 
+  const translatorReady =
+    translator?.derivedStatus === 'READY' || translator?.derivedStatus === 'BUSY';
+  const reviewerReady =
+    reviewer?.derivedStatus === 'READY' || reviewer?.derivedStatus === 'BUSY';
   const overallStatus: DetectionOverallStatus = detecting
     ? 'DETECTING'
+    : translatorReady && reviewerReady
+    ? 'READY'
     : detection?.status || (snapshot ? 'UNKNOWN' : 'CONNECTING');
 
   const allDiscoveredModels = detection?.models?.discovered || [];
@@ -832,7 +838,7 @@ export default function WorkforcePage() {
                     className={`font-mono ${
                       reviewer?.isExplicitFallback
                         ? 'text-amber-300'
-                        : reviewer?.modelTier === 'PRO' && reviewer?.actualModel
+                        : reviewer?.actualModel
                         ? 'text-purple-300'
                         : 'text-red-400'
                     }`}
@@ -844,7 +850,8 @@ export default function WorkforcePage() {
                   <span className="text-zinc-500">Advanced Review</span>
                   <span
                     className={
-                      detection?.capabilities?.advancedReview
+                      detection?.capabilities?.advancedReview ||
+                      (reviewer?.actualModel && !reviewer?.isExplicitFallback)
                         ? 'text-purple-300 font-medium'
                         : reviewer?.isExplicitFallback
                         ? 'text-amber-300 font-medium'
@@ -853,6 +860,8 @@ export default function WorkforcePage() {
                   >
                     {detection?.capabilities?.advancedReview
                       ? 'Available (Auto)'
+                      : reviewer?.actualModel && !reviewer?.isExplicitFallback
+                      ? 'Auto-Selected'
                       : reviewer?.isExplicitFallback
                       ? 'STANDARD REVIEW FALLBACK'
                       : 'Unavailable'}

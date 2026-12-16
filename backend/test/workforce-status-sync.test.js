@@ -888,3 +888,124 @@ test('Manual override matching: explicit fallback matches canonical/version-pref
     cleanup();
   }
 });
+
+test('Automatic Pro reviewer detection: verified Google AI Pro auto-selects deeper unlocked model (4 Neon) with zero manual override, while Plus and standard-only stay WAITING_FOR_MODEL', async () => {
+  const { wf, controllers, cleanup } = createSyncHarness();
+  try {
+    controllers.set('acc_primary', { connected: true, debugPort: 9223 });
+
+    // Case 1: Verified Google AI Pro with live picker (no explicit PRO badge pill) and ZERO manual overrides
+    await wf.detectAndApply({
+      refresh: true,
+      probeOverride: {
+        getAccountSubscriptionInfo: async () => ({
+          accountId: 'acc_primary',
+          debugPort: 9223,
+          signedIn: true,
+          sessionExpired: false,
+          emailMasked: 'th***@gmail.com',
+          accountKey: 'key_pro_auto',
+          plan: 'GOOGLE_AI_PRO',
+          planVerified: true,
+          verificationSource: 'visible_account_subscription',
+          visibleEvidence: 'Google AI Pro',
+          lastCheckedAt: new Date().toISOString()
+        }),
+        getAvailableModels: async () => ({
+          models: [
+            { value: 'auto', name: 'Auto', label: 'Auto', description: 'Adapts to your needs', selected: false },
+            { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', description: 'Everyday help', selected: false },
+            { value: '4-neon', name: '4 Neon', label: '4 Neon', description: 'Deeper analysis', selected: true }
+          ],
+          allModels: [
+            { value: 'auto', name: 'Auto', label: 'Auto', description: 'Adapts to your needs', locked: false, selected: false },
+            { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', description: 'Everyday help', locked: false, selected: false },
+            { value: '4-neon', name: '4 Neon', label: '4 Neon', description: 'Deeper analysis', locked: false, selected: true },
+            { value: '4-carbon', name: '4 Carbon', label: '4 Carbon', description: 'Code & complex work', locked: true, selected: false }
+          ],
+          currentModel: '4-neon',
+          source: 'live',
+          verifiedAt: new Date().toISOString()
+        })
+      }
+    });
+
+    const proAutoSnap = wf.getSnapshot();
+    assert.equal(proAutoSnap.employees.gemini_translator.actualModel, 'auto');
+    assert.equal(proAutoSnap.employees.gemini_translator.derivedStatus, 'READY');
+    assert.equal(proAutoSnap.employees.gemini_pro_reviewer.actualModel, '4-neon');
+    assert.equal(proAutoSnap.employees.gemini_pro_reviewer.actualModelName, '4 Neon');
+    assert.equal(proAutoSnap.employees.gemini_pro_reviewer.isExplicitFallback, false);
+    assert.equal(proAutoSnap.employees.gemini_pro_reviewer.modelTier, 'UNKNOWN');
+    assert.equal(proAutoSnap.employees.gemini_pro_reviewer.modelAvailability, 'AVAILABLE');
+    assert.equal(proAutoSnap.employees.gemini_pro_reviewer.derivedStatus, 'READY');
+
+    // Case 2: Verified Google AI Plus with the exact same picker MUST NOT auto-promote to Pro Reviewer
+    await wf.detectAndApply({
+      refresh: true,
+      probeOverride: {
+        getAccountSubscriptionInfo: async () => ({
+          accountId: 'acc_primary',
+          debugPort: 9223,
+          signedIn: true,
+          sessionExpired: false,
+          emailMasked: 'pl***@gmail.com',
+          accountKey: 'key_plus_auto',
+          plan: 'GOOGLE_AI_PLUS',
+          planVerified: true,
+          verificationSource: 'visible_account_subscription',
+          visibleEvidence: 'Google AI Plus',
+          lastCheckedAt: new Date().toISOString()
+        }),
+        getAvailableModels: async () => ({
+          models: [
+            { value: 'auto', name: 'Auto', label: 'Auto', description: 'Adapts to your needs', selected: true },
+            { value: '4-neon', name: '4 Neon', label: '4 Neon', description: 'Deeper analysis', selected: false }
+          ],
+          currentModel: 'auto',
+          source: 'live',
+          verifiedAt: new Date().toISOString()
+        })
+      }
+    });
+
+    const plusSnap = wf.getSnapshot();
+    assert.equal(plusSnap.employees.gemini_pro_reviewer.actualModel, null);
+    assert.equal(plusSnap.employees.gemini_pro_reviewer.derivedStatus, 'WAITING_FOR_MODEL');
+
+    // Case 3: Verified Google AI Pro with ONLY explicitly STANDARD models stays WAITING_FOR_MODEL
+    await wf.detectAndApply({
+      refresh: true,
+      probeOverride: {
+        getAccountSubscriptionInfo: async () => ({
+          accountId: 'acc_primary',
+          debugPort: 9223,
+          signedIn: true,
+          sessionExpired: false,
+          emailMasked: 'th***@gmail.com',
+          accountKey: 'key_pro_std_only',
+          plan: 'GOOGLE_AI_PRO',
+          planVerified: true,
+          verificationSource: 'visible_account_subscription',
+          visibleEvidence: 'Google AI Pro',
+          lastCheckedAt: new Date().toISOString()
+        }),
+        getAvailableModels: async () => ({
+          models: [
+            { value: 'auto', name: 'Auto', badge: 'STANDARD', selected: true },
+            { value: '4-hydrogen', name: '4 Hydrogen', badge: 'STANDARD', selected: false }
+          ],
+          currentModel: 'auto',
+          source: 'live',
+          verifiedAt: new Date().toISOString()
+        })
+      }
+    });
+
+    const proStdSnap = wf.getSnapshot();
+    assert.equal(proStdSnap.employees.gemini_pro_reviewer.actualModel, null);
+    assert.equal(proStdSnap.employees.gemini_pro_reviewer.derivedStatus, 'WAITING_FOR_MODEL');
+  } finally {
+    cleanup();
+  }
+});

@@ -1880,6 +1880,37 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Automatically selects the best unlocked non-Auto, non-STANDARD reviewer model when
+   * the signed-in account has a VERIFIED Google AI Pro / Ultra subscription but Google's
+   * live model picker does not attach a literal "PRO" badge pill to model rows (e.g.
+   * "Auto", "4 Hydrogen (Everyday help)", "4 Neon (Deeper analysis)").
+   *
+   * Never activates for FREE, PLUS, WORKSPACE, or unverified/UNKNOWN subscriptions,
+   * and never selects Auto or explicitly STANDARD-badged models.
+   */
+  private pickAutomaticProAccountReviewerModel(detection: GeminiDetectionResult) {
+    if (!detection.account.signedIn || !detection.account.planVerified) return null;
+    if (detection.account.plan !== 'GOOGLE_AI_PRO' && detection.account.plan !== 'GOOGLE_AI_ULTRA') {
+      return null;
+    }
+    const candidates = detection.models.verifiedSelectable.filter(
+      (m) => m.value !== 'auto' && m.tier !== 'STANDARD'
+    );
+    if (candidates.length === 0) return null;
+
+    const deeperPattern = /\b(deeper|deep|analysis|thinking|reason|reasoning|complex|advanced|research|pro)\b/i;
+    const deeperMatches = candidates.filter((m) => deeperPattern.test(`${m.description || ''} ${m.label || ''}`));
+    if (deeperMatches.length > 0) {
+      return (
+        deeperMatches.find((m) => m.selected) ||
+        deeperMatches[deeperMatches.length - 1]
+      );
+    }
+
+    return candidates.find((m) => m.selected) || candidates[candidates.length - 1];
+  }
+
+  /**
    * Fully automatic account subscription + live model detection and workforce configuration.
    * Updates both employees, broadcasts workforce_detection_updated, and requires zero manual setup.
    */
@@ -2050,6 +2081,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         ? detection.models.verifiedSelectable.find((m) => m.value === detection.recommended.reviewerModel)
         : null) ||
       null;
+    const matchedExplicitFb = this.modelConfig.explicitFallbackModel
+      ? detection.models.verifiedSelectable.find((m) =>
+          modelsMatch(this.modelConfig.explicitFallbackModel, m.value, m.name)
+        ) || null
+      : null;
+    const autoProAccountModel =
+      !this.modelConfig.explicitFallbackModel && !activeRev
+        ? this.pickAutomaticProAccountReviewerModel(detection)
+        : null;
 
     if (activeRev && (overrideRev || detection.recommended.reviewerMode === 'VERIFIED_ADVANCED')) {
       this.updateEmployee(
@@ -2070,33 +2110,62 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         },
         `Gemini Pro Reviewer automatically verified with ${activeRev.name} (${detection.account.planLabel})`
       );
-    } else if (
-      (detection.recommended.reviewerMode === 'STANDARD_REVIEW_FALLBACK' && activeRev) ||
-      (this.modelConfig.explicitFallbackModel &&
-        detection.models.verifiedSelectable.find((m) =>
-          modelsMatch(this.modelConfig.explicitFallbackModel, m.value, m.name)
-        ))
-    ) {
-      const fbModel =
-        (this.modelConfig.explicitFallbackModel
-          ? detection.models.verifiedSelectable.find((m) =>
-              modelsMatch(this.modelConfig.explicitFallbackModel, m.value, m.name)
-            )
-          : null) || activeRev!;
+    } else if (matchedExplicitFb) {
       const fbNotice =
         detection.recommended.reviewerReason ||
-        `STANDARD REVIEW FALLBACK: Using ${fbModel.name} (${fbModel.tier}) — not verified Gemini Pro.`;
+        `STANDARD REVIEW FALLBACK: Using ${matchedExplicitFb.name} (${matchedExplicitFb.tier}) — user manual override.`;
       this.updateEmployee(
         'gemini_pro_reviewer',
         {
           status: 'IDLE',
           connectionStatus: 'connected',
-          configuredModel: fbModel.value,
-          actualModel: fbModel.value,
-          actualModelName: fbModel.name,
-          modelTier: fbModel.tier,
+          configuredModel: matchedExplicitFb.value,
+          actualModel: matchedExplicitFb.value,
+          actualModelName: matchedExplicitFb.name,
+          modelTier: matchedExplicitFb.tier,
           verificationSource: verSource,
-          verifiedAt: fbModel.lastVerifiedAt,
+          verifiedAt: matchedExplicitFb.lastVerifiedAt,
+          isExplicitFallback: true,
+          configWarning: null,
+          unavailableReason: fbNotice,
+          lastError: null
+        },
+        fbNotice
+      );
+    } else if (autoProAccountModel) {
+      this.updateEmployee(
+        'gemini_pro_reviewer',
+        {
+          status: 'IDLE',
+          connectionStatus: 'connected',
+          configuredModel: autoProAccountModel.value,
+          actualModel: autoProAccountModel.value,
+          actualModelName: autoProAccountModel.name,
+          modelTier: autoProAccountModel.tier,
+          verificationSource: verSource,
+          verifiedAt: autoProAccountModel.lastVerifiedAt,
+          isExplicitFallback: false,
+          configWarning: null,
+          unavailableReason: null,
+          lastError: null
+        },
+        `Gemini Pro Reviewer automatically configured with ${autoProAccountModel.name} (${detection.account.planLabel})`
+      );
+    } else if (detection.recommended.reviewerMode === 'STANDARD_REVIEW_FALLBACK' && activeRev) {
+      const fbNotice =
+        detection.recommended.reviewerReason ||
+        `STANDARD REVIEW FALLBACK: Using ${activeRev.name} (${activeRev.tier}) — not verified Gemini Pro.`;
+      this.updateEmployee(
+        'gemini_pro_reviewer',
+        {
+          status: 'IDLE',
+          connectionStatus: 'connected',
+          configuredModel: activeRev.value,
+          actualModel: activeRev.value,
+          actualModelName: activeRev.name,
+          modelTier: activeRev.tier,
+          verificationSource: verSource,
+          verifiedAt: activeRev.lastVerifiedAt,
           isExplicitFallback: true,
           configWarning: null,
           unavailableReason: fbNotice,
@@ -2899,7 +2968,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const allowGeminiOnlyCompletion = options.allowGeminiOnlyCompletion !== false;
 
     try {
-      const verification = await this.verifyModels(true, exec);
+      const verification = await this.verifyModels(true, options.executorOverride);
       if (!verification.translator.available || !verification.translator.model) {
         throw new BadRequestException(verification.translator.reason || 'Gemini Translator is not connected');
       }
