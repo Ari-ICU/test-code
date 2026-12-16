@@ -1049,7 +1049,7 @@ export default function WorkforcePage() {
 
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <label className="block text-zinc-400 text-[11px]">Pro QA Reviewer Fallback</label>
+                          <label className="block text-zinc-400 text-[11px]">Pro QA Reviewer Override</label>
                           {savedFallbackRaw && (
                             <button
                               type="button"
@@ -1057,12 +1057,12 @@ export default function WorkforcePage() {
                               onClick={() => handleUpdateConfig({ explicitFallbackModel: null })}
                               className="text-[10px] text-zinc-500 hover:text-zinc-300 disabled:opacity-40"
                             >
-                              Clear Fallback
+                              Reset to Auto
                             </button>
                           )}
                         </div>
                         <select
-                          aria-label="Pro QA Reviewer Fallback"
+                          aria-label="Pro QA Reviewer Override"
                           value={matchedFallbackValue || (savedFallbackRaw ? `__saved__:${savedFallbackRaw}` : '')}
                           disabled={busy || selectableModels.length === 0}
                           onChange={(e) => {
@@ -1073,7 +1073,7 @@ export default function WorkforcePage() {
                           }}
                           className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
                         >
-                          <option value="">Automatic (require verified PRO badge)</option>
+                          <option value="">Automatic (auto-detect best Pro model)</option>
                           {savedFallbackRaw && !matchedFallbackValue && (
                             <option value={`__saved__:${savedFallbackRaw}`} disabled>
                               Saved: {savedFallbackRaw} (not in current live list)
@@ -1081,14 +1081,14 @@ export default function WorkforcePage() {
                           )}
                           {selectableModels.map((m) => (
                             <option key={m.value} value={m.value}>
-                              {formatModelOptionLabel(m, { suffix: 'Standard Fallback' })}
+                              {formatModelOptionLabel(m)}
                             </option>
                           ))}
                         </select>
                         <p className="text-[10px] text-zinc-500 leading-relaxed">
-                          Uses the chosen model for Pass 1 QA when Google&apos;s picker does not show an explicit{' '}
-                          <span className="text-zinc-300">PRO</span> badge (labeled as{' '}
-                          <span className="text-amber-300">Standard Review Fallback</span>).
+                          Optional. Leave on <span className="text-zinc-300">Automatic</span> to auto-select the best
+                          unlocked Pro model (e.g. <span className="text-purple-300">4 Neon</span>) on verified Google AI
+                          Pro/Ultra accounts.
                         </p>
                       </div>
                     </div>

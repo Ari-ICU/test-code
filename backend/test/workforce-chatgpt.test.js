@@ -417,9 +417,10 @@ function createWorkforceHarness({
   const mockDetection = {};
 
   const svc = new WorkforceService(mockBrowser, mockWs, mockTranslation, mockDetection);
-  // Prevent test runs from writing temp workforce_state.json into backend/data/jobs
+  // Prevent test runs from writing temp workforce_state.json or mutating backend/data/workforce_config.json
   const tmpJobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-cg-test-'));
   svc.jobsDataDir = tmpJobsDir;
+  svc.configPath = path.join(tmpJobsDir, 'workforce_config.json');
   svc.updateModelConfig({
     translatorModel: '4-hydrogen',
     reviewerModel: 'gemini-pro-live',
