@@ -32,23 +32,35 @@ export function validateSimpleFileName(rawName: string): string {
   return name;
 }
 
-function realpathOrNearestExisting(targetPath: string): string {
+function realpathOrNearestExisting(targetPath: string, depth = 0): string {
+  if (depth > 16) {
+    throw new ForbiddenException('Symbolic link loop detected');
+  }
   const resolved = path.resolve(targetPath);
   try {
     return fs.realpathSync(resolved);
   } catch (_) {
-    // Walk up until an existing ancestor is found, then join the remaining segments
+    // Walk up until an existing ancestor (or dangling symlink) is found, then join the remaining segments
     const trailing: string[] = [];
     let current = resolved;
     while (true) {
+      try {
+        const lst = fs.lstatSync(current);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(current);
+          const resolvedLink = path.resolve(path.dirname(current), linkTarget);
+          const targetWithTrailing = trailing.length > 0 ? path.join(resolvedLink, ...trailing) : resolvedLink;
+          return realpathOrNearestExisting(targetWithTrailing, depth + 1);
+        }
+        const realCurrent = fs.realpathSync(current);
+        return trailing.length > 0 ? path.join(realCurrent, ...trailing) : realCurrent;
+      } catch (err: any) {
+        if (err instanceof ForbiddenException) throw err;
+      }
       const parent = path.dirname(current);
       if (parent === current) break;
       trailing.unshift(path.basename(current));
       current = parent;
-      try {
-        const realParent = fs.realpathSync(current);
-        return path.join(realParent, ...trailing);
-      } catch (_) {}
     }
     return resolved;
   }
@@ -56,15 +68,50 @@ function realpathOrNearestExisting(targetPath: string): string {
 
 export function isPathInsideRoots(candidatePath: string, allowedRoots: string[]): boolean {
   if (!candidatePath || candidatePath.includes('\0')) return false;
-  const realCandidate = realpathOrNearestExisting(candidatePath);
+  let realCandidate: string;
+  try {
+    realCandidate = realpathOrNearestExisting(candidatePath);
+  } catch (_) {
+    return false;
+  }
   for (const rawRoot of allowedRoots) {
     if (!rawRoot) continue;
-    const realRoot = realpathOrNearestExisting(rawRoot);
+    let realRoot: string;
+    try {
+      realRoot = realpathOrNearestExisting(rawRoot);
+    } catch (_) {
+      continue;
+    }
     if (realCandidate === realRoot) return true;
     const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
     if (realCandidate.startsWith(prefix)) return true;
   }
   return false;
+}
+
+export const UPLOAD_REF_PREFIX = 'upload:';
+export const OUTPUT_REF_PREFIX = 'output:';
+
+export function makeUploadRef(filePathOrName: string): string {
+  const base = validateSimpleFileName(path.basename(String(filePathOrName || '')));
+  return `${UPLOAD_REF_PREFIX}${base}`;
+}
+
+export function makeOutputRef(filePathOrName: string): string {
+  const base = validateSimpleFileName(path.basename(String(filePathOrName || '')));
+  return `${OUTPUT_REF_PREFIX}${base}`;
+}
+
+export function resolveUploadRef(ref: string, uploadsDir: string): string | null {
+  if (typeof ref !== 'string' || !ref.startsWith(UPLOAD_REF_PREFIX)) return null;
+  const name = validateSimpleFileName(ref.slice(UPLOAD_REF_PREFIX.length));
+  return assertSafePath(path.join(uploadsDir, name), [uploadsDir], { label: 'uploaded file' });
+}
+
+export function resolveOutputRef(ref: string, outputsDir: string): string | null {
+  if (typeof ref !== 'string' || !ref.startsWith(OUTPUT_REF_PREFIX)) return null;
+  const name = validateSimpleFileName(ref.slice(OUTPUT_REF_PREFIX.length));
+  return assertSafePath(path.join(outputsDir, name), [outputsDir], { label: 'output file' });
 }
 
 export function assertSafePath(
@@ -96,15 +143,20 @@ export function getApprovedMediaRoots(rootDir: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  const includeHome = process.env.ALLOW_HOME_MEDIA_DIRS !== 'false';
   return [
     path.join(rootDir, 'data', 'uploads'),
     path.join(rootDir, 'data', 'outputs'),
     path.join(rootDir, 'data', 'temp'),
     path.join(rootDir, 'backend', 'data', 'jobs'),
-    path.join(home, 'Downloads'),
-    path.join(home, 'Desktop'),
-    path.join(home, 'Movies'),
-    path.join(home, 'Documents'),
+    ...(includeHome
+      ? [
+          path.join(home, 'Downloads'),
+          path.join(home, 'Desktop'),
+          path.join(home, 'Movies'),
+          path.join(home, 'Documents')
+        ]
+      : []),
     ...extra
   ];
 }
@@ -115,12 +167,17 @@ export function getApprovedOutputRoots(rootDir: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  const includeHome = process.env.ALLOW_HOME_MEDIA_DIRS !== 'false';
   return [
     path.join(rootDir, 'data', 'outputs'),
-    path.join(home, 'Downloads'),
-    path.join(home, 'Desktop'),
-    path.join(home, 'Movies'),
-    path.join(home, 'Documents'),
+    ...(includeHome
+      ? [
+          path.join(home, 'Downloads'),
+          path.join(home, 'Desktop'),
+          path.join(home, 'Movies'),
+          path.join(home, 'Documents')
+        ]
+      : []),
     ...extra
   ];
 }

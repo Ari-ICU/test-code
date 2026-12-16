@@ -4,6 +4,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  HttpException,
   NotFoundException,
   Param,
   Post,
@@ -18,8 +19,12 @@ import {
   assertSafePath,
   getApprovedMediaRoots,
   getApprovedOutputRoots,
+  makeOutputRef,
+  makeUploadRef,
+  OUTPUT_REF_PREFIX,
   sanitizeErrorMessage,
   sanitizeJobForClient,
+  UPLOAD_REF_PREFIX,
   validateJobId
 } from '../security/path-safety';
 import { isDirectLoopbackRequest } from '../security/security.config';
@@ -32,6 +37,21 @@ function safeDecodeParam(raw: string | undefined, fallback: string): string {
   } catch (_) {
     throw new BadRequestException('Invalid URL encoding in query parameter');
   }
+}
+
+function throwUploadHttpException(err: any, fallbackMessage: string): never {
+  if (typeof err?.getStatus === 'function') throw err;
+  const statusCode = Number(err?.statusCode);
+  if (Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 599) {
+    throw new HttpException(sanitizeErrorMessage(err, fallbackMessage), statusCode);
+  }
+  throw new BadRequestException(sanitizeErrorMessage(err, fallbackMessage));
+}
+
+function stripAbsolutePathsForRemote(result: any, isLocal: boolean): any {
+  if (isLocal || !result || typeof result !== 'object') return result;
+  const { outputDir: _od, filePath: _fp, srtPath: _sp, previewPath: _pp, ...rest } = result;
+  return rest;
 }
 
 @Controller('api/jobs')
@@ -49,14 +69,28 @@ export class TranslationController {
   }
 
   @Post('find-local')
-  findLocal(@Body() body: { fileName: string; fileSize?: number }) {
+  findLocal(@Req() req: any, @Body() body: { fileName: string; fileSize?: number }) {
+    if (!isDirectLoopbackRequest(req)) {
+      throw new ForbiddenException('Local filesystem discovery is only available from trusted local sessions');
+    }
     const foundPath = this.translationService.findLocalFile(body?.fileName, body?.fileSize);
     return { foundPath };
   }
 
   @Post('find-existing-srt')
-  findExistingSrt(@Body() body: { fileName: string; targetLanguage?: string }) {
-    return this.translationService.findExistingOutputSrt(body?.fileName, body?.targetLanguage || 'km');
+  findExistingSrt(@Req() req: any, @Body() body: { fileName: string; targetLanguage?: string }) {
+    const result = this.translationService.findExistingOutputSrt(body?.fileName, body?.targetLanguage || 'km');
+    if (!result?.found) return { found: false };
+    const isLocal = isDirectLoopbackRequest(req);
+    const srtRef = makeOutputRef(result.srtFileName);
+    return {
+      found: true,
+      srtFileName: result.srtFileName,
+      srtRef,
+      srtPath: isLocal ? result.srtPath : srtRef,
+      cueCount: result.cueCount,
+      updatedAt: result.updatedAt
+    };
   }
 
   @Post('upload-video-only')
@@ -64,19 +98,22 @@ export class TranslationController {
     try {
       const fileName = path.basename(safeDecodeParam(rawFileName, 'video.mp4'));
       const file = await this.translationService.streamUpload(req, fileName);
+      const isLocal = isDirectLoopbackRequest(req);
+      const uploadRef = makeUploadRef(file.path);
       return {
         ok: true,
-        fileName: file.fileName,
-        filePath: file.path
+        fileName: file.fileName || fileName,
+        uploadRef,
+        filePath: isLocal ? file.path : uploadRef
       };
     } catch (err: any) {
-      if (typeof err?.getStatus === 'function') throw err;
-      throw new BadRequestException(sanitizeErrorMessage(err, 'Video upload failed'));
+      throwUploadHttpException(err, 'Video upload failed');
     }
   }
 
   @Post('load-with-srt')
   loadWithSrt(
+    @Req() req: any,
     @Body()
     body: {
       jobId?: string;
@@ -89,6 +126,20 @@ export class TranslationController {
     }
   ) {
     try {
+      const isLocal = isDirectLoopbackRequest(req);
+      if (!isLocal) {
+        if (body?.filePath && !String(body.filePath).startsWith(UPLOAD_REF_PREFIX)) {
+          throw new ForbiddenException('Local filesystem paths are only allowed from trusted local sessions');
+        }
+        if (
+          !body?.srtContent &&
+          body?.srtPath &&
+          !String(body.srtPath).startsWith(OUTPUT_REF_PREFIX) &&
+          !String(body.srtPath).startsWith(UPLOAD_REF_PREFIX)
+        ) {
+          throw new ForbiddenException('Local subtitle paths are only allowed from trusted local sessions');
+        }
+      }
       if (body?.jobId) validateJobId(body.jobId);
       return this.translationService.loadJobWithExistingSrt(body || {});
     } catch (err: any) {
@@ -112,40 +163,47 @@ export class TranslationController {
 
   @Post('upload-stream')
   async uploadStream(@Req() req: any, @Query() query: any) {
-    const fileName = path.basename(safeDecodeParam(query.fileName, 'video.mp4'));
-    const targetLanguage = query.targetLanguage || 'km';
-    const translationStyle = query.translationStyle || 'modern';
-    const batchSize = Number(query.batchSize) || 25;
-    const forceAudioMode = query.forceAudioMode === 'true';
-    const videoMode = query.videoMode || (forceAudioMode ? 'audio' : 'auto');
-    const audioChunkDurationSec = Number(query.audioChunkDurationSec) || 150;
-    const movieContext = safeDecodeParam(query.movieContext, '');
-    const model = query.model || 'gemini-2.5-flash';
+    try {
+      const fileName = path.basename(safeDecodeParam(query.fileName, 'video.mp4'));
+      const targetLanguage = query.targetLanguage || 'km';
+      const translationStyle = query.translationStyle || 'modern';
+      const batchSize = Number(query.batchSize) || 25;
+      const forceAudioMode = query.forceAudioMode === 'true';
+      const videoMode = query.videoMode || (forceAudioMode ? 'audio' : 'auto');
+      const audioChunkDurationSec = Number(query.audioChunkDurationSec) || 150;
+      const movieContext = safeDecodeParam(query.movieContext, '');
+      const model = query.model || 'gemini-2.5-flash';
 
-    const file = await this.translationService.streamUpload(req, fileName);
-    const job = this.translationService.createAndStartJob({
-      fileName,
-      filePath: file.path,
-      targetLanguage,
-      translationStyle,
-      movieContext,
-      model,
-      batchSize,
-      videoMode,
-      forceAudioMode,
-      audioChunkDurationSec
-    });
+      const file = await this.translationService.streamUpload(req, fileName);
+      const job = this.translationService.createAndStartJob({
+        fileName,
+        filePath: file.path,
+        targetLanguage,
+        translationStyle,
+        movieContext,
+        model,
+        batchSize,
+        videoMode,
+        forceAudioMode,
+        audioChunkDurationSec
+      });
 
-    return {
-      jobId: job.id,
-      inputType: job.inputType,
-      fileName: job.fileName,
-      status: job.status
-    };
+      return {
+        jobId: job.id,
+        inputType: job.inputType,
+        fileName: job.fileName,
+        status: job.status
+      };
+    } catch (err: any) {
+      throwUploadHttpException(err, 'Upload failed');
+    }
   }
 
   @Post('local-path')
-  startFromLocalPath(@Body() body: any) {
+  startFromLocalPath(@Req() req: any, @Body() body: any) {
+    if (!isDirectLoopbackRequest(req)) {
+      throw new ForbiddenException('Local filesystem path processing is only available from trusted local sessions');
+    }
     const {
       filePath,
       targetLanguage = 'km',
@@ -348,20 +406,24 @@ export class TranslationController {
   @Post('novel-upload-preview')
   async uploadNovelPreview(@Req() req: any, @Query('fileName') rawFileName?: string) {
     try {
-      const fileName = decodeURIComponent(rawFileName || 'preview.mp4');
+      const fileName = path.basename(safeDecodeParam(rawFileName, 'preview.mp4'));
       const file = await this.translationService.streamUpload(req, fileName);
+      const isLocal = isDirectLoopbackRequest(req);
+      const uploadRef = makeUploadRef(file.path);
       return {
         ok: true,
-        fileName: file.fileName,
-        previewPath: file.path
+        fileName: file.fileName || fileName,
+        uploadRef,
+        previewPath: isLocal ? file.path : uploadRef
       };
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      throwUploadHttpException(err, 'Preview upload failed');
     }
   }
 
   @Post('novel-chapter')
   async generateNovelChapter(
+    @Req() req: any,
     @Body()
     body: {
       novelTitle: string;
@@ -376,14 +438,23 @@ export class TranslationController {
   ) {
     try {
       if (!body?.novelTitle) throw new BadRequestException('Novel title is required');
+      if (
+        body?.previewPath &&
+        !isDirectLoopbackRequest(req) &&
+        !String(body.previewPath).startsWith(UPLOAD_REF_PREFIX)
+      ) {
+        throw new ForbiddenException('Local preview paths are only allowed from trusted local sessions');
+      }
       return await this.translationService.generateNovelChapterRecap(body);
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Failed to generate novel chapter recap'));
     }
   }
 
   @Post('novel-export-video')
   async exportNovelVideo(
+    @Req() req: any,
     @Body()
     body: {
       previewPath: string;
@@ -406,13 +477,22 @@ export class TranslationController {
     }
   ) {
     try {
+      const isLocal = isDirectLoopbackRequest(req);
       if (!body?.previewPath) throw new BadRequestException('Please upload a Preview Donghua video first');
+      if (!isLocal && !String(body.previewPath).startsWith(UPLOAD_REF_PREFIX)) {
+        throw new ForbiddenException('Local preview paths are only allowed from trusted local sessions');
+      }
+      if (!isLocal && body?.outputDir) {
+        throw new ForbiddenException('Custom host output directories are only allowed from trusted local sessions');
+      }
       if (!Array.isArray(body?.narrationScript) || body.narrationScript.length === 0) {
         throw new BadRequestException('Narration script is empty');
       }
-      return await this.translationService.exportNovelVideo(body);
+      const res = await this.translationService.exportNovelVideo(body);
+      return stripAbsolutePathsForRemote(res, isLocal);
     } catch (err: any) {
-      throw new BadRequestException(err.message);
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Novel video export failed'));
     }
   }
 
@@ -439,6 +519,7 @@ export class TranslationController {
 
   @Post(':jobId/export-reel')
   async exportReel(
+    @Req() req: any,
     @Param('jobId') jobId: string,
     @Body()
     body?: {
@@ -454,7 +535,12 @@ export class TranslationController {
     }
   ) {
     try {
-      return await this.translationService.exportReel(validateJobId(jobId), body || {});
+      const isLocal = isDirectLoopbackRequest(req);
+      if (!isLocal && body?.outputDir) {
+        throw new ForbiddenException('Custom host output directories are only allowed from trusted local sessions');
+      }
+      const res = await this.translationService.exportReel(validateJobId(jobId), body || {});
+      return stripAbsolutePathsForRemote(res, isLocal);
     } catch (err: any) {
       if (typeof err?.getStatus === 'function') throw err;
       throw new BadRequestException(sanitizeErrorMessage(err, 'Reel export failed'));
@@ -463,6 +549,7 @@ export class TranslationController {
 
   @Post(':jobId/export-parts')
   async exportEpisodeParts(
+    @Req() req: any,
     @Param('jobId') jobId: string,
     @Body()
     body?: {
@@ -478,7 +565,12 @@ export class TranslationController {
     }
   ) {
     try {
-      return await this.translationService.exportEpisodeParts(validateJobId(jobId), body || {});
+      const isLocal = isDirectLoopbackRequest(req);
+      if (!isLocal && body?.outputDir) {
+        throw new ForbiddenException('Custom host output directories are only allowed from trusted local sessions');
+      }
+      const res = await this.translationService.exportEpisodeParts(validateJobId(jobId), body || {});
+      return stripAbsolutePathsForRemote(res, isLocal);
     } catch (err: any) {
       if (typeof err?.getStatus === 'function') throw err;
       throw new BadRequestException(sanitizeErrorMessage(err, 'Episode split export failed'));

@@ -15,6 +15,8 @@ import {
   assertSafePath,
   getApprovedMediaRoots,
   getApprovedOutputRoots,
+  resolveOutputRef,
+  resolveUploadRef,
   sanitizeJobForClient,
   validateSimpleFileName
 } from '../security/path-safety';
@@ -122,7 +124,7 @@ export class TranslationService {
 
   findLocalFile(fileName: string, fileSize?: number): string | null {
     const safeName = validateSimpleFileName(fileName);
-    return findMatchingLocalFile(safeName, fileSize);
+    return findMatchingLocalFile(safeName, fileSize, getApprovedMediaRoots(this.rootDir));
   }
 
   findExistingOutputSrt(fileName: string, targetLanguage = 'km') {
@@ -172,10 +174,13 @@ export class TranslationService {
       if (!params.srtPath) {
         throw new Error('Subtitle file path is required');
       }
-      safeSrtPath = assertSafePath(params.srtPath, getApprovedMediaRoots(this.rootDir), {
-        allowTilde: true,
-        label: 'subtitle file'
-      });
+      safeSrtPath =
+        resolveOutputRef(params.srtPath, this.outputsDir) ||
+        resolveUploadRef(params.srtPath, this.uploadsDir) ||
+        assertSafePath(params.srtPath, getApprovedMediaRoots(this.rootDir), {
+          allowTilde: true,
+          label: 'subtitle file'
+        });
       if (!fs.existsSync(safeSrtPath) || !fs.statSync(safeSrtPath).isFile()) {
         throw new Error('Subtitle file not found on disk');
       }
@@ -260,13 +265,14 @@ export class TranslationService {
 
       this.wsHub.addLog('system', 'success', job.message);
       this.broadcastJob(job);
+      const safeJob = sanitizeJobForClient(job);
       return {
         jobId: job.id,
         inputType: job.inputType,
         fileName: job.fileName,
         status: job.status,
         cues: job.cues,
-        outputs: job.outputs,
+        outputs: safeJob.outputs,
         episodeGlossary: job.episodeGlossary
       };
     }
@@ -274,10 +280,12 @@ export class TranslationService {
     if (!params.filePath) {
       throw new Error('Video file path is required');
     }
-    const safeVideoPath = assertSafePath(params.filePath, getApprovedMediaRoots(this.rootDir), {
-      allowTilde: true,
-      label: 'video file'
-    });
+    const safeVideoPath =
+      resolveUploadRef(params.filePath, this.uploadsDir) ||
+      assertSafePath(params.filePath, getApprovedMediaRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'video file'
+      });
     if (!fs.existsSync(safeVideoPath) || !fs.statSync(safeVideoPath).isFile()) {
       throw new Error('Video file not found on disk');
     }
@@ -343,6 +351,7 @@ export class TranslationService {
     this.activeJobs.set(job.id, job);
     this.wsHub.addLog('system', 'success', job.message);
     this.broadcastJob(job);
+    const safeJob = sanitizeJobForClient(job);
 
     return {
       jobId: job.id,
@@ -350,7 +359,7 @@ export class TranslationService {
       fileName: job.fileName,
       status: job.status,
       cues: job.cues,
-      outputs: job.outputs,
+      outputs: safeJob.outputs,
       episodeGlossary: job.episodeGlossary
     };
   }
@@ -2055,7 +2064,16 @@ export class TranslationService {
       ? `\nVIEWER QUESTION TO ANSWER AT THE START (CRITICAL — answer this question directly in Part 1):\n"${params.viewerQuestion.trim()}"\n`
       : `\nVIEWER QUESTION OPENING STYLE:\n- Generate a realistic, engaging Cambodian viewer comment question in "questionCard" about this exact episode/chapter (like "តើ... អាចប្រយុទ្ធឈ្នះ... ទេ?"), and open Part 1 of narrationScript by greeting viewers and answering that exact question smoothly!\n`;
 
-    const hasPreviewVideo = Boolean(params.previewPath && fs.existsSync(params.previewPath));
+    let resolvedPreviewPath: string | undefined;
+    if (params.previewPath) {
+      resolvedPreviewPath =
+        resolveUploadRef(params.previewPath, this.uploadsDir) ||
+        assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
+          allowTilde: true,
+          label: 'preview video'
+        });
+    }
+    const hasPreviewVideo = Boolean(resolvedPreviewPath && fs.existsSync(resolvedPreviewPath));
     const previewVideoNote = hasPreviewVideo
       ? `\nATTACHED DONGHUA PREVIEW VIDEO (CRITICAL SCENE-FIRST VERIFICATION):\n- Watch and listen carefully to the attached Donghua Preview video clip FIRST from 00:00 all the way to the very last second!\n- Cover EVERY visual scene & timestamp in the preview video without skipping any second (note each scene's "previewTimestamp" like "00:00–00:10", "00:10–00:22", etc. sequentially across narrationScript).\n- Match those EXACT preview scenes to the corresponding Web Novel chapter range (verify it matches the arc/chapters in the references above—do NOT summarize earlier or much later unrelated chapters!).\n- Write the complete Khmer សម្រាយរឿង from the novel explaining the buildup and exact moments shown across every timestamp of this preview video.\n`
       : '';
@@ -2097,7 +2115,7 @@ export class TranslationService {
     this.wsHub.addLog('gemini', 'info', `Generating Khmer novel recap: ${params.novelTitle} (${params.chapter || 'Episode'}, ${contentType})...`);
 
     const raw = await poolRouter.enqueuePrompt(prompt, {
-      filePath: hasPreviewVideo ? params.previewPath : undefined,
+      filePath: hasPreviewVideo ? resolvedPreviewPath : undefined,
       model: params.model,
       statusLabel: hasPreviewVideo
         ? `Watching Preview video & writing Khmer សម្រាយរឿង (${params.novelTitle})...`
@@ -2185,10 +2203,12 @@ export class TranslationService {
     if (!params.previewPath) {
       throw new Error('Uploaded preview video file was not found on disk');
     }
-    const safePreviewPath = assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
-      allowTilde: true,
-      label: 'preview video'
-    });
+    const safePreviewPath =
+      resolveUploadRef(params.previewPath, this.uploadsDir) ||
+      assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'preview video'
+      });
     if (!fs.existsSync(safePreviewPath) || !fs.statSync(safePreviewPath).isFile()) {
       throw new Error('Uploaded preview video file was not found on disk');
     }
