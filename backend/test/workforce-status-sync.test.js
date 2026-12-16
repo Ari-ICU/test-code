@@ -743,3 +743,76 @@ test('17: Transient UNKNOWN values do not overwrite verified auth/subscription/m
     assert.equal(cgCtrl.observedModel, 'GPT-4o', 'Transient empty DOM must not clobber verified ChatGPT model');
   });
 });
+
+test('Live regression fix: ChatGPT healthy signed-in session without switcher label resolves to Web Session Default (READY, modelVerified=false) and Gemini Free background tab preserves Auto', async () => {
+  const { wf, controllers, mockBrowser, cleanup } = createSyncHarness();
+  try {
+    // 1. ChatGPT signed-in healthy composer with empty modelButtonText (modelDetectionStatus='UNKNOWN') -> Web Session Default & READY
+    controllers.set('acc_chatgpt_live', { connected: true, provider: 'chatgpt', debugPort: 9226 });
+    await wf.syncChatGptAccount('acc_chatgpt_live', {
+      accountId: 'acc_chatgpt_live',
+      debugPort: 9226,
+      signedIn: true,
+      sessionExpired: false,
+      emailMasked: 'th***@gmail.com',
+      accountKey: 'cg_live_key',
+      plan: 'FREE',
+      planLabel: 'ChatGPT Free',
+      planVerified: true,
+      selectedModel: null,
+      selectedModelLabel: null,
+      modelVerified: false,
+      modelDetectionStatus: 'UNKNOWN',
+      sessionHealth: 'healthy',
+      verificationSource: 'visible_account_subscription',
+      lastCheckedAt: new Date().toISOString()
+    });
+    const snapCg = wf.getSnapshot();
+    const cg = snapCg.chatgptReviewers.find((c) => c.accountId === 'acc_chatgpt_live');
+    assert.ok(cg);
+    assert.equal(cg.derivedStatus, 'READY');
+    assert.equal(cg.modelAvailability, 'AVAILABLE');
+    assert.equal(cg.modelVerified, false);
+    assert.equal(cg.modelDetectionStatus, 'WEB_SESSION_DEFAULT');
+    assert.equal(cg.selectedModelLabel, 'Web Session Default');
+
+    // 2. Secondary Gemini Free tab whose background picker returned [] preserves active selected model 'Auto'
+    controllers.set('acc_free_bg', {
+      connected: true,
+      provider: 'gemini',
+      debugPort: 9223,
+      googleAccountIndex: 1,
+      subscription: {
+        accountId: 'acc_free_bg',
+        debugPort: 9223,
+        signedIn: true,
+        sessionExpired: false,
+        emailMasked: 'th***@gmail.com',
+        accountKey: 'free_bg_key',
+        plan: 'FREE',
+        planVerified: true,
+        verificationSource: 'visible_account_subscription',
+        lastCheckedAt: new Date().toISOString()
+      }
+    });
+    mockBrowser.getAvailableModelsForAccount = async () => ({ models: [], currentModel: null, source: 'none', verifiedAt: null });
+    mockBrowser.getSelectedModel = async () => ({ found: true, rawText: 'Auto', normalizedValue: 'auto' });
+
+    const secRuntime = await wf.syncSecondaryGeminiAccount('acc_free_bg');
+    assert.ok(secRuntime);
+    assert.equal(secRuntime.browserStatus, 'CONNECTED');
+    assert.equal(secRuntime.authStatus, 'SIGNED_IN');
+    assert.equal(secRuntime.modelAvailability, 'AVAILABLE');
+    assert.deepEqual(secRuntime.availableModels, ['Auto']);
+    assert.equal(
+      deriveEmployeeStatus({
+        browserStatus: secRuntime.browserStatus,
+        authStatus: secRuntime.authStatus,
+        modelAvailability: secRuntime.modelAvailability
+      }).status,
+      'READY'
+    );
+  } finally {
+    cleanup();
+  }
+});

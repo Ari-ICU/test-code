@@ -856,6 +856,20 @@ export default function WorkforcePage() {
                       : 'Unavailable'}
                   </span>
                 </div>
+                {reviewer?.derivedStatus === 'WAITING_FOR_MODEL' && selectableModels.length > 0 && (
+                  <div className="pt-1.5 border-t border-[#232734] text-[10px] text-amber-300/90 flex items-center justify-between gap-2">
+                    <span>
+                      No explicit PRO badge on discovered models — pick a reviewer model explicitly if desired.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedOverride(true)}
+                      className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-medium flex-shrink-0"
+                    >
+                      Choose Model
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
