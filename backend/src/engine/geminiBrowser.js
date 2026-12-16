@@ -1506,72 +1506,78 @@ class GeminiBrowserController extends EventEmitter {
         };
       }
 
-      await this.page.waitForTimeout(500);
-
-      const rawItems = await this.page.evaluate(() => {
-        const els = Array.from(
-          document.querySelectorAll(
-            '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button, .cdk-overlay-pane [role="option"]'
-          )
-        );
-        const visibleEls = els.filter((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
-        });
-
-        return visibleEls.map((el) => {
-          const lines = (el.innerText || '')
-            .split('\n')
-            .map((s) => s.trim())
-            .filter(Boolean);
-
-          const badgeEls = Array.from(
-            el.querySelectorAll(
-              '[class*="badge"], [class*="pill"], [class*="chip"], [class*="tag"], [data-test-id*="badge"], .mdc-evolution-chip'
+      const readPickerMenuItems = () =>
+        this.page.evaluate(() => {
+          const els = Array.from(
+            document.querySelectorAll(
+              '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button, .cdk-overlay-pane [role="option"]'
             )
           );
-          const explicitBadges = badgeEls
-            .map((b) => (b.innerText || '').trim())
-            .filter((t) => t.length > 0 && t.length <= 24);
+          const visibleEls = els.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && (el.innerText || '').trim().length > 0;
+          });
 
-          const parentGroup = el.closest('[role="radiogroup"], [role="group"], .thinking-level-container, [data-test-id*="thinking"]');
-          const groupLabel = (
-            parentGroup?.getAttribute('aria-label') ||
-            parentGroup?.querySelector('h1, h2, h3, h4, .section-title, .group-label')?.innerText ||
-            ''
-          ).toLowerCase();
-          const inThinkingGroup = groupLabel.includes('thinking level');
+          return visibleEls.map((el) => {
+            const lines = (el.innerText || '')
+              .split('\n')
+              .map((s) => s.trim())
+              .filter(Boolean);
 
-          const locked = Boolean(
-            el.disabled ||
-              el.getAttribute('aria-disabled') === 'true' ||
-              el.querySelector(
-                'mat-icon[fonticon*="lock"], mat-icon[data-mat-icon-name*="lock"], span.google-symbols[aria-label*="lock"]'
+            const badgeEls = Array.from(
+              el.querySelectorAll(
+                '[class*="badge"], [class*="pill"], [class*="chip"], [class*="tag"], [data-test-id*="badge"], .mdc-evolution-chip'
               )
-          );
+            );
+            const explicitBadges = badgeEls
+              .map((b) => (b.innerText || '').trim())
+              .filter((t) => t.length > 0 && t.length <= 24);
 
-          const selected =
-            !locked &&
-            (el.getAttribute('aria-selected') === 'true' ||
-              el.getAttribute('aria-checked') === 'true' ||
-              el.classList.contains('selected') ||
-              el.classList.contains('mdc-list-item--selected') ||
-              Boolean(
+            const parentGroup = el.closest('[role="radiogroup"], [role="group"], .thinking-level-container, [data-test-id*="thinking"]');
+            const groupLabel = (
+              parentGroup?.getAttribute('aria-label') ||
+              parentGroup?.querySelector('h1, h2, h3, h4, .section-title, .group-label')?.innerText ||
+              ''
+            ).toLowerCase();
+            const inThinkingGroup = groupLabel.includes('thinking level');
+
+            const locked = Boolean(
+              el.disabled ||
+                el.getAttribute('aria-disabled') === 'true' ||
                 el.querySelector(
-                  'mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], span.google-symbols[aria-label*="selected"]'
+                  'mat-icon[fonticon*="lock"], mat-icon[data-mat-icon-name*="lock"], span.google-symbols[aria-label*="lock"]'
                 )
-              ));
+            );
 
-          return {
-            lines,
-            explicitBadges,
-            ariaLabel: el.getAttribute('aria-label') || '',
-            selected,
-            locked,
-            inThinkingGroup
-          };
+            const selected =
+              !locked &&
+              (el.getAttribute('aria-selected') === 'true' ||
+                el.getAttribute('aria-checked') === 'true' ||
+                el.classList.contains('selected') ||
+                el.classList.contains('mdc-list-item--selected') ||
+                Boolean(
+                  el.querySelector(
+                    'mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], span.google-symbols[aria-label*="selected"]'
+                  )
+                ));
+
+            return {
+              lines,
+              explicitBadges,
+              ariaLabel: el.getAttribute('aria-label') || '',
+              selected,
+              locked,
+              inThinkingGroup
+            };
+          });
         });
-      });
+
+      let rawItems = [];
+      for (let waitTick = 0; waitTick < 6; waitTick++) {
+        await this.page.waitForTimeout(200);
+        rawItems = await readPickerMenuItems();
+        if (rawItems.length > 0) break;
+      }
 
       // Close menu cleanly
       await this.pressEscape();

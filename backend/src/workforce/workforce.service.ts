@@ -169,13 +169,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       this.browserService.onBrowserLifecycleListeners.push((ev: BrowserLifecycleEvent) => {
         this.handleBrowserLifecycleEvent(ev);
       });
-    }
-    if (Array.isArray((this.browserService as any)?.onAccountDetectedListeners)) {
-      this.browserService.onAccountDetectedListeners.push((ev) => {
-        this.applyExternalAccountDetection(ev);
-      });
-    }
-    if (Array.isArray(this.browserService?.onBrowserReadyListeners)) {
+    } else if (Array.isArray(this.browserService?.onBrowserReadyListeners)) {
+      // Legacy fallback only when a test mock exposes onBrowserReadyListeners without onBrowserLifecycleListeners
       this.browserService.onBrowserReadyListeners.push((accountId: string) => {
         if (this.isAutoMonitorDisabled() || this.activeJobRuns.size > 0) return;
         if (accountId === 'acc_primary') {
@@ -190,6 +185,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             this.syncSecondaryGeminiAccount(accountId).catch(() => {});
           }
         }
+      });
+    }
+    if (Array.isArray((this.browserService as any)?.onAccountDetectedListeners)) {
+      this.browserService.onAccountDetectedListeners.push((ev) => {
+        this.applyExternalAccountDetection(ev);
       });
     }
   }
