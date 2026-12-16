@@ -495,6 +495,31 @@ export class TranslationController {
     }
   }
 
+  @Get(':jobId/export-srt')
+  exportSrt(
+    @Param('jobId') jobId: string,
+    @Query('mode') mode: string | undefined,
+    @Query('bilingual') bilingual: string | undefined,
+    @Res() res: any
+  ) {
+    try {
+      const safeId = validateJobId(jobId);
+      const exportMode = mode === 'final' ? 'final' : 'draft';
+      const result = this.translationService.exportSrt(safeId, {
+        mode: exportMode,
+        bilingual: bilingual === 'true'
+      });
+      res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(result.fileName)}"`);
+      res.setHeader('X-SRT-Output-Mode', result.mode);
+      res.setHeader('X-SRT-Approval-Status', result.approved ? 'approved' : 'draft');
+      return res.status(200).send(result.content);
+    } catch (err: any) {
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'SRT export failed'));
+    }
+  }
+
   @Get(':jobId/download-video')
   downloadMuxedVideo(@Param('jobId') jobId: string, @Query('key') key: string | undefined, @Res() res: any) {
     const safeId = validateJobId(jobId);

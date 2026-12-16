@@ -17,6 +17,7 @@ const {
 const {
   extractJsonPayload,
   validateStructuredReviewOutput,
+  validateStructuredReviewPayload,
   ensureCueProtectionFields,
   ensureStableCueIdentity,
   findCueByStableId,
@@ -1860,6 +1861,679 @@ test('Export safety: export gate always evaluates CURRENT cue data and CURRENT w
       /missing.*10/i,
       'Missing required review ID must block export with affected ID reported'
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// Strict Review JSON Field-Type Validation, Both Reviewer Pipelines & SRT Gate
+// ============================================================================
+
+test('Strict Review JSON (1): accepts valid review JSON with all documented optional fields', () => {
+  const payload = JSON.stringify({
+    reviews: [
+      {
+        id: 101,
+        approved: false,
+        correctedKhmer: 'ព្រឹទ្ធាចារ្យ សូមប្រយ័ត្នផង!',
+        reason: 'Natural Donghua phrasing',
+        proposedStartMs: 1000,
+        proposedEndMs: 2500,
+        timestampEvidence: 'Silero VAD onset 1000ms, offset 2500ms'
+      },
+      {
+        id: 102,
+        approved: true
+      }
+    ]
+  });
+
+  const res = validateStructuredReviewOutput(payload, [101, 102]);
+  assert.equal(res.ok, true);
+  assert.equal(res.validationErrors.length, 0);
+  assert.equal(res.reviewsById.size, 2);
+  assert.deepEqual(res.missingIds, []);
+  assert.deepEqual(res.duplicateIds, []);
+  assert.deepEqual(res.unknownIds, []);
+  const item101 = res.reviewsById.get(101);
+  assert.equal(item101.id, 101);
+  assert.equal(item101.approved, false);
+  assert.equal(item101.correctedKhmer, 'ព្រឹទ្ធាចារ្យ សូមប្រយ័ត្នផង!');
+  assert.equal(item101.reason, 'Natural Donghua phrasing');
+  assert.equal(item101.proposedStartMs, 1000);
+  assert.equal(item101.proposedEndMs, 2500);
+  assert.equal(item101.timestampEvidence, 'Silero VAD onset 1000ms, offset 2500ms');
+});
+
+test('Strict Review JSON (2-4): rejects numeric string ID, missing ID, and decimal ID without Number() coercion', () => {
+  // 2. Numeric string ID "101"
+  const stringId = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: '101', approved: true }] }),
+    [101]
+  );
+  assert.equal(stringId.ok, false);
+  assert.equal(stringId.error, 'invalid_schema');
+  assert.equal(stringId.reviewsById.size, 0);
+  assert.ok(stringId.validationErrors.some((e) => e.field === 'id' && e.code === 'invalid_type'));
+
+  // 3. Missing ID
+  const missingId = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ approved: true }] }),
+    [101]
+  );
+  assert.equal(missingId.ok, false);
+  assert.equal(missingId.error, 'invalid_schema');
+  assert.equal(missingId.reviewsById.size, 0);
+  assert.ok(missingId.validationErrors.some((e) => e.field === 'id' && e.code === 'missing_field'));
+
+  // 4. Decimal ID
+  const decimalId = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101.5, approved: true }] }),
+    [101]
+  );
+  assert.equal(decimalId.ok, false);
+  assert.equal(decimalId.error, 'invalid_schema');
+  assert.equal(decimalId.reviewsById.size, 0);
+  assert.ok(decimalId.validationErrors.some((e) => e.field === 'id' && e.code === 'invalid_value'));
+});
+
+test('Strict Review JSON (5-8): rejects string/missing approved, numeric correctedKhmer, and non-string reason/timestampEvidence', () => {
+  // 5. String approved ("true" / "false") and numeric approved (1)
+  for (const badApproved of ['true', 'false', 1, 0, null]) {
+    const res = validateStructuredReviewOutput(
+      JSON.stringify({ reviews: [{ id: 101, approved: badApproved }] }),
+      [101]
+    );
+    assert.equal(res.ok, false, `approved=${JSON.stringify(badApproved)} must be rejected`);
+    assert.equal(res.error, 'invalid_schema');
+    assert.equal(res.reviewsById.size, 0);
+    assert.ok(
+      res.validationErrors.some((e) => e.field === 'approved' && e.subtitleId === 101 && e.code === 'invalid_type')
+    );
+  }
+
+  // 6. Missing approved
+  const missingApproved = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, correctedKhmer: 'សួស្តី' }] }),
+    [101]
+  );
+  assert.equal(missingApproved.ok, false);
+  assert.equal(missingApproved.error, 'invalid_schema');
+  assert.equal(missingApproved.reviewsById.size, 0);
+  assert.ok(
+    missingApproved.validationErrors.some(
+      (e) => e.field === 'approved' && e.subtitleId === 101 && e.code === 'missing_field'
+    )
+  );
+
+  // 7. Numeric correctedKhmer (and null)
+  for (const badKhmer of [12345, null, true, ['សួស្តី']]) {
+    const res = validateStructuredReviewOutput(
+      JSON.stringify({ reviews: [{ id: 101, approved: false, correctedKhmer: badKhmer }] }),
+      [101]
+    );
+    assert.equal(res.ok, false, `correctedKhmer=${JSON.stringify(badKhmer)} must be rejected`);
+    assert.equal(res.error, 'invalid_schema');
+    assert.equal(res.reviewsById.size, 0);
+    assert.ok(
+      res.validationErrors.some((e) => e.field === 'correctedKhmer' && e.subtitleId === 101 && e.code === 'invalid_type')
+    );
+  }
+
+  // 8. Non-string reason & non-string timestampEvidence
+  for (const badReason of [404, false, null, { text: 'bad' }]) {
+    const res = validateStructuredReviewOutput(
+      JSON.stringify({ reviews: [{ id: 101, approved: false, reason: badReason }] }),
+      [101]
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'invalid_schema');
+    assert.ok(
+      res.validationErrors.some((e) => e.field === 'reason' && e.subtitleId === 101 && e.code === 'invalid_type')
+    );
+  }
+
+  const badEvidence = validateStructuredReviewOutput(
+    JSON.stringify({
+      reviews: [{ id: 101, approved: true, proposedStartMs: 1000, proposedEndMs: 2000, timestampEvidence: 999 }]
+    }),
+    [101]
+  );
+  assert.equal(badEvidence.ok, false);
+  assert.equal(badEvidence.error, 'invalid_schema');
+  assert.ok(
+    badEvidence.validationErrors.some(
+      (e) => e.field === 'timestampEvidence' && e.subtitleId === 101 && e.code === 'invalid_type'
+    )
+  );
+});
+
+test('Strict Review JSON (9-12): rejects invalid/single/NaN/Infinity/negative and inverted timestamps', () => {
+  // 9. Invalid proposedStartMs (string, null, negative, and single-field without proposedEndMs)
+  const strStart = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedStartMs: '1000', proposedEndMs: 2000 }] }),
+    [101]
+  );
+  assert.equal(strStart.ok, false);
+  assert.equal(strStart.error, 'invalid_schema');
+  assert.ok(strStart.validationErrors.some((e) => e.field === 'proposedStartMs' && e.subtitleId === 101));
+
+  const negStart = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedStartMs: -50, proposedEndMs: 2000 }] }),
+    [101]
+  );
+  assert.equal(negStart.ok, false);
+  assert.equal(negStart.error, 'invalid_schema');
+  assert.ok(negStart.validationErrors.some((e) => e.field === 'proposedStartMs' && e.code === 'invalid_timestamp'));
+
+  const onlyStart = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedStartMs: 1000 }] }),
+    [101]
+  );
+  assert.equal(onlyStart.ok, false);
+  assert.equal(onlyStart.error, 'invalid_schema');
+  assert.ok(onlyStart.validationErrors.some((e) => e.field === 'proposedEndMs' && e.code === 'invalid_timestamp'));
+
+  // 10. Invalid proposedEndMs (string, null, negative, and single-field without proposedStartMs)
+  const strEnd = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedStartMs: 1000, proposedEndMs: '2000' }] }),
+    [101]
+  );
+  assert.equal(strEnd.ok, false);
+  assert.equal(strEnd.error, 'invalid_schema');
+  assert.ok(strEnd.validationErrors.some((e) => e.field === 'proposedEndMs' && e.subtitleId === 101));
+
+  const onlyEnd = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedEndMs: 2000 }] }),
+    [101]
+  );
+  assert.equal(onlyEnd.ok, false);
+  assert.equal(onlyEnd.error, 'invalid_schema');
+  assert.ok(onlyEnd.validationErrors.some((e) => e.field === 'proposedStartMs' && e.code === 'invalid_timestamp'));
+
+  // 11. NaN / Infinity / -Infinity timestamp values (via JSON overflow 1e309, raw NaN, and parsed payload)
+  const jsonOverflowInf = validateStructuredReviewOutput(
+    '{"reviews":[{"id":101,"approved":true,"proposedStartMs":1000,"proposedEndMs":1e309}]}',
+    [101]
+  );
+  assert.equal(jsonOverflowInf.ok, false);
+  assert.equal(jsonOverflowInf.error, 'invalid_schema');
+  assert.ok(
+    jsonOverflowInf.validationErrors.some((e) => e.field === 'proposedEndMs' && e.code === 'invalid_value')
+  );
+
+  const rawJsonNan = validateStructuredReviewOutput(
+    '{"reviews":[{"id":101,"approved":true,"proposedStartMs":NaN,"proposedEndMs":2000}]}',
+    [101]
+  );
+  assert.equal(rawJsonNan.ok, false);
+  assert.equal(rawJsonNan.error, 'malformed_json');
+
+  const directNan = validateStructuredReviewPayload(
+    { reviews: [{ id: 101, approved: true, proposedStartMs: Number.NaN, proposedEndMs: 2000 }] },
+    [101]
+  );
+  assert.equal(directNan.ok, false);
+  assert.equal(directNan.error, 'invalid_schema');
+  assert.ok(directNan.validationErrors.some((e) => e.field === 'proposedStartMs' && e.code === 'invalid_value'));
+
+  const directInf = validateStructuredReviewPayload(
+    { reviews: [{ id: 101, approved: true, proposedStartMs: 1000, proposedEndMs: Number.POSITIVE_INFINITY }] },
+    [101]
+  );
+  assert.equal(directInf.ok, false);
+  assert.equal(directInf.error, 'invalid_schema');
+  assert.ok(directInf.validationErrors.some((e) => e.field === 'proposedEndMs' && e.code === 'invalid_value'));
+
+  const directNegInf = validateStructuredReviewPayload(
+    { reviews: [{ id: 101, approved: true, proposedStartMs: Number.NEGATIVE_INFINITY, proposedEndMs: 2000 }] },
+    [101]
+  );
+  assert.equal(directNegInf.ok, false);
+  assert.equal(directNegInf.error, 'invalid_schema');
+  assert.ok(directNegInf.validationErrors.some((e) => e.field === 'proposedStartMs' && e.code === 'invalid_value'));
+
+  // 12. End timestamp <= start timestamp
+  const equalTs = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedStartMs: 2000, proposedEndMs: 2000 }] }),
+    [101]
+  );
+  assert.equal(equalTs.ok, false);
+  assert.equal(equalTs.error, 'invalid_schema');
+  assert.ok(
+    equalTs.validationErrors.some(
+      (e) => e.field === 'proposedEndMs' && e.subtitleId === 101 && e.code === 'invalid_timestamp'
+    )
+  );
+
+  const invertedTs = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true, proposedStartMs: 3000, proposedEndMs: 2000 }] }),
+    [101]
+  );
+  assert.equal(invertedTs.ok, false);
+  assert.equal(invertedTs.error, 'invalid_schema');
+  assert.ok(
+    invertedTs.validationErrors.some(
+      (e) => e.field === 'proposedEndMs' && e.subtitleId === 101 && e.code === 'invalid_timestamp'
+    )
+  );
+});
+
+test('Strict Review JSON (13-18): rejects duplicates, unknowns, null/array entries, unexpected fields, and mixed valid+invalid responses while preserving missingIds', () => {
+  // 13. Duplicate subtitle IDs
+  const dupRes = validateStructuredReviewOutput(
+    JSON.stringify({
+      reviews: [
+        { id: 101, approved: true },
+        { id: 101, approved: false, reason: 'duplicate' }
+      ]
+    }),
+    [101, 102]
+  );
+  assert.equal(dupRes.ok, false);
+  assert.equal(dupRes.error, 'duplicate_id');
+  assert.deepEqual(dupRes.duplicateIds, [101]);
+  assert.equal(dupRes.reviewsById.size, 0, 'Must not expose partial reviews on duplicate_id failure');
+  assert.ok(dupRes.validationErrors.some((e) => e.code === 'duplicate_id' && e.subtitleId === 101));
+
+  // 14. Unknown / invented subtitle IDs
+  const unkRes = validateStructuredReviewOutput(
+    JSON.stringify({
+      reviews: [
+        { id: 101, approved: true },
+        { id: 999, approved: true }
+      ]
+    }),
+    [101, 102]
+  );
+  assert.equal(unkRes.ok, false);
+  assert.equal(unkRes.error, 'unknown_id');
+  assert.deepEqual(unkRes.unknownIds, [999]);
+  assert.equal(unkRes.reviewsById.size, 0, 'Must not expose partial reviews on unknown_id failure');
+  assert.ok(unkRes.validationErrors.some((e) => e.code === 'unknown_id' && e.subtitleId === 999));
+
+  // 15. Missing subtitle IDs (valid schema, incomplete coverage -> ok: true + missingIds tracked)
+  const missRes = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [{ id: 101, approved: true }] }),
+    [101, 102, 103]
+  );
+  assert.equal(missRes.ok, true);
+  assert.equal(missRes.reviewsById.size, 1);
+  assert.equal(missRes.reviewsById.has(102), false);
+  assert.deepEqual(missRes.missingIds, [102, 103]);
+
+  // 16. Null and array review entries
+  const nullEntry = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [null] }),
+    [101]
+  );
+  assert.equal(nullEntry.ok, false);
+  assert.equal(nullEntry.error, 'invalid_schema');
+  assert.equal(nullEntry.reviewsById.size, 0);
+  assert.ok(nullEntry.validationErrors.some((e) => e.field === 'reviews[0]' && e.code === 'invalid_schema'));
+
+  const arrayEntry = validateStructuredReviewOutput(
+    JSON.stringify({ reviews: [[101, true]] }),
+    [101]
+  );
+  assert.equal(arrayEntry.ok, false);
+  assert.equal(arrayEntry.error, 'invalid_schema');
+  assert.equal(arrayEntry.reviewsById.size, 0);
+  assert.ok(arrayEntry.validationErrors.some((e) => e.field === 'reviews[0]' && e.code === 'invalid_schema'));
+
+  // 17. Unexpected review fields (item-level and top-level)
+  const extraItemField = validateStructuredReviewOutput(
+    JSON.stringify({
+      reviews: [{ id: 101, approved: true, humanApproved: true }]
+    }),
+    [101]
+  );
+  assert.equal(extraItemField.ok, false);
+  assert.equal(extraItemField.error, 'invalid_schema');
+  assert.equal(extraItemField.reviewsById.size, 0);
+  assert.ok(
+    extraItemField.validationErrors.some(
+      (e) => e.field === 'humanApproved' && e.subtitleId === 101 && e.code === 'unexpected_field'
+    )
+  );
+
+  const extraTopField = validateStructuredReviewOutput(
+    JSON.stringify({
+      reviews: [{ id: 101, approved: true }],
+      autoApproveAll: true
+    }),
+    [101]
+  );
+  assert.equal(extraTopField.ok, false);
+  assert.equal(extraTopField.error, 'invalid_schema');
+  assert.equal(extraTopField.reviewsById.size, 0);
+  assert.ok(extraTopField.validationErrors.some((e) => e.field === 'autoApproveAll' && e.code === 'unexpected_field'));
+
+  // 18. Mixed response containing valid AND invalid entries must NOT return or apply ANY entries
+  const mixedRes = validateStructuredReviewOutput(
+    JSON.stringify({
+      reviews: [
+        { id: 101, approved: true, correctedKhmer: 'មិនគួរត្រូវបានអនុវត្តទេ!' },
+        { id: 102, approved: 'true' }
+      ]
+    }),
+    [101, 102]
+  );
+  assert.equal(mixedRes.ok, false);
+  assert.equal(mixedRes.error, 'invalid_schema');
+  assert.equal(mixedRes.reviewsById.size, 0, 'Mixed valid+invalid response must discard ALL entries');
+  assert.ok(
+    mixedRes.validationErrors.some((e) => e.field === 'approved' && e.subtitleId === 102 && e.code === 'invalid_type')
+  );
+});
+
+test('Strict Review JSON (19): Invalid Gemini Pro mixed/typed responses must NOT modify translations or invoke ChatGPT Pass 2', async () => {
+  const invalidPayloads = [
+    [
+      'mixed_string_approved',
+      JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'មិនគួរអនុវត្តទេ!' },
+          { id: 2, approved: 'false' }
+        ]
+      })
+    ],
+    [
+      'string_id',
+      JSON.stringify({
+        reviews: [
+          { id: '1', approved: false, correctedKhmer: 'មិនគួរអនុវត្តទេ!' },
+          { id: 2, approved: true }
+        ]
+      })
+    ],
+    [
+      'incomplete_timestamp',
+      JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, proposedStartMs: 1200 },
+          { id: 2, approved: true }
+        ]
+      })
+    ],
+    [
+      'unexpected_field',
+      JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'មិនគួរអនុវត្តទេ!', injected: true },
+          { id: 2, approved: true }
+        ]
+      })
+    ]
+  ];
+
+  for (const [label, proBadJson] of invalidPayloads) {
+    const { svc, job, jobId, cleanup } = createWorkforceHarness({
+      cues: [
+        { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+        { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+      ]
+    });
+
+    try {
+      let chatGptCalls = 0;
+      const { executor } = createThreeStageExecutor({
+        proReply: proBadJson,
+        chatgptHandler: async () => {
+          chatGptCalls++;
+          return JSON.stringify({ reviews: [] });
+        }
+      });
+
+      const state = await svc.runWorkforcePipeline(jobId, {
+        skipTranslationIfPresent: true,
+        enableChatGptQa: true,
+        executorOverride: executor
+      });
+
+      assert.equal(chatGptCalls, 0, `${label}: ChatGPT Pass 2 must not run on invalid Gemini Pro batch`);
+      assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!', `${label}: cue #1 must stay untouched`);
+      assert.equal(job.cues[1].translatedText, 'ឆាប់ទៅ!', `${label}: cue #2 must stay untouched`);
+      assert.equal(state.batches[0].stage, 'failed', `${label}: batch must fail`);
+      assert.match(state.batches[0].lastError || '', /invalid_schema/i, `${label}: batch error must report invalid_schema`);
+      assert.equal(state.stageStates.gemini_pro_reviewer.status, 'FAILED');
+      assert.match(state.stageStates.gemini_pro_reviewer.reason || '', /invalid_schema/i);
+      assert.ok(state.warnings.some((w) => /invalid_schema/i.test(w)));
+      assert.equal(state.workflowStage, 'FAILED');
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test('Strict Review JSON (20): Invalid ChatGPT Pass 2 responses must NOT modify translations or submit duplicate prompts', async () => {
+  const invalidPayloads = [
+    [
+      'mixed_numeric_correctedKhmer',
+      JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'មិនគួរអនុវត្តទេ!' },
+          { id: 2, approved: false, correctedKhmer: 12345 }
+        ]
+      })
+    ],
+    [
+      'missing_approved',
+      JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'មិនគួរអនុវត្តទេ!' },
+          { id: 2 }
+        ]
+      })
+    ],
+    [
+      'unexpected_field',
+      JSON.stringify({
+        reviews: [
+          { id: 1, approved: true, correctedKhmer: 'មិនគួរអនុវត្តទេ!', unexpectedKey: 'nope' },
+          { id: 2, approved: true }
+        ]
+      })
+    ],
+    [
+      'array_entry',
+      JSON.stringify({
+        reviews: [{ id: 1, approved: true, correctedKhmer: 'មិនគួរអនុវត្តទេ!' }, []]
+      })
+    ]
+  ];
+
+  for (const [label, cgBadJson] of invalidPayloads) {
+    const { svc, job, jobId, cleanup } = createWorkforceHarness({
+      cues: [
+        { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' },
+        { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+      ]
+    });
+
+    try {
+      let chatGptCalls = 0;
+      const { executor } = createThreeStageExecutor({
+        proReply: JSON.stringify({
+          reviews: [
+            { id: 1, approved: true },
+            { id: 2, approved: true }
+          ]
+        }),
+        chatgptHandler: async () => {
+          chatGptCalls++;
+          return cgBadJson;
+        }
+      });
+
+      const state = await svc.runWorkforcePipeline(jobId, {
+        skipTranslationIfPresent: true,
+        enableChatGptQa: true,
+        executorOverride: executor
+      });
+
+      const snap = svc.getSnapshot();
+      assert.equal(chatGptCalls, 1, `${label}: invalid schema must NOT re-submit duplicate ChatGPT prompt`);
+      assert.equal(job.cues[0].translatedText, 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!', `${label}: cue #1 must stay untouched`);
+      assert.equal(job.cues[1].translatedText, 'ឆាប់ទៅ!', `${label}: cue #2 must stay untouched`);
+      assert.equal(state.stageStates.chatgpt_reviewer.status, 'FAILED');
+      assert.match(state.stageStates.chatgpt_reviewer.reason || '', /invalid_schema/i);
+      assert.equal(snap.employees.chatgpt_reviewer.status, 'ERROR');
+      assert.ok(state.warnings.some((w) => /invalid_schema/i.test(w)));
+      assert.equal(state.workflowStage, 'PARTIAL');
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test('Strict Review JSON (21-22): Human-approved lines stay locked and revision history + undo/revert work end-to-end', async () => {
+  const lockedCue = { text: '李兄近来可好', translatedText: 'បងលីសុខសប្បាយជាទេ?' };
+  applyHumanApproval(lockedCue, 'បងលី តើសុខសប្បាយឬទេ?', 'Human approved locked line');
+
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      lockedCue,
+      { text: '快走', translatedText: 'ឆាប់ទៅ!' }
+    ]
+  });
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: JSON.stringify({
+        reviews: [
+          { id: 1, approved: false, correctedKhmer: 'បងលីសុខសប្បាយអត់?', reason: 'Pro alt' },
+          { id: 2, approved: false, correctedKhmer: 'ប្រញាប់ចាកចេញទៅ!', reason: 'More dramatic' }
+        ]
+      }),
+      chatgptHandler: async () =>
+        JSON.stringify({
+          reviews: [
+            { id: 1, approved: false, correctedKhmer: 'សួស្តីបងលី', reason: 'ChatGPT alt' },
+            { id: 2, approved: true }
+          ]
+        })
+    });
+
+    const state = await svc.runWorkforcePipeline(jobId, {
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+
+    // Cue #1 remained locked to human approval
+    assert.equal(job.cues[0].translatedText, 'បងលី តើសុខសប្បាយឬទេ?');
+    assert.equal(job.cues[0].finalTranslation, 'បងលី តើសុខសប្បាយឬទេ?');
+    assert.equal(job.cues[0].humanApproved, true);
+    assert.ok(job.cues[0].revisionHistory.some((r) => r.agent === 'gemini_pro_reviewer'));
+    assert.ok(job.cues[0].revisionHistory.some((r) => r.agent === 'chatgpt_reviewer'));
+
+    // Cue #2 got Gemini Pro candidate suggestion, preserved originalTranslation, and awaits human approval
+    assert.equal(job.cues[1].originalTranslation, 'ឆាប់ទៅ!');
+    assert.equal(job.cues[1].translatedText, 'ប្រញាប់ចាកចេញទៅ!');
+    assert.notEqual(job.cues[1].humanApproved, true);
+
+    const cue2Finding = state.translationFindings.find((f) => f.subtitleId === 2 && f.agent === 'gemini_pro_reviewer');
+    assert.ok(cue2Finding);
+
+    // Human reverts cue #2 back to original draft via revertTranslationFinding
+    const revertRes = svc.revertTranslationFinding(jobId, cue2Finding.id);
+    assert.equal(revertRes.ok, true);
+    assert.equal(revertRes.restoredKhmer, 'ឆាប់ទៅ!');
+    assert.equal(job.cues[1].translatedText, 'ឆាប់ទៅ!');
+    assert.equal(job.cues[1].finalTranslation, 'ឆាប់ទៅ!');
+    assert.equal(job.cues[1].humanApproved, true);
+    assert.ok(job.cues[1].revisionHistory.some((r) => r.agent === 'human' && r.text === 'ឆាប់ទៅ!'));
+    const updatedState = svc.getSnapshot().jobs[jobId];
+    assert.equal(updatedState.workflowStage, 'COMPLETED');
+    assert.equal(updatedState.approvalStatus, 'approved');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Export & QA compatibility: draft SRT export is not blocked while final SRT export enforces approval/QC safety gate', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'srt-export-gate-'));
+  const mockBrowser = { getPoolRouter: () => ({}) };
+  const mockWs = { broadcast: () => {}, addLog: () => {} };
+  const ts = new TranslationService(mockBrowser, mockWs);
+  ts.outputsDir = tmpDir;
+  const jobId = `srt_gate_${Date.now()}`;
+
+  try {
+    ts.activeJobs.set(jobId, {
+      id: jobId,
+      inputType: 'video',
+      fileName: 'ep10.mp4',
+      status: 'completed',
+      targetLanguage: 'km',
+      cues: [{ index: 1, subtitleId: 1, originalId: 1, startMs: 500, endMs: 2500, text: '快走', translatedText: 'ឆាប់ទៅ!' }]
+    });
+
+    let wfState = {
+      jobId,
+      workflowStage: 'WAITING_FOR_APPROVAL',
+      approvalStatus: 'changes_requested',
+      stageStates: {
+        gemini_pro_reviewer: { status: 'COMPLETED' },
+        chatgpt_reviewer: { status: 'COMPLETED' },
+        deterministic_qa: { status: 'COMPLETED' },
+        human_approval: { status: 'WAITING_FOR_APPROVAL', reason: '1 unresolved QA finding' }
+      },
+      batches: [{ batchIndex: 0, stage: 'changes_requested', lastError: null }],
+      translationFindings: [
+        {
+          id: 'f_srt_1',
+          cueIndex: 0,
+          subtitleId: 1,
+          severity: 'error',
+          category: 'reviewer_rejected',
+          agent: 'chatgpt_reviewer',
+          message: '[ChatGPT Final QA] Needs tone confirmation',
+          applied: false,
+          humanApproved: false
+        }
+      ],
+      timestampProposals: [],
+      warnings: []
+    };
+    ts.workforceStateProvider = (id) => (id === jobId ? wfState : null);
+
+    // 1. Draft SRT generation MUST NOT be unexpectedly blocked, and clearly indicates draft/unapproved status
+    const draftRes = ts.exportSrt(jobId, { mode: 'draft' });
+    assert.equal(draftRes.ok, true);
+    assert.equal(draftRes.mode, 'draft');
+    assert.equal(draftRes.approved, false);
+    assert.equal(draftRes.exportGate.allowed, false);
+    assert.ok(draftRes.content.includes('ឆាប់ទៅ!'));
+
+    // 2. Final SRT export MUST enforce the exact approval/QC gate and refuse while unresolved findings remain
+    assert.throws(
+      () => ts.exportSrt(jobId, { mode: 'final' }),
+      /Export blocked by unresolved QA\/approval gate/i
+    );
+
+    // 3. Once resolved & human-approved, final SRT export succeeds and marks srtStage as approved
+    wfState = {
+      ...wfState,
+      workflowStage: 'COMPLETED',
+      approvalStatus: 'approved',
+      stageStates: {
+        ...wfState.stageStates,
+        human_approval: { status: 'COMPLETED', reason: 'All items approved' }
+      },
+      batches: [{ batchIndex: 0, stage: 'approved', lastError: null }],
+      translationFindings: [{ ...wfState.translationFindings[0], applied: true, humanApproved: true }]
+    };
+
+    const finalRes = ts.exportSrt(jobId, { mode: 'final' });
+    assert.equal(finalRes.ok, true);
+    assert.equal(finalRes.mode, 'final');
+    assert.equal(finalRes.approved, true);
+    assert.equal(finalRes.exportGate.allowed, true);
+    assert.match(finalRes.fileName, /\.final\.srt$/);
+    assert.equal(ts.getJob(jobId).outputs.srtStage, 'approved');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

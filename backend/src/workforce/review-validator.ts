@@ -8,15 +8,47 @@ export interface StructuredReviewItem {
   timestampEvidence?: string;
 }
 
+export type ReviewValidationErrorCode =
+  | 'empty_response'
+  | 'malformed_json'
+  | 'invalid_schema'
+  | 'missing_field'
+  | 'invalid_type'
+  | 'invalid_value'
+  | 'invalid_timestamp'
+  | 'unexpected_field'
+  | 'duplicate_id'
+  | 'unknown_id';
+
+export interface ReviewValidationError {
+  code: ReviewValidationErrorCode;
+  field: string;
+  subtitleId?: number;
+  entryIndex?: number;
+  message: string;
+}
+
 export interface ReviewValidationResult {
   ok: boolean;
   error?: 'empty_response' | 'malformed_json' | 'invalid_schema' | 'duplicate_id' | 'unknown_id';
   errorDetail?: string;
+  validationErrors: ReviewValidationError[];
   reviewsById: Map<number, StructuredReviewItem>;
   duplicateIds: number[];
   unknownIds: number[];
   missingIds: number[];
 }
+
+const ALLOWED_TOP_LEVEL_REVIEW_FIELDS = new Set(['reviews']);
+const ALLOWED_REVIEW_ITEM_FIELDS = new Set([
+  'id',
+  'approved',
+  'correctedKhmer',
+  'reason',
+  'proposedStartMs',
+  'proposedEndMs',
+  'timestampEvidence'
+]);
 
 export type RevisionAgent = 'translator' | 'gemini_pro_reviewer' | 'chatgpt_reviewer' | 'human';
 
@@ -118,115 +150,332 @@ export function extractJsonPayload(rawText: string): string | null {
   return candidate.slice(firstBrace, lastBrace + 1);
 }
 
+function describeJsType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 /**
- * Strictly validate structured reviewer JSON output:
- * - Rejects malformed JSON
- * - Rejects duplicate subtitle IDs
- * - Rejects unknown / invented subtitle IDs
- * - Tracks missing subtitle IDs
+ * Strictly validate an already-parsed structured reviewer JSON payload against the documented schema.
+ * - Rejects non-object/null/array entries and unexpected properties
+ * - Rejects missing required fields and wrong JavaScript types without coercion
+ * - Rejects NaN, Infinity, negative, incomplete, or inverted timestamp proposals
+ * - Rejects duplicate subtitle IDs and unknown/invented subtitle IDs
+ * - Tracks missing subtitle IDs without marking them approved
+ * - Returns an empty reviewsById map whenever validation fails so callers never apply partial invalid data
  */
-export function validateStructuredReviewOutput(
-  rawText: string,
+export function validateStructuredReviewPayload(
+  parsed: unknown,
   expectedIds: number[]
 ): ReviewValidationResult {
-  const reviewsById = new Map<number, StructuredReviewItem>();
   const expectedSet = new Set(expectedIds);
 
-  if (!rawText || !String(rawText).trim()) {
-    return {
-      ok: false,
-      error: 'empty_response',
-      errorDetail: 'Reviewer returned an empty response',
-      reviewsById,
-      duplicateIds: [],
-      unknownIds: [],
-      missingIds: [...expectedIds]
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const err: ReviewValidationError = {
+      code: 'invalid_schema',
+      field: '$',
+      message: `Expected top-level JSON object {"reviews": [...]} (got ${describeJsType(parsed)})`
     };
-  }
-
-  const jsonSlice = extractJsonPayload(rawText);
-  if (!jsonSlice) {
-    return {
-      ok: false,
-      error: 'malformed_json',
-      errorDetail: 'Could not locate a JSON object in reviewer response',
-      reviewsById,
-      duplicateIds: [],
-      unknownIds: [],
-      missingIds: [...expectedIds]
-    };
-  }
-
-  let parsed: any;
-  try {
-    parsed = JSON.parse(jsonSlice);
-  } catch (err: any) {
-    return {
-      ok: false,
-      error: 'malformed_json',
-      errorDetail: `JSON parse failed: ${err?.message || 'invalid JSON'}`,
-      reviewsById,
-      duplicateIds: [],
-      unknownIds: [],
-      missingIds: [...expectedIds]
-    };
-  }
-
-  if (!parsed || !Array.isArray(parsed.reviews)) {
     return {
       ok: false,
       error: 'invalid_schema',
-      errorDetail: 'Expected top-level {"reviews": [...]} array',
-      reviewsById,
+      errorDetail: err.message,
+      validationErrors: [err],
+      reviewsById: new Map(),
       duplicateIds: [],
       unknownIds: [],
       missingIds: [...expectedIds]
     };
   }
 
-  const duplicateIds: number[] = [];
-  const unknownIds: number[] = [];
+  const topLevel = parsed as Record<string, unknown>;
+  const topLevelErrors: ReviewValidationError[] = [];
 
-  for (const item of parsed.reviews) {
-    if (!item || typeof item !== 'object') {
-      return {
-        ok: false,
-        error: 'invalid_schema',
-        errorDetail: 'Review entry must be a JSON object',
-        reviewsById,
-        duplicateIds,
-        unknownIds,
-        missingIds: [...expectedIds]
-      };
+  for (const key of Object.keys(topLevel)) {
+    if (!ALLOWED_TOP_LEVEL_REVIEW_FIELDS.has(key)) {
+      topLevelErrors.push({
+        code: 'unexpected_field',
+        field: key,
+        message: `Unexpected top-level field "${key}" in reviewer response`
+      });
     }
-    const id = Number(item.id);
-    if (!Number.isInteger(id) || !expectedSet.has(id)) {
-      unknownIds.push(Number.isFinite(id) ? id : -1);
-      continue;
-    }
-    if (reviewsById.has(id)) {
-      duplicateIds.push(id);
-      continue;
-    }
-    reviewsById.set(id, {
-      id,
-      approved: item.approved === true,
-      correctedKhmer: typeof item.correctedKhmer === 'string' ? item.correctedKhmer.trim() : undefined,
-      reason: typeof item.reason === 'string' ? item.reason.trim() : undefined,
-      proposedStartMs: item.proposedStartMs !== undefined ? Number(item.proposedStartMs) : undefined,
-      proposedEndMs: item.proposedEndMs !== undefined ? Number(item.proposedEndMs) : undefined,
-      timestampEvidence: typeof item.timestampEvidence === 'string' ? item.timestampEvidence.trim() : undefined
+  }
+
+  if (!hasOwn(topLevel, 'reviews') || !Array.isArray(topLevel.reviews)) {
+    topLevelErrors.push({
+      code: 'invalid_schema',
+      field: 'reviews',
+      message: 'Expected top-level {"reviews": [...]} array'
     });
   }
 
-  const missingIds = expectedIds.filter((id) => !reviewsById.has(id));
+  if (topLevelErrors.length > 0) {
+    return {
+      ok: false,
+      error: 'invalid_schema',
+      errorDetail: topLevelErrors.map((e) => e.message).join('; '),
+      validationErrors: topLevelErrors,
+      reviewsById: new Map(),
+      duplicateIds: [],
+      unknownIds: [],
+      missingIds: [...expectedIds]
+    };
+  }
+
+  const rawReviews = topLevel.reviews as unknown[];
+  const reviewsById = new Map<number, StructuredReviewItem>();
+  const seenIds = new Set<number>();
+  const duplicateIds: number[] = [];
+  const unknownIds: number[] = [];
+  const schemaErrors: ReviewValidationError[] = [];
+  const idErrors: ReviewValidationError[] = [];
+
+  for (let entryIndex = 0; entryIndex < rawReviews.length; entryIndex++) {
+    const rawItem = rawReviews[entryIndex];
+    if (rawItem === null || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      schemaErrors.push({
+        code: 'invalid_schema',
+        field: `reviews[${entryIndex}]`,
+        entryIndex,
+        message: `Review entry at reviews[${entryIndex}] must be a JSON object (got ${describeJsType(rawItem)})`
+      });
+      continue;
+    }
+
+    const item = rawItem as Record<string, unknown>;
+    const entrySchemaErrorsStart = schemaErrors.length;
+
+    // 1. Validate required field: id (must be a finite integer number — no string coercion)
+    let validId: number | undefined;
+    if (!hasOwn(item, 'id') || item.id === undefined) {
+      schemaErrors.push({
+        code: 'missing_field',
+        field: 'id',
+        entryIndex,
+        message: `Missing required field "id" at reviews[${entryIndex}]`
+      });
+    } else if (typeof item.id !== 'number') {
+      schemaErrors.push({
+        code: 'invalid_type',
+        field: 'id',
+        entryIndex,
+        message: `Field "id" at reviews[${entryIndex}] must be an integer number (got ${describeJsType(item.id)})`
+      });
+    } else if (!Number.isFinite(item.id) || !Number.isInteger(item.id)) {
+      schemaErrors.push({
+        code: 'invalid_value',
+        field: 'id',
+        entryIndex,
+        message: `Field "id" at reviews[${entryIndex}] must be a finite integer (got ${String(item.id)})`
+      });
+    } else {
+      validId = item.id;
+    }
+
+    const targetLabel = validId !== undefined ? `subtitle #${validId}` : `reviews[${entryIndex}]`;
+    const idMeta = validId !== undefined ? { subtitleId: validId } : {};
+
+    // 2. Reject unexpected properties not part of the documented reviewer schema
+    for (const key of Object.keys(item)) {
+      if (!ALLOWED_REVIEW_ITEM_FIELDS.has(key)) {
+        schemaErrors.push({
+          code: 'unexpected_field',
+          field: key,
+          ...idMeta,
+          entryIndex,
+          message: `Unexpected review field "${key}" on ${targetLabel}`
+        });
+      }
+    }
+
+    // 3. Validate required field: approved (must be an actual boolean — no coercion)
+    if (!hasOwn(item, 'approved') || item.approved === undefined) {
+      schemaErrors.push({
+        code: 'missing_field',
+        field: 'approved',
+        ...idMeta,
+        entryIndex,
+        message: `Missing required field "approved" on ${targetLabel}`
+      });
+    } else if (typeof item.approved !== 'boolean') {
+      schemaErrors.push({
+        code: 'invalid_type',
+        field: 'approved',
+        ...idMeta,
+        entryIndex,
+        message: `Field "approved" on ${targetLabel} must be a boolean (got ${describeJsType(item.approved)})`
+      });
+    }
+
+    // 4. Validate optional string fields
+    for (const strField of ['correctedKhmer', 'reason', 'timestampEvidence'] as const) {
+      if (hasOwn(item, strField) && item[strField] !== undefined) {
+        if (typeof item[strField] !== 'string') {
+          schemaErrors.push({
+            code: 'invalid_type',
+            field: strField,
+            ...idMeta,
+            entryIndex,
+            message: `Field "${strField}" on ${targetLabel} must be a string (got ${describeJsType(item[strField])})`
+          });
+        }
+      }
+    }
+
+    // 5. Validate optional timestamp proposal fields (finite numbers, non-negative, complete pair, end > start)
+    const hasStart = hasOwn(item, 'proposedStartMs') && item.proposedStartMs !== undefined;
+    const hasEnd = hasOwn(item, 'proposedEndMs') && item.proposedEndMs !== undefined;
+    let validStartMs: number | undefined;
+    let validEndMs: number | undefined;
+
+    if (hasStart) {
+      if (typeof item.proposedStartMs !== 'number') {
+        schemaErrors.push({
+          code: 'invalid_type',
+          field: 'proposedStartMs',
+          ...idMeta,
+          entryIndex,
+          message: `Field "proposedStartMs" on ${targetLabel} must be a finite number (got ${describeJsType(item.proposedStartMs)})`
+        });
+      } else if (!Number.isFinite(item.proposedStartMs)) {
+        schemaErrors.push({
+          code: 'invalid_value',
+          field: 'proposedStartMs',
+          ...idMeta,
+          entryIndex,
+          message: `Field "proposedStartMs" on ${targetLabel} must be a finite number (got ${String(item.proposedStartMs)})`
+        });
+      } else if (item.proposedStartMs < 0) {
+        schemaErrors.push({
+          code: 'invalid_timestamp',
+          field: 'proposedStartMs',
+          ...idMeta,
+          entryIndex,
+          message: `Field "proposedStartMs" on ${targetLabel} must be >= 0 (got ${item.proposedStartMs})`
+        });
+      } else {
+        validStartMs = item.proposedStartMs;
+      }
+    }
+
+    if (hasEnd) {
+      if (typeof item.proposedEndMs !== 'number') {
+        schemaErrors.push({
+          code: 'invalid_type',
+          field: 'proposedEndMs',
+          ...idMeta,
+          entryIndex,
+          message: `Field "proposedEndMs" on ${targetLabel} must be a finite number (got ${describeJsType(item.proposedEndMs)})`
+        });
+      } else if (!Number.isFinite(item.proposedEndMs)) {
+        schemaErrors.push({
+          code: 'invalid_value',
+          field: 'proposedEndMs',
+          ...idMeta,
+          entryIndex,
+          message: `Field "proposedEndMs" on ${targetLabel} must be a finite number (got ${String(item.proposedEndMs)})`
+        });
+      } else if (item.proposedEndMs < 0) {
+        schemaErrors.push({
+          code: 'invalid_timestamp',
+          field: 'proposedEndMs',
+          ...idMeta,
+          entryIndex,
+          message: `Field "proposedEndMs" on ${targetLabel} must be >= 0 (got ${item.proposedEndMs})`
+        });
+      } else {
+        validEndMs = item.proposedEndMs;
+      }
+    }
+
+    if (hasStart !== hasEnd) {
+      const missingField = hasStart ? 'proposedEndMs' : 'proposedStartMs';
+      schemaErrors.push({
+        code: 'invalid_timestamp',
+        field: missingField,
+        ...idMeta,
+        entryIndex,
+        message: `Incomplete timestamp proposal on ${targetLabel}: both "proposedStartMs" and "proposedEndMs" must be provided together`
+      });
+    } else if (validStartMs !== undefined && validEndMs !== undefined && validEndMs <= validStartMs) {
+      schemaErrors.push({
+        code: 'invalid_timestamp',
+        field: 'proposedEndMs',
+        ...idMeta,
+        entryIndex,
+        message: `Invalid timestamp proposal on ${targetLabel}: proposedEndMs (${validEndMs}) must be greater than proposedStartMs (${validStartMs})`
+      });
+    }
+
+    // 6. Validate ID membership & uniqueness
+    if (validId !== undefined) {
+      if (!expectedSet.has(validId)) {
+        unknownIds.push(validId);
+        idErrors.push({
+          code: 'unknown_id',
+          field: 'id',
+          subtitleId: validId,
+          entryIndex,
+          message: `Unknown/invented subtitle ID #${validId} at reviews[${entryIndex}]`
+        });
+        continue;
+      }
+      if (seenIds.has(validId)) {
+        duplicateIds.push(validId);
+        idErrors.push({
+          code: 'duplicate_id',
+          field: 'id',
+          subtitleId: validId,
+          entryIndex,
+          message: `Duplicate review entry for subtitle ID #${validId} at reviews[${entryIndex}]`
+        });
+        continue;
+      }
+      seenIds.add(validId);
+
+      const entryHasSchemaError = schemaErrors.length > entrySchemaErrorsStart;
+      if (!entryHasSchemaError) {
+        reviewsById.set(validId, {
+          id: validId,
+          approved: item.approved as boolean,
+          correctedKhmer: typeof item.correctedKhmer === 'string' ? item.correctedKhmer.trim() : undefined,
+          reason: typeof item.reason === 'string' ? item.reason.trim() : undefined,
+          proposedStartMs: validStartMs,
+          proposedEndMs: validEndMs,
+          timestampEvidence: typeof item.timestampEvidence === 'string' ? item.timestampEvidence.trim() : undefined
+        });
+      }
+    }
+  }
+
+  const missingIds = expectedIds.filter((id) => !seenIds.has(id));
+  const validationErrors = [...schemaErrors, ...idErrors];
+
+  if (schemaErrors.length > 0) {
+    return {
+      ok: false,
+      error: 'invalid_schema',
+      errorDetail: schemaErrors.map((e) => e.message).join('; '),
+      validationErrors,
+      reviewsById: new Map(),
+      duplicateIds,
+      unknownIds,
+      missingIds: [...expectedIds]
+    };
+  }
 
   if (duplicateIds.length > 0) {
     return {
       ok: false,
       error: 'duplicate_id',
       errorDetail: `Duplicate review ID(s): ${duplicateIds.join(', ')}`,
-      reviewsById,
+      validationErrors,
+      reviewsById: new Map(),
       duplicateIds,
       unknownIds,
       missingIds
@@ -238,7 +487,8 @@ export function validateStructuredReviewOutput(
       ok: false,
       error: 'unknown_id',
       errorDetail: `Unknown/invented subtitle ID(s): ${unknownIds.join(', ')}`,
-      reviewsById,
+      validationErrors,
+      reviewsById: new Map(),
       duplicateIds,
       unknownIds,
       missingIds
@@ -247,11 +497,86 @@ export function validateStructuredReviewOutput(
 
   return {
     ok: true,
+    validationErrors: [],
     reviewsById,
-    duplicateIds,
-    unknownIds,
+    duplicateIds: [],
+    unknownIds: [],
     missingIds
   };
+}
+
+/**
+ * Strictly validate structured reviewer JSON output:
+ * - Rejects empty / malformed JSON
+ * - Strictly validates field types, required fields, timestamp proposals, and rejects unexpected properties
+ * - Rejects duplicate subtitle IDs
+ * - Rejects unknown / invented subtitle IDs
+ * - Tracks missing subtitle IDs without marking them approved
+ */
+export function validateStructuredReviewOutput(
+  rawText: string,
+  expectedIds: number[]
+): ReviewValidationResult {
+  if (!rawText || !String(rawText).trim()) {
+    const err: ReviewValidationError = {
+      code: 'empty_response',
+      field: '$',
+      message: 'Reviewer returned an empty response'
+    };
+    return {
+      ok: false,
+      error: 'empty_response',
+      errorDetail: err.message,
+      validationErrors: [err],
+      reviewsById: new Map(),
+      duplicateIds: [],
+      unknownIds: [],
+      missingIds: [...expectedIds]
+    };
+  }
+
+  const jsonSlice = extractJsonPayload(rawText);
+  if (!jsonSlice) {
+    const err: ReviewValidationError = {
+      code: 'malformed_json',
+      field: '$',
+      message: 'Could not locate a JSON object in reviewer response'
+    };
+    return {
+      ok: false,
+      error: 'malformed_json',
+      errorDetail: err.message,
+      validationErrors: [err],
+      reviewsById: new Map(),
+      duplicateIds: [],
+      unknownIds: [],
+      missingIds: [...expectedIds]
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch (err: any) {
+    const detail = `JSON parse failed: ${err?.message || 'invalid JSON'}`;
+    const vErr: ReviewValidationError = {
+      code: 'malformed_json',
+      field: '$',
+      message: detail
+    };
+    return {
+      ok: false,
+      error: 'malformed_json',
+      errorDetail: detail,
+      validationErrors: [vErr],
+      reviewsById: new Map(),
+      duplicateIds: [],
+      unknownIds: [],
+      missingIds: [...expectedIds]
+    };
+  }
+
+  return validateStructuredReviewPayload(parsed, expectedIds);
 }
 
 /**

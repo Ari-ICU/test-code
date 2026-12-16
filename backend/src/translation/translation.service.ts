@@ -254,7 +254,8 @@ export class TranslationService {
       job.outputs = {
         ...(job.outputs || {}),
         srtUrl: job.outputs?.srtUrl || `/outputs/${encodeURIComponent(srtFileName)}`,
-        srtPath: srtOutputPath
+        srtPath: srtOutputPath,
+        srtStage: 'draft'
       };
 
       this.wsHub.addLog('system', 'success', job.message);
@@ -333,7 +334,8 @@ export class TranslationService {
       episodeGlossary,
       outputs: {
         srtUrl: `/outputs/${encodeURIComponent(srtFileName)}`,
-        srtPath: srtOutputPath
+        srtPath: srtOutputPath,
+        srtStage: 'draft'
       },
       abortController: new AbortController()
     };
@@ -458,7 +460,8 @@ export class TranslationService {
       job.cuesVersion = job.cuesVersion || 0;
       job.outputs = {
         srtUrl: `/outputs/${encodeURIComponent(srtFileName)}`,
-        srtPath: srtOutputPath
+        srtPath: srtOutputPath,
+        srtStage: 'draft'
       };
 
       const poolRouter = this.browserService.getPoolRouter();
@@ -572,7 +575,8 @@ export class TranslationService {
       job.message = `Translation completed! (${job.cues.length} subtitle lines saved to ${srtFileName})`;
       job.outputs = {
         srtUrl: `/outputs/${encodeURIComponent(srtFileName)}`,
-        srtPath: srtOutputPath
+        srtPath: srtOutputPath,
+        srtStage: 'draft'
       };
 
       this.wsHub.addLog('system', 'success', `Job finished: ${job.cues.length} subtitles saved to ${srtFileName}`);
@@ -696,6 +700,7 @@ export class TranslationService {
         formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
         'utf8'
       );
+      job.outputs.srtStage = 'draft';
     }
     this.wsHub.addLog('system', 'info', `Updated ${cues.length} subtitle cues inline`);
     this.broadcastJob(job);
@@ -802,6 +807,76 @@ export class TranslationService {
       );
     }
     return exportGate;
+  }
+
+  /**
+   * Generate SRT output explicitly distinguished as either:
+   * - `mode: 'draft'` (default): working/draft SRT output, never unexpectedly blocked by pending QA/approvals.
+   * - `mode: 'final'`: final approved SRT output, strictly enforcing the same deterministic QC + workforce
+   *   approval safety gate as final video exports.
+   */
+  public exportSrt(
+    jobId: string,
+    options: { mode?: 'draft' | 'final'; bilingual?: boolean } = {}
+  ): {
+    ok: true;
+    mode: 'draft' | 'final';
+    approved: boolean;
+    fileName: string;
+    srtPath: string;
+    srtUrl: string;
+    content: string;
+    exportGate: ExportSafetyEvaluation;
+  } {
+    const job = this.activeJobs.get(jobId);
+    if (!job || !Array.isArray(job.cues) || job.cues.length === 0) {
+      throw new Error('Translated subtitles are not ready yet');
+    }
+
+    const mode: 'draft' | 'final' = options.mode === 'final' ? 'final' : 'draft';
+    const bilingual = Boolean(options.bilingual);
+    const targetLang = job.targetLanguage || 'km';
+    const baseName = path.basename(job.fileName || jobId, path.extname(job.fileName || jobId));
+
+    let exportGate: ExportSafetyEvaluation;
+    if (mode === 'final') {
+      exportGate = this.assertExportAllowed(jobId);
+    } else {
+      const evaluated = this.evaluateJobExportSafety(jobId);
+      exportGate = evaluated.exportGate;
+    }
+
+    const content = formatCuesToSrt(job.cues, { useTranslated: true, bilingual });
+    const suffix = bilingual ? `${targetLang}.bilingual` : targetLang;
+    const fileName = mode === 'final' ? `${baseName}.${suffix}.final.srt` : `${baseName}.${suffix}.srt`;
+    fs.mkdirSync(this.outputsDir, { recursive: true });
+    const srtPath = assertSafePath(path.join(this.outputsDir, fileName), [this.outputsDir], {
+      label: 'SRT export file'
+    });
+    fs.writeFileSync(srtPath, content, 'utf8');
+    const srtUrl = `/outputs/${encodeURIComponent(fileName)}`;
+
+    job.outputs = {
+      ...(job.outputs || {}),
+      ...(mode === 'final'
+        ? { finalSrtUrl: srtUrl, finalSrtPath: srtPath, srtStage: 'approved' }
+        : {
+            srtUrl: job.outputs?.srtUrl || srtUrl,
+            srtPath: job.outputs?.srtPath || srtPath,
+            srtStage: job.outputs?.srtStage || 'draft'
+          })
+    };
+
+    return {
+      ok: true,
+      mode,
+      approved: exportGate.allowed,
+      fileName,
+      srtPath,
+      srtUrl,
+      content,
+      exportGate
+    };
   }
 
   private collectProtectedCueIds(jobId: string): number[] {

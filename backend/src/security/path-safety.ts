@@ -156,6 +156,8 @@ export function sanitizeJobForClient(job: any): any {
   const safeOutputs = job.outputs
     ? {
         srtUrl: job.outputs.srtUrl,
+        finalSrtUrl: job.outputs.finalSrtUrl,
+        srtStage: job.outputs.srtStage,
         muxedVideoUrl: job.outputs.muxedVideoUrl,
         muxedVideoName: job.outputs.muxedVideoName
       }

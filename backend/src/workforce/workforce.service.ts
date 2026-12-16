@@ -2424,6 +2424,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     let proMissingTotal = 0;
     const proMissingIds: number[] = [];
     let proFailedBatches = 0;
+    let proLastError: string | null = null;
     let tsIssuesTotal = 0;
 
     this.setStageState(
@@ -2627,9 +2628,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         const expectedIds = batchPayload.map((x: any) => x.id);
         const validation = validateStructuredReviewOutput(rawReview, expectedIds);
         if (!validation.ok) {
-          // Strict JSON policy: NEVER apply partial changes from malformed, duplicate-ID, or unknown-ID responses.
+          // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
           const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;
           proFailedBatches++;
+          proLastError = errDetail;
           batch.stage = 'failed';
           batch.lastError = errDetail;
           batch.updatedAt = new Date().toISOString();
@@ -2777,10 +2779,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             });
           }
 
-          // Validate any AI-proposed timestamp correction deterministically (NEVER blindly apply!)
-          if (rev.proposedStartMs !== undefined || rev.proposedEndMs !== undefined) {
-            const pStart = rev.proposedStartMs !== undefined ? Number(rev.proposedStartMs) : Number(cue.startMs);
-            const pEnd = rev.proposedEndMs !== undefined ? Number(rev.proposedEndMs) : Number(cue.endMs);
+          // Validate any AI-proposed timestamp correction deterministically (NEVER blindly apply or fabricate incomplete proposals!)
+          if (rev.proposedStartMs !== undefined && rev.proposedEndMs !== undefined) {
+            const pStart = rev.proposedStartMs;
+            const pEnd = rev.proposedEndMs;
             const tsVal = validateTimestampProposal(job.cues, globalIdx, pStart, pEnd, {
               reason: rev.reason || 'Reviewer timestamp suggestion',
               evidence: rev.timestampEvidence || ''
@@ -3249,6 +3251,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         }
       } catch (err: any) {
         const msg = err?.message || 'Reviewer batch failed';
+        proLastError = msg;
         batch.stage = 'failed';
         batch.lastError = msg;
         batch.updatedAt = new Date().toISOString();
@@ -3278,7 +3281,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         (!allProFailed && proMissingTotal > 0);
 
       const proStageReason = allProFailed
-        ? 'Gemini Pro review failed on all batches'
+        ? proLastError || 'Gemini Pro review failed on all batches'
         : someProFailedOrMissing
         ? `Gemini Pro review partial: ${reviewableBatches.length - failedProBatches}/${reviewableBatches.length} batch(es) completed, ${failedProBatches} failed, ${proMissingTotal} missing cue(s)`
         : `Reviewed ${reviewableBatches.length} batch(es): ${approvedTotal} approved, ${correctedTotal} corrected, ${rejectedTotal} rejected`;
