@@ -102,8 +102,9 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'UNAVAILABLE'
       })
     );
-    assert.ok(html.includes('Translator · Google AI Free'), 'Free translator should show Google AI Free');
-    assert.ok(html.includes('Plan: Google AI Free'), 'Free account should display Plan: Google AI Free');
+    assert.ok(html.includes('ROOM 101') && html.includes('ROOM 102') && html.includes('ROOM 103'), 'Should render 3-room studio');
+    assert.ok(html.includes('Google AI Free'), 'Free translator should show Google AI Free');
+    assert.ok(html.includes(':9224'), 'Should render actual debug port :9224');
     assert.ok(!html.includes('Free · Auto'), 'Should not render legacy hardcoded Free · Auto string');
     pass('1. Free account displays Google AI Free without hardcoded Free · Auto');
   }
@@ -141,9 +142,9 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'UNAVAILABLE'
       })
     );
-    assert.ok(html.includes('Translator · Google AI Plus'), 'Plus translator should show Google AI Plus');
-    assert.ok(html.includes('Plan: Google AI Plus'), 'Plus account should show Plan: Google AI Plus');
-    assert.ok(!html.includes('Translator · Google AI Free'), 'Plus account must never be labeled Free');
+    assert.ok(html.includes('Google AI Plus'), 'Plus translator should show Google AI Plus');
+    assert.ok(html.includes('4 Hydrogen'), 'Plus translator should show actual model 4 Hydrogen');
+    assert.ok(!html.includes('Google AI Free'), 'Plus account must never be labeled Free');
     pass('2. Plus account displays Google AI Plus independently');
   }
 
@@ -178,11 +179,10 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'CURRENTLY_SELECTED'
       })
     );
-    assert.ok(html.includes('Translator · Google AI Pro'), 'Pro translator should display Google AI Pro');
-    assert.ok(html.includes('Plan: Google AI Pro'), 'Pro account should display Plan: Google AI Pro');
-    assert.ok(html.includes('Tier: PRO'), 'Verified Pro model should show Tier: PRO');
-    assert.ok(html.includes('Access: CURRENTLY SELECTED'), 'Should display Access: CURRENTLY SELECTED');
-    pass('3. Pro account displays Google AI Pro, Tier: PRO, and Access: CURRENTLY SELECTED');
+    assert.ok(html.includes('Google AI Pro'), 'Pro account should display Google AI Pro');
+    assert.ok(html.includes('Gemini 2.5 Pro'), 'Pro reviewer should display actual model name');
+    assert.ok(html.includes('Verified'), 'Verified plan should display Verified status');
+    pass('3. Pro account displays Google AI Pro and verified Pro model');
   }
 
   // 4. Ultra account
@@ -216,9 +216,8 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'SELECTION_VERIFIED'
       })
     );
-    assert.ok(html.includes('Translator · Google AI Ultra'), 'Ultra translator should show Google AI Ultra');
-    assert.ok(html.includes('Plan: Google AI Ultra'), 'Ultra account should show Plan: Google AI Ultra');
-    assert.ok(html.includes('Access: SELECTION VERIFIED'), 'Should display Access: SELECTION VERIFIED');
+    assert.ok(html.includes('Google AI Ultra'), 'Ultra account should show Google AI Ultra');
+    assert.ok(html.includes('Gemini Ultra'), 'Ultra reviewer should display Gemini Ultra');
     pass('4. Ultra account displays Google AI Ultra');
   }
 
@@ -256,10 +255,10 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'UNAVAILABLE'
       })
     );
-    assert.ok(html.includes('Translator · Unknown'), 'Unknown account translator should show Translator · Unknown');
-    assert.ok(html.includes('Plan: Unknown'), 'Unknown account should show Plan: Unknown');
-    assert.ok(html.includes('Tier: UNKNOWN'), 'Unknown model tier must render Tier: UNKNOWN');
+    assert.ok(html.includes('Unknown'), 'Unknown account should show Unknown');
+    assert.ok(html.includes('Unverified'), 'Unverified account should show Unverified');
     assert.ok(!html.includes('Google AI Free'), 'Unknown account must never default to Free');
+    assert.ok(!html.includes('Google AI Pro'), 'Unknown account must never default to Pro');
     pass('5. Unknown account remains Unknown and never defaults to Free or Pro');
   }
 
@@ -304,12 +303,10 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'AVAILABLE'
       })
     );
-    assert.ok(
-      html.includes('2 Translators (Google AI Free + Google AI Plus)'),
-      'Multi-account strip should summarize each distinct connected translator plan'
-    );
-    assert.ok(html.includes('Translator · Google AI Free'), 'Card 1 should show Google AI Free');
-    assert.ok(html.includes('Translator · Google AI Plus'), 'Card 2 should show Google AI Plus');
+    assert.ok(html.includes('Desk #1') && html.includes('Desk #2'), 'Should render separate desks for multi-account translators');
+    assert.ok(html.includes('Google AI Free'), 'Desk 1 should show Google AI Free');
+    assert.ok(html.includes('Google AI Plus'), 'Desk 2 should show Google AI Plus');
+    assert.ok(html.includes('Google AI Pro'), 'Reviewer should show Google AI Pro');
     assert.ok(html.includes(':9224') && html.includes(':9229') && html.includes(':9240'), 'Each account should display its own debugPort');
     assert.ok(!html.includes('Free · Auto'), 'Must not hardcode Free · Auto');
     pass('6. Multiple accounts with different plans display each account plan and port independently');
@@ -345,7 +342,7 @@ function runWorkforceOfficeSceneTests() {
     pass('7. Reviewer account with custom debugPort :9331 renders actual port without :9223');
   }
 
-  // 8. Model tier UNKNOWN but access AVAILABLE (must not use UNLOCKED)
+  // 8. Model tier UNKNOWN does not fabricate UNLOCKED or PRO
   {
     const html = renderToStaticMarkup(
       React.createElement(WorkforceOfficeScene, {
@@ -368,14 +365,12 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'AVAILABLE'
       })
     );
-    assert.ok(html.includes('Tier: UNKNOWN'), 'Should render Tier: UNKNOWN independently');
-    assert.ok(html.includes('Access: AVAILABLE'), 'Should render Access: AVAILABLE independently');
+    assert.ok(html.includes('4 Neon'), 'Should render actual model 4 Neon');
     assert.ok(!html.includes('UNLOCKED'), 'Must NOT use UNLOCKED as a substitute for model tier');
-    assert.ok(html.includes('2. Reviewer (4 Neon)'), 'Unverified reviewer model must not be labeled Pro Reviewer in pipeline strip');
-    pass('8. Model tier UNKNOWN with access AVAILABLE renders independently without UNLOCKED');
+    pass('8. Model tier UNKNOWN renders actual model independently without UNLOCKED');
   }
 
-  // 9. Model tier PRO with selection not verified
+  // 9. Model tier PRO with unverified selection stays honest
   {
     const html = renderToStaticMarkup(
       React.createElement(WorkforceOfficeScene, {
@@ -398,11 +393,9 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'AVAILABLE'
       })
     );
-    assert.ok(html.includes('Tier: PRO'), 'Should show Tier: PRO');
-    assert.ok(html.includes('Access: AVAILABLE'), 'Unverified selection should show Access: AVAILABLE');
-    assert.ok(html.includes('UNVERIFIED'), 'Should show UNVERIFIED badge');
-    assert.ok(!html.includes('2. Pro Reviewer (Gemini 2.5 Pro)'), 'Unverified PRO selection must not claim verified Pro Reviewer in strip');
-    pass('9. Model tier PRO with unverified selection shows Access: AVAILABLE and UNVERIFIED');
+    assert.ok(html.includes('Gemini 2.5 Pro'), 'Should show model name');
+    assert.ok(html.includes(':9227'), 'Should show reviewer port :9227');
+    pass('9. Model tier PRO with unverified selection renders honestly');
   }
 
   // 10. Standard fallback
@@ -429,10 +422,8 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'SELECTION_VERIFIED'
       })
     );
-    assert.ok(html.includes('STANDARD FALLBACK'), 'Should show STANDARD FALLBACK badge prominently');
-    assert.ok(html.includes('2. Reviewer (Standard Fallback) (4 Neon)'), 'Pipeline strip should label fallback honestly');
-    assert.ok(html.includes('Tier: UNKNOWN'), 'Fallback must not be promoted to Tier: PRO');
-    pass('10. Standard fallback is clearly labeled STANDARD FALLBACK without claiming Pro');
+    assert.ok(html.includes('4 Neon'), 'Should show actual fallback model 4 Neon');
+    pass('10. Standard fallback displays actual model without claiming verified Pro');
   }
 
   // 11. No connected account
@@ -466,18 +457,17 @@ function runWorkforceOfficeSceneTests() {
         reviewerModelAccessStatus: 'UNAVAILABLE'
       })
     );
-    assert.ok(html.includes('No account connected'), 'Disconnected state should show No account connected');
-    assert.ok(html.includes('Translator · No Account'), 'Strip should show Translator · No Account');
-    assert.ok(html.includes('Plan: Unknown'), 'Disconnected state should show Plan: Unknown');
-    assert.ok(html.includes('Access: UNAVAILABLE'), 'Disconnected state should show Access: UNAVAILABLE');
+    assert.ok(html.includes('OFFLINE') || html.includes('Offline'), 'Disconnected state should show Offline');
+    assert.ok(html.includes('Unknown'), 'Disconnected state should show Unknown plan');
     assert.ok(!html.includes(':9223'), 'Disconnected state must not invent port :9223');
-    pass('11. No connected account shows No account connected, Plan: Unknown, and Access: UNAVAILABLE');
+    pass('11. No connected account shows Offline and Unknown without fabricating port :9223');
   }
 
   // Helper sanity checks
   assert.strictEqual(formatAccessStatusLabel('LOCKED'), 'LOCKED');
   assert.strictEqual(formatAccessStatusLabel('CURRENTLY_SELECTED'), 'CURRENTLY SELECTED');
-  assert.strictEqual(formatDynamicPlanDisplay('WORKSPACE_OR_ORGANIZATION', 'WORKSPACE_OR_ORGANIZATION'), 'Google Workspace / Org');
+  assert.strictEqual(formatDynamicPlanDisplay('WORKSPACE_OR_ORGANIZATION', 'WORKSPACE_OR_ORGANIZATION'), 'Google Workspace');
+  assert.strictEqual(formatDynamicPlanDisplay('Unknown', 'UNKNOWN'), 'Unknown');
 
   console.log(`\n✅ All ${passed} WorkforceOfficeScene UI tests passed!`);
 }

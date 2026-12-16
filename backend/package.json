@@ -6,6 +6,7 @@
     "start": "ts-node -T src/main.ts",
     "dev": "ts-node -T src/main.ts",
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node test/test_parser.js && node --test test/workforce-chatgpt.test.js && node --test test/workforce-status-sync.test.js && ts-node -T test/test_security_and_qa.ts && ts-node -T test/test_phase1_security.ts && ts-node -T test/test_phase2_cue_validation.ts && ts-node -T test/test_phase4_router_ws_chatgpt.ts && ts-node -T test/test_workforce.ts && ts-node -T test/test_account_detection.ts",
     "test:parser": "node test/test_parser.js",
     "test:chatgpt": "node --test test/workforce-chatgpt.test.js",

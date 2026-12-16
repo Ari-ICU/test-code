@@ -75,7 +75,7 @@ export function formatDynamicPlanDisplay(planLabel?: string | null, planCode?: s
   if (code === 'GOOGLE_AI_PRO') return 'Google AI Pro';
   if (code === 'GOOGLE_AI_ULTRA') return 'Google AI Ultra';
   if (code === 'WORKSPACE_OR_ORGANIZATION') return 'Google Workspace';
-  if (code === 'UNKNOWN') return 'Free / Unknown';
+  if (code === 'UNKNOWN') return 'Unknown';
 
   const raw = (planLabel || '').trim();
   if (!raw || /^unknown$/i.test(raw)) return 'Unknown';
