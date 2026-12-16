@@ -946,6 +946,8 @@ interface StudioRoomProps {
   subtitle: string;
   accent: 'emerald' | 'purple' | 'teal';
   activeCount: number;
+  readyCount?: number;
+  waitingCount?: number;
   totalCount: number;
   children: React.ReactNode;
 }
@@ -956,10 +958,20 @@ function StudioRoom({
   subtitle,
   accent,
   activeCount,
+  readyCount,
+  waitingCount = 0,
   totalCount,
   children
 }: StudioRoomProps) {
   const isRoomActive = activeCount > 0;
+  const effectiveReady = readyCount !== undefined ? readyCount : Math.max(0, totalCount - waitingCount);
+  const statusSummary = isRoomActive
+    ? `${activeCount}/${totalCount} active`
+    : effectiveReady > 0
+    ? `${effectiveReady} ready`
+    : waitingCount > 0
+    ? `${waitingCount} waiting`
+    : `${totalCount} offline`;
   const styles =
     accent === 'emerald'
       ? {
@@ -999,9 +1011,13 @@ function StudioRoom({
         </div>
 
         <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#131722] border border-[#242a3a] text-[10px] font-medium flex-shrink-0">
-          <span className={`w-1.5 h-1.5 rounded-full ${styles.dot}`} />
-          <span className={isRoomActive ? 'text-zinc-100' : 'text-zinc-400'}>
-            {isRoomActive ? `${activeCount}/${totalCount} active` : `${totalCount} sleeping`}
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              isRoomActive ? styles.dot : effectiveReady > 0 ? 'bg-emerald-400/70' : waitingCount > 0 ? 'bg-amber-400' : 'bg-zinc-600'
+            }`}
+          />
+          <span className={isRoomActive ? 'text-zinc-100' : waitingCount > 0 && effectiveReady === 0 ? 'text-amber-300' : 'text-zinc-400'}>
+            {statusSummary}
           </span>
         </div>
       </div>
@@ -1268,8 +1284,22 @@ export function WorkforceOfficeScene({
             accent="emerald"
             activeCount={
               pool
-                ? pool.filter((w) => w.status === 'WORKING').length
-                : translator?.status === 'WORKING'
+                ? pool.filter((w) => w.status === 'WORKING' || w.derivedStatus === 'BUSY').length
+                : translator?.status === 'WORKING' || translator?.derivedStatus === 'BUSY'
+                ? 1
+                : 0
+            }
+            readyCount={
+              pool
+                ? pool.filter((w) => w.derivedStatus === 'READY' || w.derivedStatus === 'SLEEPING' || w.derivedStatus === 'BUSY').length
+                : translator?.derivedStatus === 'READY' || translator?.derivedStatus === 'SLEEPING' || translator?.derivedStatus === 'BUSY'
+                ? 1
+                : 0
+            }
+            waitingCount={
+              pool
+                ? pool.filter((w) => w.derivedStatus === 'WAITING_FOR_MODEL' || w.derivedStatus === 'WAITING_FOR_SIGN_IN' || w.derivedStatus === 'INITIALIZING').length
+                : translator?.derivedStatus === 'WAITING_FOR_MODEL' || translator?.derivedStatus === 'WAITING_FOR_SIGN_IN' || translator?.derivedStatus === 'INITIALIZING'
                 ? 1
                 : 0
             }
@@ -1398,7 +1428,22 @@ export function WorkforceOfficeScene({
             accent="purple"
             activeCount={
               effectiveGeminiReviewer?.status === 'REVIEWING' ||
-              effectiveGeminiReviewer?.status === 'WORKING'
+              effectiveGeminiReviewer?.status === 'WORKING' ||
+              effectiveGeminiReviewer?.derivedStatus === 'BUSY'
+                ? 1
+                : 0
+            }
+            readyCount={
+              effectiveGeminiReviewer?.derivedStatus === 'READY' ||
+              effectiveGeminiReviewer?.derivedStatus === 'SLEEPING' ||
+              effectiveGeminiReviewer?.derivedStatus === 'BUSY'
+                ? 1
+                : 0
+            }
+            waitingCount={
+              effectiveGeminiReviewer?.derivedStatus === 'WAITING_FOR_MODEL' ||
+              effectiveGeminiReviewer?.derivedStatus === 'WAITING_FOR_SIGN_IN' ||
+              effectiveGeminiReviewer?.derivedStatus === 'INITIALIZING'
                 ? 1
                 : 0
             }
@@ -1424,7 +1469,13 @@ export function WorkforceOfficeScene({
             subtitle="ChatGPT Chrome · Pass 2 final Khmer polish"
             accent="teal"
             activeCount={
-              gptList.filter((c) => c.status === 'REVIEWING').length || (isChatGptActiveNow ? 1 : 0)
+              gptList.filter((c) => c.status === 'REVIEWING' || c.derivedStatus === 'BUSY').length || (isChatGptActiveNow ? 1 : 0)
+            }
+            readyCount={
+              gptList.filter((c) => c.derivedStatus === 'READY' || c.derivedStatus === 'SLEEPING' || c.derivedStatus === 'BUSY').length
+            }
+            waitingCount={
+              gptList.filter((c) => c.derivedStatus === 'WAITING_FOR_MODEL' || c.derivedStatus === 'WAITING_FOR_SIGN_IN' || c.derivedStatus === 'INITIALIZING').length
             }
             totalCount={Math.max(1, gptList.length)}
           >
