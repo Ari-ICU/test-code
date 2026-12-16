@@ -27,7 +27,7 @@ export interface BrowserLifecycleEvent {
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { GeminiBrowserController } = require('../engine/geminiBrowser');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { ChatGPTBrowserController } = require('../engine/chatgptBrowser');
+const { ChatGPTBrowserController, chatGptModelsMatch } = require('../engine/chatgptBrowser');
 
 export interface ModelSwitchResult {
   success: boolean;
@@ -373,14 +373,11 @@ export class BrowserService {
             if (!modelSlug || modelSlug === 'default' || modelSlug === 'auto' || modelSlug === 'web-session-default') {
               return true;
             }
-            const observedSlug = String(w.controller?.observedModel || '')
-              .trim()
-              .toLowerCase()
-              .replace(/[^a-z0-9.]+/g, '-')
-              .replace(/^-+|-+$/g, '');
-            if (observedSlug && observedSlug === modelSlug) return true;
+            if (w.controller?.observedModel && chatGptModelsMatch(modelSlug, w.controller.observedModel)) {
+              return true;
+            }
             const avail = Array.isArray(w.availableModels) ? w.availableModels : [];
-            return avail.includes(modelSlug);
+            return avail.some((m) => chatGptModelsMatch(modelSlug, m));
           }
           if (!modelSlug || modelSlug === 'default') return true;
           const avail = Array.isArray(w.availableModels) ? w.availableModels : [];

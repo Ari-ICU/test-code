@@ -1,8 +1,16 @@
-import { Injectable } from '@nestjs/common';
-import * as crypto from 'crypto';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Server } from 'http';
 import { Socket } from 'net';
 import { isOriginAllowed, isRequestAuthenticated } from '../security/security.config';
+import {
+  computeWsAcceptKey,
+  encodeCloseFrame,
+  encodeWsFrame,
+  validateWsUpgradeRequest,
+  WS_CLOSE_CODE,
+  WS_OPCODE,
+  WsFrameParser
+} from './ws-protocol';
 
 export interface LogEntry {
   id: string;
@@ -14,15 +22,82 @@ export interface LogEntry {
   details?: any;
 }
 
+interface WsClientState {
+  socket: Socket;
+  parser: WsFrameParser;
+  lastActivityAt: number;
+  isClosing: boolean;
+  backpressured: boolean;
+}
+
+const DEFAULT_MAX_PAYLOAD_BYTES = 1024 * 1024; // 1 MB
+const DEFAULT_MAX_BUFFERED_BYTES = 2 * 1024 * 1024; // 2 MB per client
+const DEFAULT_PING_INTERVAL_MS = 30_000;
+
 @Injectable()
-export class WsHubService {
-  private clients = new Set<Socket>();
+export class WsHubService implements OnModuleDestroy {
+  private clients = new Map<Socket, WsClientState>();
   private logs: LogEntry[] = [];
   private maxLogs = 300;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   public onClientConnected?: (socket: Socket) => void;
+  public onClientMessage?: (socket: Socket, message: string) => void;
+
+  private getMaxPayloadBytes(): number {
+    const raw = Number(process.env.WS_MAX_PAYLOAD_BYTES);
+    return Number.isFinite(raw) && raw >= 1024 ? Math.floor(raw) : DEFAULT_MAX_PAYLOAD_BYTES;
+  }
+
+  private getMaxBufferedBytes(): number {
+    const raw = Number(process.env.WS_MAX_BUFFERED_BYTES);
+    return Number.isFinite(raw) && raw >= 4096 ? Math.floor(raw) : DEFAULT_MAX_BUFFERED_BYTES;
+  }
+
+  public getClientCount(): number {
+    return this.clients.size;
+  }
+
+  public onModuleDestroy() {
+    this.stopHeartbeat();
+    for (const [socket] of this.clients) {
+      this.closeClient(socket, WS_CLOSE_CODE.GOING_AWAY, 'Server shutting down');
+    }
+    this.clients.clear();
+  }
+
+  private startHeartbeat() {
+    if (this.heartbeatTimer) return;
+    this.heartbeatTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [socket, client] of this.clients.entries()) {
+        if (socket.destroyed || !socket.writable) {
+          this.clients.delete(socket);
+          continue;
+        }
+        // Disconnect silent/dead sockets after 3 missed intervals
+        if (now - client.lastActivityAt > DEFAULT_PING_INTERVAL_MS * 3) {
+          this.closeClient(socket, WS_CLOSE_CODE.GOING_AWAY, 'Heartbeat timeout');
+          continue;
+        }
+        this.writeFrame(socket, encodeWsFrame(WS_OPCODE.PING, Buffer.from('hb')), { dropIfBackpressured: true });
+      }
+    }, DEFAULT_PING_INTERVAL_MS);
+    if (typeof this.heartbeatTimer.unref === 'function') {
+      this.heartbeatTimer.unref();
+    }
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
 
   attachToServer(server: Server) {
-    server.on('upgrade', (req, socket: Socket) => {
+    this.startHeartbeat();
+
+    server.on('upgrade', (req, socket: Socket, head?: Buffer) => {
       const origin = req.headers['origin'];
       if (origin && !isOriginAllowed(String(origin))) {
         socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -34,17 +109,16 @@ export class WsHubService {
         socket.destroy();
         return;
       }
-      const key = req.headers['sec-websocket-key'];
-      if (!key) {
+
+      const upgradeCheck = validateWsUpgradeRequest(req);
+      if (!upgradeCheck.ok || !upgradeCheck.key) {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
       }
 
-      const acceptKey = crypto
-        .createHash('sha1')
-        .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
-        .digest('base64');
-
+      const acceptKey = computeWsAcceptKey(upgradeCheck.key);
+      socket.setNoDelay(true);
       socket.write(
         [
           'HTTP/1.1 101 Switching Protocols',
@@ -55,19 +129,51 @@ export class WsHubService {
         ].join('\r\n')
       );
 
-      this.clients.add(socket);
+      const clientState: WsClientState = {
+        socket,
+        parser: new WsFrameParser({
+          maxPayloadBytes: this.getMaxPayloadBytes(),
+          requireMask: true
+        }),
+        lastActivityAt: Date.now(),
+        isClosing: false,
+        backpressured: false
+      };
+      this.clients.set(socket, clientState);
       this.addLog('system', 'info', 'Client connected to real-time WebSocket dashboard');
 
-      socket.on('data', (buf: Buffer) => {
-        if (buf.length >= 2) {
-          const opcode = buf[0] & 0x0f;
-          if (opcode === 0x08) {
-            this.clients.delete(socket);
-            socket.end();
-          } else if (opcode === 0x09) {
-            socket.write(Buffer.from([0x8a, 0x00]));
+      const handleChunk = (buf: Buffer) => {
+        const state = this.clients.get(socket);
+        if (!state || state.isClosing) return;
+        state.lastActivityAt = Date.now();
+
+        const events = state.parser.push(buf);
+        for (const ev of events) {
+          if (ev.type === 'ping') {
+            this.writeFrame(socket, encodeWsFrame(WS_OPCODE.PONG, ev.data || Buffer.alloc(0)));
+          } else if (ev.type === 'pong') {
+            state.lastActivityAt = Date.now();
+          } else if (ev.type === 'close') {
+            this.closeClient(socket, ev.closeCode ?? WS_CLOSE_CODE.NORMAL, '');
+            return;
+          } else if (ev.type === 'error') {
+            this.closeClient(socket, ev.closeCode ?? WS_CLOSE_CODE.PROTOCOL_ERROR, ev.reason || 'Protocol error');
+            return;
+          } else if (ev.type === 'text' && ev.text !== undefined) {
+            if (this.onClientMessage) {
+              try {
+                this.onClientMessage(socket, ev.text);
+              } catch (_) {}
+            }
           }
         }
+      };
+
+      socket.on('data', handleChunk);
+
+      socket.on('drain', () => {
+        const state = this.clients.get(socket);
+        if (state) state.backpressured = false;
       });
 
       socket.on('close', () => {
@@ -81,7 +187,61 @@ export class WsHubService {
       if (this.onClientConnected) {
         this.onClientConnected(socket);
       }
+
+      if (head && head.length > 0) {
+        handleChunk(head);
+      }
     });
+  }
+
+  private closeClient(socket: Socket, code: number = WS_CLOSE_CODE.NORMAL, reason = '') {
+    const state = this.clients.get(socket);
+    if (state) {
+      if (state.isClosing) return;
+      state.isClosing = true;
+      state.parser.reset();
+    }
+    this.clients.delete(socket);
+    try {
+      if (!socket.destroyed && socket.writable) {
+        socket.end(encodeCloseFrame(code, reason));
+      } else {
+        socket.destroy();
+      }
+    } catch (_) {
+      try {
+        socket.destroy();
+      } catch (_) {}
+    }
+  }
+
+  private writeFrame(socket: Socket, frame: Buffer, options: { dropIfBackpressured?: boolean } = {}): boolean {
+    const state = this.clients.get(socket);
+    if (socket.destroyed || !socket.writable) {
+      this.clients.delete(socket);
+      return false;
+    }
+
+    const maxBuffered = this.getMaxBufferedBytes();
+    if (socket.writableLength + frame.length > maxBuffered) {
+      if (options.dropIfBackpressured) {
+        return false;
+      }
+      // Disconnect stalled slow consumer rather than letting memory grow unboundedly
+      this.closeClient(socket, WS_CLOSE_CODE.POLICY_VIOLATION, 'Client buffer overflow (backpressure)');
+      return false;
+    }
+
+    try {
+      const ok = socket.write(frame);
+      if (!ok && state) {
+        state.backpressured = true;
+      }
+      return true;
+    } catch (_) {
+      this.clients.delete(socket);
+      return false;
+    }
   }
 
   addLog(
@@ -107,8 +267,8 @@ export class WsHubService {
       this.logs.shift();
     }
 
-    // Broadcast log to all open dashboard tabs
-    this.broadcast('log', entry);
+    // Broadcast log to all open dashboard tabs (non-critical log frames drop under extreme backpressure)
+    this.broadcast('log', entry, { dropIfBackpressured: true });
 
     // Terminal log with colors
     const colors: Record<string, string> = {
@@ -132,35 +292,25 @@ export class WsHubService {
     this.broadcast('logs_cleared', {});
   }
 
-  sendToSocket(socket: Socket, obj: any) {
+  sendToSocket(socket: Socket, obj: any, options: { dropIfBackpressured?: boolean } = {}) {
     try {
       const payload = Buffer.from(JSON.stringify(obj), 'utf8');
-      const len = payload.length;
-      let header: Buffer;
-
-      if (len < 126) {
-        header = Buffer.from([0x81, len]);
-      } else if (len < 65536) {
-        header = Buffer.alloc(4);
-        header[0] = 0x81;
-        header[1] = 126;
-        header.writeUInt16BE(len, 2);
-      } else {
-        header = Buffer.alloc(10);
-        header[0] = 0x81;
-        header[1] = 127;
-        header.writeBigUInt64BE(BigInt(len), 2);
-      }
-
-      socket.write(Buffer.concat([header, payload]));
+      const frame = encodeWsFrame(WS_OPCODE.TEXT, payload);
+      this.writeFrame(socket, frame, options);
     } catch (_) {
       this.clients.delete(socket);
     }
   }
 
-  broadcast(type: string, payload: any) {
-    for (const socket of this.clients) {
-      this.sendToSocket(socket, { type, payload });
+  broadcast(type: string, payload: any, options: { dropIfBackpressured?: boolean } = {}) {
+    let frame: Buffer;
+    try {
+      frame = encodeWsFrame(WS_OPCODE.TEXT, Buffer.from(JSON.stringify({ type, payload }), 'utf8'));
+    } catch (_) {
+      return;
+    }
+    for (const socket of Array.from(this.clients.keys())) {
+      this.writeFrame(socket, frame, options);
     }
   }
 }
