@@ -118,15 +118,18 @@ export default function WorkforcePage() {
         setSnapshot(data);
         latestActiveJobId = data.activeJobId || '';
 
-        // Automatically run detection if not yet detected OR if previously UNAVAILABLE while any worker is now connected
-        const anyWorkerConnected = Boolean(
-          data.translatorWorkers?.some((w) => w.connectionStatus === 'connected') ||
-            data.employees?.gemini_translator?.connectionStatus === 'connected'
+        // Only auto-trigger live detection when a Chrome browser is actually connected
+        // (prevents premature "Browser is not open" checks before Chrome is launched).
+        const anyBrowserConnected = Boolean(
+          data.employees?.gemini_pro_reviewer?.browserStatus === 'CONNECTED' ||
+            data.employees?.gemini_translator?.browserStatus === 'CONNECTED' ||
+            data.translatorWorkers?.some((w) => w.browserStatus === 'CONNECTED' || w.connectionStatus === 'connected')
         );
         const needsDetection =
-          !data.detection ||
-          data.modelDiscoverySource === 'none' ||
-          (data.detection.status === 'UNAVAILABLE' && anyWorkerConnected);
+          anyBrowserConnected &&
+          (!data.detection ||
+            data.modelDiscoverySource === 'none' ||
+            data.detection.status === 'UNAVAILABLE');
 
         if (!autoDetectedRef.current && needsDetection) {
           autoDetectedRef.current = true;
@@ -177,6 +180,14 @@ export default function WorkforcePage() {
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
+            if (msg?.type === 'init' && msg?.payload?.workforce) {
+              setSnapshot(msg.payload.workforce);
+              return;
+            }
+            if (msg?.type === 'workforce_state_updated' && msg?.payload) {
+              setSnapshot(msg.payload);
+              return;
+            }
             if (
               msg?.type &&
               (msg.type === 'workforce_detection_updated' ||
@@ -748,10 +759,30 @@ export default function WorkforcePage() {
 
               <div className="rounded-lg bg-[#161922] border border-[#232734] p-3 space-y-1.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-500">Browser</span>
+                  <span
+                    className={
+                      reviewer?.browserStatus === 'CONNECTED'
+                        ? 'text-emerald-400 font-medium'
+                        : reviewer?.browserStatus === 'STARTING'
+                        ? 'text-blue-300 font-medium'
+                        : reviewer?.browserStatus === 'ERROR'
+                        ? 'text-red-400 font-medium'
+                        : 'text-zinc-400 font-medium'
+                    }
+                  >
+                    {reviewer?.browserStatus || 'DISCONNECTED'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-500">Account</span>
                   <span className="font-mono text-zinc-100">
                     {detection?.account?.emailMasked ||
-                      (detection?.account?.signedIn ? 'Signed in' : 'Not connected')}
+                      (reviewer?.authStatus === 'SIGNED_IN' || detection?.account?.signedIn
+                        ? 'Signed in'
+                        : reviewer?.authStatus === 'SIGNED_OUT' || reviewer?.authStatus === 'SESSION_EXPIRED'
+                        ? 'Signed out'
+                        : 'Not connected')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">

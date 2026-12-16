@@ -138,6 +138,10 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     this.sessionHealth = 'disconnected';
     this.observedModel = null;
     this.observedPlan = 'UNKNOWN';
+    this.observedPlanLabel = 'Unknown';
+    this.observedPlanVerified = false;
+    this.observedModelDetectionStatus = 'UNKNOWN';
+    this.observedAccountKey = null;
     this.inFlightPromptHashes = new Set();
     this.queuedPromptHashes = new Set();
     this.submittedInCurrentChat = new Set();
@@ -239,8 +243,8 @@ class ChatGPTBrowserController extends GeminiBrowserController {
   }
 
   async launchBrowser() {
-    if (this.isLaunching) {
-      return this.getStatus();
+    if (this._launchPromise) {
+      return await this._launchPromise;
     }
 
     if (this.page && !this.page.isClosed()) {
@@ -254,88 +258,112 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     }
 
     this.isLaunching = true;
-    this.setStatus('launching', 'Opening Google Chrome with persistent ChatGPT profile...');
+    this.setStatus(
+      'launching',
+      `Initializing Isolated ChatGPT Chrome :${this.debugPort}...`
+    );
     this.ensureProfileDir();
 
-    try {
-      return await withChromePortLock(this.debugPort, async () => {
-        const chromeExec = this.findChromeExecutable();
-        if (!chromeExec) {
-          throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
-        }
-
-        let isCdpUp = await this.checkCdpPortReady(this.debugPort);
-        if (!isCdpUp && (await this.isPortOccupied(this.debugPort))) {
-          for (let w = 0; w < 10; w++) {
-            await new Promise((r) => setTimeout(r, 400));
-            isCdpUp = await this.checkCdpPortReady(this.debugPort);
-            if (isCdpUp) break;
+    const runLaunch = (async () => {
+      try {
+        return await withChromePortLock(this.debugPort, async () => {
+          const chromeExec = this.findChromeExecutable();
+          if (!chromeExec) {
+            throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
           }
-        }
 
-        if (!isCdpUp) {
-          const args = [
-            `--remote-debugging-port=${this.debugPort}`,
-            `--user-data-dir=${this.userDataDir}`,
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--disable-blink-features=AutomationControlled',
-            '--window-size=1280,900',
-            CHATGPT_URL
-          ];
-
-          this.chromeProcess = spawn(chromeExec, args, {
-            detached: false,
-            stdio: 'ignore'
-          });
-
-          for (let i = 0; i < 30; i++) {
-            await new Promise((r) => setTimeout(r, 500));
-            isCdpUp = await this.checkCdpPortReady(this.debugPort);
-            if (isCdpUp) break;
+          let isCdpUp = await this.checkCdpPortReady(this.debugPort);
+          if (!isCdpUp && (await this.isPortOccupied(this.debugPort))) {
+            for (let w = 0; w < 10; w++) {
+              await new Promise((r) => setTimeout(r, 400));
+              isCdpUp = await this.checkCdpPortReady(this.debugPort);
+              if (isCdpUp) break;
+            }
           }
-        }
 
-        if (!isCdpUp) {
-          throw new Error(`Chrome started but CDP port ${this.debugPort} did not become ready.`);
-        }
+          if (!isCdpUp) {
+            const args = [
+              `--remote-debugging-port=${this.debugPort}`,
+              `--user-data-dir=${this.userDataDir}`,
+              '--no-first-run',
+              '--no-default-browser-check',
+              '--disable-blink-features=AutomationControlled',
+              '--window-size=1280,900',
+              CHATGPT_URL
+            ];
 
-        this.page = await this.findOrCreateChatGptTab();
-        const currentUrl = await this.page.getUrl();
-        if (!currentUrl.includes('chatgpt.com') && !currentUrl.includes('openai.com')) {
-          await this.page.goto(CHATGPT_URL);
-          await this.page.waitForTimeout(2000);
-        }
-        await this.page.bringToFront();
+            this.chromeProcess = spawn(chromeExec, args, {
+              detached: false,
+              stdio: 'ignore'
+            });
 
-        await this.refreshAuthStatus();
-        return this.getStatus();
-      });
-    } catch (err) {
-      this.setStatus('disconnected', `ChatGPT Chrome launch failed: ${err.message}`, err.message);
-      throw err;
-    } finally {
-      this.isLaunching = false;
-    }
+            this.chromeProcess.on('exit', () => {
+              this.chromeProcess = null;
+              this.page = null;
+              this.sessionHealth = 'disconnected';
+              this.setStatus('disconnected', 'ChatGPT Chrome window was closed');
+            });
+
+            for (let i = 0; i < 30; i++) {
+              await new Promise((r) => setTimeout(r, 500));
+              isCdpUp = await this.checkCdpPortReady(this.debugPort);
+              if (isCdpUp) break;
+            }
+          }
+
+          if (!isCdpUp) {
+            throw new Error(`Chrome started but CDP port ${this.debugPort} did not become ready.`);
+          }
+
+          this.page = await this.findOrCreateChatGptTab();
+          this.hasEverConnected = true;
+          const currentUrl = await this.page.getUrl();
+          if (!currentUrl.includes('chatgpt.com') && !currentUrl.includes('openai.com')) {
+            await this.page.goto(CHATGPT_URL);
+            await this.page.waitForTimeout(2000);
+          }
+          await this.page.bringToFront();
+
+          await this.refreshAuthStatus();
+          return this.getStatus();
+        });
+      } catch (err) {
+        this.lastError = err.message;
+        this.setStatus('disconnected', `ChatGPT Chrome launch failed: ${err.message}`);
+        throw err;
+      } finally {
+        this.isLaunching = false;
+        this._launchPromise = null;
+      }
+    })();
+
+    this._launchPromise = runLaunch;
+    return await runLaunch;
   }
 
   async refreshAuthStatus() {
     if (!this.page || this.page.isClosed()) {
+      if (this.isLaunching) {
+        return false;
+      }
       const isCdpUp = await this.checkCdpPortReady(this.debugPort);
       if (isCdpUp) {
         try {
           this.page = await this.findOrCreateChatGptTab();
+          this.hasEverConnected = true;
         } catch (_) {
           this.sessionHealth = 'disconnected';
-          this.setStatus('disconnected', 'ChatGPT Chrome not connected');
+          this.setStatus('disconnected', this.hasEverConnected ? 'ChatGPT Chrome tab unreachable' : 'ChatGPT Chrome not started');
           return false;
         }
       } else {
         this.sessionHealth = 'disconnected';
-        this.setStatus('disconnected', 'ChatGPT Chrome not running');
+        this.setStatus('disconnected', this.hasEverConnected ? 'ChatGPT Chrome disconnected' : 'ChatGPT Chrome not started');
         return false;
       }
     }
+
+    this.hasEverConnected = true;
 
     try {
       const state = await this.page.evaluate(() => {
@@ -504,8 +532,35 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     const rawEmail = info?.email || null;
 
     this.sessionHealth = classified.sessionHealth;
-    this.observedModel = classified.selectedModel;
-    this.observedPlan = classified.plan;
+    const nextAccountKey = rawEmail ? rawEmail.toLowerCase() : null;
+    const accountChanged = Boolean(
+      nextAccountKey && this.observedAccountKey && nextAccountKey !== this.observedAccountKey
+    );
+
+    if (!classified.signedIn || accountChanged) {
+      this.observedModel = classified.selectedModel;
+      this.observedPlan = classified.plan;
+      this.observedPlanLabel = classified.planLabel;
+      this.observedPlanVerified = classified.planVerified;
+      this.observedModelDetectionStatus = classified.modelDetectionStatus;
+      this.observedAccountKey = nextAccountKey;
+    } else {
+      // Do not overwrite previously verified model/plan with transient UNKNOWN while same signed-in session is active
+      if (classified.selectedModel) {
+        this.observedModel = classified.selectedModel;
+        this.observedModelDetectionStatus = classified.modelDetectionStatus;
+      } else if (!this.observedModel) {
+        this.observedModelDetectionStatus = classified.modelDetectionStatus;
+      }
+      if (classified.planVerified && classified.plan !== 'UNKNOWN') {
+        this.observedPlan = classified.plan;
+        this.observedPlanLabel = classified.planLabel;
+        this.observedPlanVerified = true;
+      }
+      if (nextAccountKey) {
+        this.observedAccountKey = nextAccountKey;
+      }
+    }
 
     return {
       accountId,

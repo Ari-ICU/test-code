@@ -7,6 +7,21 @@ import {
   classifyModels,
   ModelDiscoverySource
 } from '../workforce/model-classifier';
+import { AccountAuthState, BrowserConnectionState } from '../workforce/workforce.types';
+
+export interface BrowserLifecycleEvent {
+  accountId: string;
+  provider: 'gemini' | 'chatgpt';
+  debugPort: number;
+  googleAccountIndex?: number;
+  sharedBrowser: boolean;
+  browserStatus: BrowserConnectionState;
+  authHint?: AccountAuthState;
+  rawStatus: string;
+  message: string;
+  hasEverConnected: boolean;
+  timestamp: string;
+}
 
 // Updated controller loader v3: multi-account isolated Chrome pools
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -90,6 +105,32 @@ export class BrowserService {
   private readonly inFlightByAccount = new Map<string, number>();
   private readonly failedAccounts = new Set<string>();
   public readonly onBrowserReadyListeners: Array<(accountId: string) => void> = [];
+  public readonly onBrowserLifecycleListeners: Array<(event: BrowserLifecycleEvent) => void> = [];
+  public readonly onAccountDetectedListeners: Array<
+    (event: {
+      accountId: string;
+      provider: 'gemini' | 'chatgpt';
+      debugPort?: number;
+      googleAccountIndex?: number;
+      subscription: BrowserAccountSubscriptionResult;
+      availableModels?: string[];
+    }) => void
+  > = [];
+
+  public notifyAccountDetected(event: {
+    accountId: string;
+    provider: 'gemini' | 'chatgpt';
+    debugPort?: number;
+    googleAccountIndex?: number;
+    subscription: BrowserAccountSubscriptionResult;
+    availableModels?: string[];
+  }) {
+    for (const listener of this.onAccountDetectedListeners) {
+      try {
+        listener(event);
+      } catch (_) {}
+    }
+  }
 
   constructor(private readonly wsHub: WsHubService) {
     const primaryDir = path.join(this.rootDir, 'data', 'chrome-profiles', 'acc_primary');
@@ -436,10 +477,85 @@ export class BrowserService {
     };
   }
 
+  private formatChromeTopologyLabel(accountId: string, controller: any): string {
+    const provider = controller?.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
+    const port = Number(controller?.debugPort) || (provider === 'chatgpt' ? 9226 : 9223);
+    if (provider === 'chatgpt') {
+      return `Isolated ChatGPT Chrome :${port}`;
+    }
+    const tabIdx = typeof controller?.googleAccountIndex === 'number' ? controller.googleAccountIndex : 0;
+    return `Shared Gemini Chrome :${port} (tab /u/${tabIdx})`;
+  }
+
+  private mapRawControllerStatusToLifecycle(
+    statusObj: any,
+    controller: any
+  ): { browserStatus: BrowserConnectionState; authHint?: AccountAuthState } {
+    const raw = String(statusObj?.status || 'disconnected').toLowerCase();
+    const hasOpenPage = Boolean(controller?.page && !controller.page.isClosed());
+
+    if (raw === 'launching') {
+      return { browserStatus: 'STARTING' };
+    }
+    if (raw === 'ready' || raw === 'busy') {
+      return { browserStatus: 'CONNECTED', authHint: 'SIGNED_IN' };
+    }
+    if (raw === 'login_required') {
+      return { browserStatus: hasOpenPage ? 'CONNECTED' : 'CONNECTED', authHint: 'SIGNED_OUT' };
+    }
+    if (raw === 'error') {
+      return { browserStatus: 'ERROR', authHint: 'ERROR' };
+    }
+    if (statusObj?.lastError && String(statusObj?.currentAction || '').toLowerCase().includes('failed to launch')) {
+      return { browserStatus: 'ERROR' };
+    }
+    return { browserStatus: 'DISCONNECTED' };
+  }
+
   private attachControllerEvents(accountId: string, controller: any) {
     let prevStatus: string | null = null;
+    let prevBrowserState: BrowserConnectionState | null = null;
     controller.on('status', (statusObj: any) => {
-      this.wsHub.broadcast('browser_status', { accountId, ...statusObj });
+      const provider: 'gemini' | 'chatgpt' = controller?.provider === 'chatgpt' ? 'chatgpt' : 'gemini';
+      const debugPort = Number(controller?.debugPort) || (provider === 'chatgpt' ? 9226 : 9223);
+      const googleAccountIndex =
+        provider === 'gemini' && typeof controller?.googleAccountIndex === 'number'
+          ? controller.googleAccountIndex
+          : undefined;
+      const sharedBrowser = provider === 'gemini';
+      const topology = this.formatChromeTopologyLabel(accountId, controller);
+      const { browserStatus, authHint } = this.mapRawControllerStatusToLifecycle(statusObj, controller);
+      const hasEverConnected = Boolean(controller?.hasEverConnected || statusObj?.hasEverConnected);
+
+      this.wsHub.broadcast('browser_status', {
+        accountId,
+        provider,
+        debugPort,
+        sharedBrowser,
+        browserStatus,
+        authHint,
+        ...statusObj
+      });
+
+      const lifecycleEvent: BrowserLifecycleEvent = {
+        accountId,
+        provider,
+        debugPort,
+        ...(googleAccountIndex !== undefined ? { googleAccountIndex } : {}),
+        sharedBrowser,
+        browserStatus,
+        authHint,
+        rawStatus: String(statusObj?.status || 'disconnected'),
+        message: String(statusObj?.currentAction || ''),
+        hasEverConnected,
+        timestamp: new Date().toISOString()
+      };
+      for (const listener of this.onBrowserLifecycleListeners) {
+        try {
+          listener(lifecycleEvent);
+        } catch (_) {}
+      }
+
       if (statusObj.status === 'ready' && prevStatus !== 'ready') {
         for (const listener of this.onBrowserReadyListeners) {
           try {
@@ -447,27 +563,95 @@ export class BrowserService {
           } catch (_) {}
         }
       }
-      prevStatus = statusObj.status;
-      if (statusObj.currentAction && statusObj.currentAction !== 'Idle') {
-        const level =
-          statusObj.status === 'ready'
-            ? 'success'
-            : statusObj.status === 'login_required'
-            ? 'warn'
-            : statusObj.status === 'disconnected'
-            ? 'error'
-            : 'info';
-        this.wsHub.addLog('browser', level, `[${accountId}] ${statusObj.currentAction}`, {
-          accountId,
-          status: statusObj.status,
-          queueLength: statusObj.queueLength
-        });
+
+      const isPreLaunchIdle =
+        statusObj.status === 'disconnected' &&
+        !hasEverConnected &&
+        !statusObj.lastError &&
+        prevBrowserState !== 'CONNECTED' &&
+        prevBrowserState !== 'STARTING';
+
+      const action = String(statusObj.currentAction || '').trim();
+      if (action && action !== 'Idle') {
+        if (isPreLaunchIdle) {
+          // Avoid premature "[BROWSER/ERROR] Browser is not open" noise before Chrome has ever been started
+          if (prevStatus !== 'disconnected') {
+            this.wsHub.addLog(
+              'browser',
+              'info',
+              `[BROWSER][${accountId}][DISCONNECTED] ${topology} — ${action}`,
+              { accountId, browserStatus, status: statusObj.status, queueLength: statusObj.queueLength }
+            );
+          }
+        } else {
+          const level =
+            browserStatus === 'CONNECTED' && authHint !== 'SIGNED_OUT'
+              ? 'success'
+              : authHint === 'SIGNED_OUT'
+              ? 'warn'
+              : browserStatus === 'ERROR'
+              ? 'error'
+              : browserStatus === 'DISCONNECTED' && hasEverConnected
+              ? 'warn'
+              : 'info';
+          this.wsHub.addLog(
+            'browser',
+            level,
+            `[BROWSER][${accountId}][${browserStatus}] ${topology} — ${action}`,
+            {
+              accountId,
+              provider,
+              debugPort,
+              browserStatus,
+              status: statusObj.status,
+              queueLength: statusObj.queueLength
+            }
+          );
+        }
       }
+
+      prevStatus = statusObj.status;
+      prevBrowserState = browserStatus;
     });
   }
 
   getController(accountId = 'acc_primary') {
-    return this.controllers.get(accountId) || this.controller;
+    if (accountId === 'acc_primary') {
+      return this.controllers.get('acc_primary') || this.controller;
+    }
+    return this.controllers.get(accountId) || null;
+  }
+
+  public isBrowserConnected(accountId = 'acc_primary'): boolean {
+    const ctrl = this.getController(accountId);
+    if (!ctrl) return false;
+    return Boolean(ctrl.page && !ctrl.page.isClosed());
+  }
+
+  public isBrowserStarting(accountId = 'acc_primary'): boolean {
+    const ctrl = this.getController(accountId);
+    return Boolean(ctrl?.isLaunching || ctrl?._launchPromise);
+  }
+
+  public async waitForBrowserInitialization(accountId = 'acc_primary', timeoutMs = 15000): Promise<boolean> {
+    const ctrl = this.getController(accountId);
+    if (!ctrl) return false;
+    if (ctrl._launchPromise) {
+      let timer: NodeJS.Timeout | null = null;
+      try {
+        await Promise.race([
+          ctrl._launchPromise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Browser initialization wait timed out')), timeoutMs);
+            if (timer.unref) timer.unref();
+          })
+        ]);
+      } catch (_) {
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return Boolean(ctrl.page && !ctrl.page.isClosed());
   }
 
   getOrCreateController(
@@ -510,19 +694,30 @@ export class BrowserService {
   async refreshAuthStatus(accountId = 'acc_primary') {
     const ctrl = this.getController(accountId);
     if (!ctrl) return { status: 'disconnected' };
+    if (ctrl._launchPromise) {
+      await this.waitForBrowserInitialization(accountId);
+    }
     await ctrl.refreshAuthStatus();
     return ctrl.getStatus();
   }
 
   async launchBrowser(accountId = 'acc_primary') {
     const ctrl = this.getController(accountId);
-    this.wsHub.addLog('browser', 'info', `Initiating Google Chrome launch for [${accountId}]...`);
+    if (!ctrl) {
+      throw new Error(`No browser controller registered for account "${accountId}"`);
+    }
+    const topology = this.formatChromeTopologyLabel(accountId, ctrl);
+    this.wsHub.addLog('browser', 'info', `[BROWSER][${accountId}][STARTING] ${topology}`);
     try {
       const res = await ctrl.launchBrowser();
-      this.wsHub.addLog('browser', 'success', `Chrome browser launched for [${accountId}] (status: ${res.status})`);
+      this.wsHub.addLog(
+        'browser',
+        'success',
+        `[BROWSER][${accountId}][CONNECTED] ${topology} (session: ${res.status})`
+      );
       return res;
     } catch (err: any) {
-      this.wsHub.addLog('browser', 'error', `Failed to launch Chrome for [${accountId}]: ${err.message}`);
+      this.wsHub.addLog('browser', 'error', `[BROWSER][${accountId}][ERROR] ${topology} launch failed: ${err.message}`);
       throw err;
     }
   }
@@ -542,24 +737,21 @@ export class BrowserService {
       provider,
       account.googleAccountIndex || 0
     );
-    this.wsHub.addLog(
-      'browser',
-      'info',
-      `Opening ${provider === 'chatgpt' ? 'ChatGPT' : `Gemini /u/${account.googleAccountIndex || 0}`} tab for account [${account.id}] in Chrome :${account.debugPort}...`
-    );
+    const topology = this.formatChromeTopologyLabel(account.id, ctrl);
+    this.wsHub.addLog('browser', 'info', `[BROWSER][${account.id}][STARTING] ${topology}`);
     try {
       const res = await ctrl.launchBrowser();
       this.wsHub.addLog(
         'browser',
         'success',
-        `Separate Chrome window ready for [${account.id}] (port ${account.debugPort})`
+        `[BROWSER][${account.id}][CONNECTED] ${topology}`
       );
       return res;
     } catch (err: any) {
       this.wsHub.addLog(
         'browser',
         'error',
-        `Failed opening Chrome for [${account.id}]: ${err.message}`
+        `[BROWSER][${account.id}][ERROR] ${topology} launch failed: ${err.message}`
       );
       throw err;
     }
@@ -610,6 +802,9 @@ export class BrowserService {
 
   async startNewChat(accountId = 'acc_primary') {
     const ctrl = this.getController(accountId);
+    if (!ctrl) {
+      throw new Error(`No browser controller registered for account "${accountId}"`);
+    }
     this.wsHub.addLog('gemini', 'info', `Resetting chat session on gemini.google.com for [${accountId}]...`);
     await ctrl.startNewChat();
     this.wsHub.addLog('gemini', 'success', `New chat session ready in Gemini Web for [${accountId}]`);
@@ -634,6 +829,10 @@ export class BrowserService {
       };
     }
 
+    if (ctrl._launchPromise) {
+      await this.waitForBrowserInitialization(accountId);
+    }
+
     if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
       try {
         await ctrl.refreshAuthStatus();
@@ -651,12 +850,12 @@ export class BrowserService {
         plan: 'UNKNOWN',
         planVerified: false,
         verificationSource: 'none',
-        visibleEvidence: ctrl.provider === 'chatgpt' ? 'ChatGPT browser is not open' : 'Gemini browser is not open',
+        visibleEvidence: ctrl.provider === 'chatgpt' ? 'ChatGPT Chrome is not connected' : 'Gemini Chrome is not connected',
         lastCheckedAt: new Date().toISOString()
       };
     }
 
-    const res = await ctrl.getAccountSubscriptionInfo();
+    const res = await ctrl.getAccountSubscriptionInfo(accountId);
     const prevCache = this.accountModelCaches.get(accountId);
     if (
       prevCache &&
@@ -746,6 +945,10 @@ export class BrowserService {
           verifiedAt: existingCache.lastVerifiedAt
         };
       }
+    }
+
+    if (ctrl._launchPromise) {
+      await this.waitForBrowserInitialization(accountId);
     }
 
     if ((!ctrl.page || ctrl.page.isClosed()) && typeof ctrl.refreshAuthStatus === 'function') {
@@ -918,6 +1121,7 @@ export class BrowserService {
 
   async captureScreenshotBase64(accountId = 'acc_primary') {
     const ctrl = this.getController(accountId);
+    if (!ctrl || typeof ctrl.captureScreenshotBase64 !== 'function') return null;
     return ctrl.captureScreenshotBase64();
   }
 

@@ -533,6 +533,8 @@ export default function DashboardPage() {
                   setIsTranslating(activeOrLastJob.status === 'running' || activeOrLastJob.status === 'starting');
                 }
               }
+            } else if (type === 'workforce_state_updated' && payload) {
+              setWorkforceSnapshot(payload);
             } else if (
               type === 'employee_status_changed' ||
               type === 'employee_task_started' ||
@@ -546,7 +548,9 @@ export default function DashboardPage() {
             ) {
               fetchWorkforceState();
             } else if (type === 'browser_status') {
-              setBrowserStatus(payload);
+              if (!payload?.accountId || payload.accountId === 'acc_primary') {
+                setBrowserStatus(payload);
+              }
             } else if (type === 'models_updated') {
               if (Array.isArray(payload?.models) && payload.models.length > 0) {
                 setModelOptions(payload.models);

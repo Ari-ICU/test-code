@@ -699,6 +699,8 @@ class GeminiBrowserController extends EventEmitter {
     this.page = null;
     this.chromeProcess = null;
     this.isLaunching = false;
+    this._launchPromise = null;
+    this.hasEverConnected = false;
     this.status = 'disconnected'; // 'disconnected' | 'launching' | 'login_required' | 'ready' | 'busy'
     this.currentAction = 'Idle';
     this.lastUrl = null;
@@ -871,8 +873,8 @@ class GeminiBrowserController extends EventEmitter {
   }
 
   async launchBrowser() {
-    if (this.isLaunching) {
-      return this.getStatus();
+    if (this._launchPromise) {
+      return await this._launchPromise;
     }
 
     if (this.page && !this.page.isClosed()) {
@@ -886,115 +888,130 @@ class GeminiBrowserController extends EventEmitter {
     }
 
     this.isLaunching = true;
-    this.setStatus('launching', 'Opening Google Chrome with persistent Gemini profile...');
+    this.setStatus(
+      'launching',
+      `Initializing Shared Gemini Chrome :${this.debugPort} (tab /u/${this.googleAccountIndex})...`
+    );
     this.ensureProfileDir();
 
-    try {
-      return await withChromePortLock(this.debugPort, async () => {
-        const chromeExec = this.findChromeExecutable();
-        if (!chromeExec) {
-          throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
-        }
+    const runLaunch = (async () => {
+      try {
+        return await withChromePortLock(this.debugPort, async () => {
+          const chromeExec = this.findChromeExecutable();
+          if (!chromeExec) {
+            throw new Error('Google Chrome was not found at /Applications/Google Chrome.app');
+          }
 
-        let isCdpUp = await this.checkCdpPortReady(this.debugPort);
+          let isCdpUp = await this.checkCdpPortReady(this.debugPort);
 
-        if (!isCdpUp) {
-          // If Chrome is already binding this port, wait briefly for CDP to finish coming up before spawning
-          if (await this.isPortOccupied(this.debugPort)) {
-            for (let w = 0; w < 10; w++) {
+          if (!isCdpUp) {
+            // If Chrome is already binding this port, wait briefly for CDP to finish coming up before spawning
+            if (await this.isPortOccupied(this.debugPort)) {
+              for (let w = 0; w < 10; w++) {
+                await new Promise((r) => setTimeout(r, 400));
+                isCdpUp = await this.checkCdpPortReady(this.debugPort);
+                if (isCdpUp) break;
+              }
+            }
+          }
+
+          if (!isCdpUp) {
+            const args = [
+              `--remote-debugging-port=${this.debugPort}`,
+              `--user-data-dir=${this.userDataDir}`,
+              '--no-first-run',
+              '--no-default-browser-check',
+              '--disable-blink-features=AutomationControlled',
+              '--window-size=1280,900',
+              this.geminiUrl
+            ];
+
+            this.chromeProcess = spawn(chromeExec, args, {
+              detached: false,
+              stdio: 'ignore'
+            });
+
+            this.chromeProcess.on('exit', () => {
+              this.chromeProcess = null;
+              this.page = null;
+              this.setStatus('disconnected', 'Chrome window was closed');
+            });
+
+            for (let i = 0; i < 30; i++) {
               await new Promise((r) => setTimeout(r, 400));
               isCdpUp = await this.checkCdpPortReady(this.debugPort);
               if (isCdpUp) break;
             }
           }
-        }
 
-        if (!isCdpUp) {
-          const args = [
-            `--remote-debugging-port=${this.debugPort}`,
-            `--user-data-dir=${this.userDataDir}`,
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--disable-blink-features=AutomationControlled',
-            '--window-size=1280,900',
-            this.geminiUrl
-          ];
-
-          this.chromeProcess = spawn(chromeExec, args, {
-            detached: false,
-            stdio: 'ignore'
-          });
-
-          this.chromeProcess.on('exit', () => {
-            this.chromeProcess = null;
-            this.page = null;
-            this.setStatus('disconnected', 'Chrome window was closed');
-          });
-
-          for (let i = 0; i < 30; i++) {
-            await new Promise((r) => setTimeout(r, 400));
-            isCdpUp = await this.checkCdpPortReady(this.debugPort);
-            if (isCdpUp) break;
+          if (!isCdpUp) {
+            throw new Error(`Could not connect to Chrome remote debugging port ${this.debugPort}`);
           }
-        }
 
-        if (!isCdpUp) {
-          throw new Error(`Could not connect to Chrome remote debugging port ${this.debugPort}`);
-        }
-
-        this.page = await this.findOrCreateGeminiTab();
-        let currentUrl = await this.page.getUrl();
-        if (
-          !currentUrl.includes('gemini.google.com') &&
-          !currentUrl.includes('accounts.google.com')
-        ) {
-          await this.page.goto(this.geminiUrl);
-        }
-
-        await this.page.bringToFront();
-        await this.page.waitForTimeout(1500);
-
-        // If this is a secondary Google account tab (/u/1, /u/2, ...) and Google redirected it back to /u/0 or /app,
-        // open Google's AddSession sign-in page directly in this tab so the user can add that Google account.
-        if (this.googleAccountIndex > 0) {
-          currentUrl = await this.page.getUrl();
-          const expectedSegment = `/u/${this.googleAccountIndex}`;
-          if (currentUrl.includes('gemini.google.com') && !currentUrl.includes(expectedSegment)) {
-            const addSessionUrl = `https://accounts.google.com/AddSession?continue=${encodeURIComponent(this.geminiUrl)}`;
-            await this.page.goto(addSessionUrl);
-            await this.page.waitForTimeout(1200);
+          this.page = await this.findOrCreateGeminiTab();
+          this.hasEverConnected = true;
+          let currentUrl = await this.page.getUrl();
+          if (
+            !currentUrl.includes('gemini.google.com') &&
+            !currentUrl.includes('accounts.google.com')
+          ) {
+            await this.page.goto(this.geminiUrl);
           }
-        }
 
-        await this.refreshAuthStatus();
-        return this.getStatus();
-      });
-    } catch (err) {
-      this.lastError = err.message;
-      this.setStatus('disconnected', `Failed to launch browser: ${err.message}`);
-      throw err;
-    } finally {
-      this.isLaunching = false;
-    }
+          await this.page.bringToFront();
+          await this.page.waitForTimeout(1500);
+
+          // If this is a secondary Google account tab (/u/1, /u/2, ...) and Google redirected it back to /u/0 or /app,
+          // open Google's AddSession sign-in page directly in this tab so the user can add that Google account.
+          if (this.googleAccountIndex > 0) {
+            currentUrl = await this.page.getUrl();
+            const expectedSegment = `/u/${this.googleAccountIndex}`;
+            if (currentUrl.includes('gemini.google.com') && !currentUrl.includes(expectedSegment)) {
+              const addSessionUrl = `https://accounts.google.com/AddSession?continue=${encodeURIComponent(this.geminiUrl)}`;
+              await this.page.goto(addSessionUrl);
+              await this.page.waitForTimeout(1200);
+            }
+          }
+
+          await this.refreshAuthStatus();
+          return this.getStatus();
+        });
+      } catch (err) {
+        this.lastError = err.message;
+        this.setStatus('disconnected', `Failed to launch browser: ${err.message}`);
+        throw err;
+      } finally {
+        this.isLaunching = false;
+        this._launchPromise = null;
+      }
+    })();
+
+    this._launchPromise = runLaunch;
+    return await runLaunch;
   }
 
   async refreshAuthStatus() {
     if (!this.page || this.page.isClosed()) {
+      if (this.isLaunching) {
+        return false;
+      }
       const isUp = await this.checkCdpPortReady(this.debugPort);
       if (isUp) {
         try {
           this.page = await this.findOrCreateGeminiTab();
+          this.hasEverConnected = true;
         } catch (_) {
-          this.setStatus('disconnected', 'Browser is not open');
+          this.setStatus('disconnected', this.hasEverConnected ? 'Browser tab unreachable' : 'Browser not started');
           return false;
         }
       } else {
-        this.setStatus('disconnected', 'Browser is not open');
+        this.setStatus('disconnected', this.hasEverConnected ? 'Browser disconnected' : 'Browser not started');
         return false;
       }
     }
 
     try {
+      this.hasEverConnected = true;
       const url = await this.page.getUrl();
       this.lastUrl = url;
 
@@ -1007,7 +1024,7 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       if (!url.includes('gemini.google.com')) {
-        await this.page.goto(GEMINI_URL);
+        await this.page.goto(this.geminiUrl);
         await this.page.waitForTimeout(1500);
       }
 
@@ -1108,7 +1125,9 @@ class GeminiBrowserController extends EventEmitter {
       lastError: this.lastError,
       queueLength: this.queue.length,
       messageCountInCurrentChat: this.messageCountInCurrentChat,
-      url: this.lastUrl
+      url: this.lastUrl,
+      hasEverConnected: Boolean(this.hasEverConnected),
+      isLaunching: Boolean(this.isLaunching)
     };
   }
 
@@ -1275,6 +1294,25 @@ class GeminiBrowserController extends EventEmitter {
           visibleEvidence: 'Redirected to Google sign-in page (session expired)',
           lastCheckedAt: new Date().toISOString()
         };
+      }
+
+      // Guard shared-browser isolation: secondary Gemini accounts (/u/1, /u/2, ...) must only
+      // read session identity from their own /u/{index} route so Account A never leaks into Account B.
+      if (this.googleAccountIndex > 0) {
+        const expectedSegment = `/u/${this.googleAccountIndex}`;
+        if (url.includes('gemini.google.com') && !url.includes(expectedSegment)) {
+          return {
+            signedIn: false,
+            sessionExpired: false,
+            emailMasked: null,
+            accountKey: null,
+            plan: 'UNKNOWN',
+            planVerified: false,
+            verificationSource: 'none',
+            visibleEvidence: `Tab is not on expected ${expectedSegment} route — sign in required for this Google account`,
+            lastCheckedAt: new Date().toISOString()
+          };
+        }
       }
 
       const domSignals = await this.page.evaluate(() => {

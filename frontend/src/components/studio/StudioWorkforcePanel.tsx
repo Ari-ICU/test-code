@@ -23,6 +23,52 @@ import {
 } from 'lucide-react';
 import { Progress } from '@/components/ui/progress';
 
+export type BrowserConnectionState = 'STARTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
+export type AccountAuthState =
+  | 'UNKNOWN'
+  | 'CHECKING'
+  | 'SIGNED_IN'
+  | 'SIGNED_OUT'
+  | 'SESSION_EXPIRED'
+  | 'ERROR';
+export type SubscriptionType = 'FREE' | 'PRO' | 'PLUS' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
+export type SubscriptionVerificationState = 'VERIFIED' | 'UNVERIFIED' | 'CHECKING' | 'FAILED';
+export type ModelAvailabilityState = 'AVAILABLE' | 'UNAVAILABLE' | 'UNKNOWN';
+export type DerivedEmployeeStatus =
+  | 'INITIALIZING'
+  | 'SLEEPING'
+  | 'READY'
+  | 'BUSY'
+  | 'WAITING_FOR_SIGN_IN'
+  | 'WAITING_FOR_MODEL'
+  | 'OFFLINE'
+  | 'ERROR';
+
+export interface AccountRuntimeStatusData {
+  accountId: string;
+  provider: 'gemini' | 'chatgpt';
+  debugPort: number;
+  googleAccountIndex?: number;
+  sharedBrowser: boolean;
+  browserStatus: BrowserConnectionState;
+  browserMessage?: string | null;
+  authStatus: AccountAuthState;
+  emailMasked: string | null;
+  subscriptionType: SubscriptionType;
+  subscriptionPlan: string;
+  subscriptionLabel: string;
+  subscriptionVerification: SubscriptionVerificationState;
+  modelAvailability: ModelAvailabilityState;
+  selectedModel: string | null;
+  selectedModelName: string | null;
+  selectedModelLabel: string | null;
+  modelVerified: boolean;
+  modelDetectionStatus: string;
+  sessionHealth: string;
+  lastError: string | null;
+  statusReason: string | null;
+}
+
 export type EmployeeStatus =
   | 'IDLE'
   | 'CONNECTING'
@@ -70,6 +116,13 @@ export interface EmployeeCardData {
   sessionHealth?: string;
   modelDetectionStatus?: string;
   retryCount?: number;
+  browserStatus?: BrowserConnectionState;
+  authStatus?: AccountAuthState;
+  subscriptionType?: SubscriptionType;
+  subscriptionVerification?: SubscriptionVerificationState;
+  modelAvailability?: ModelAvailabilityState;
+  derivedStatus?: DerivedEmployeeStatus;
+  statusReason?: string | null;
 }
 
 export interface DiscoveredModelOption {
@@ -188,14 +241,46 @@ export interface TranslatorPoolMemberData {
   failedCount: number;
   lastActivity: string | null;
   lastError: string | null;
+  googleAccountIndex?: number;
+  browserStatus?: BrowserConnectionState;
+  authStatus?: AccountAuthState;
+  subscriptionType?: SubscriptionType;
+  subscriptionVerification?: SubscriptionVerificationState;
+  modelAvailability?: ModelAvailabilityState;
+  derivedStatus?: DerivedEmployeeStatus;
+  statusReason?: string | null;
 }
 
 export interface WorkforceSnapshotData {
   employees: {
     gemini_translator: EmployeeCardData;
     gemini_pro_reviewer: EmployeeCardData;
+    chatgpt_reviewer?: EmployeeCardData;
   };
   translatorWorkers?: TranslatorPoolMemberData[];
+  chatgptReviewers?: Array<{
+    accountId: string;
+    emailMasked: string;
+    debugPort: number;
+    status: string;
+    ready: boolean;
+    plan?: string;
+    planLabel?: string;
+    planVerified?: boolean;
+    selectedModel?: string | null;
+    selectedModelLabel?: string | null;
+    modelVerified?: boolean;
+    modelDetectionStatus?: string;
+    sessionHealth?: string;
+    browserStatus?: BrowserConnectionState;
+    authStatus?: AccountAuthState;
+    subscriptionType?: SubscriptionType;
+    subscriptionVerification?: SubscriptionVerificationState;
+    modelAvailability?: ModelAvailabilityState;
+    derivedStatus?: DerivedEmployeeStatus;
+    statusReason?: string | null;
+  }>;
+  accountStatuses?: Record<string, AccountRuntimeStatusData>;
   modelConfig: {
     translatorModel: string;
     reviewerModel: string;

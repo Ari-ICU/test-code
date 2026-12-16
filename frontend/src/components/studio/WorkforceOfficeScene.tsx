@@ -13,8 +13,13 @@ import {
   Sparkles
 } from 'lucide-react';
 import {
+  AccountAuthState,
+  BrowserConnectionState,
+  DerivedEmployeeStatus,
   EmployeeCardData,
+  ModelAvailabilityState,
   ModelTier,
+  SubscriptionVerificationState,
   TranslatorPoolMemberData,
   VerificationSource
 } from './StudioWorkforcePanel';
@@ -94,6 +99,86 @@ interface EmployeeDeskProps {
   compact?: boolean;
 }
 
+function formatBrowserState(state?: BrowserConnectionState): { label: string; cls: string } {
+  switch (state) {
+    case 'CONNECTED':
+      return { label: 'Connected', cls: 'text-emerald-400' };
+    case 'STARTING':
+      return { label: 'Starting', cls: 'text-blue-300' };
+    case 'ERROR':
+      return { label: 'Error', cls: 'text-red-400' };
+    case 'DISCONNECTED':
+    default:
+      return { label: 'Disconnected', cls: 'text-zinc-400' };
+  }
+}
+
+function formatAuthState(state?: AccountAuthState): { label: string; cls: string } {
+  switch (state) {
+    case 'SIGNED_IN':
+      return { label: 'Signed in', cls: 'text-emerald-400' };
+    case 'SIGNED_OUT':
+      return { label: 'Signed out', cls: 'text-amber-300' };
+    case 'SESSION_EXPIRED':
+      return { label: 'Session expired', cls: 'text-amber-300' };
+    case 'CHECKING':
+      return { label: 'Checking', cls: 'text-blue-300' };
+    case 'ERROR':
+      return { label: 'Error', cls: 'text-red-400' };
+    case 'UNKNOWN':
+    default:
+      return { label: 'Unknown', cls: 'text-zinc-400' };
+  }
+}
+
+function formatModelAvailability(state?: ModelAvailabilityState): { label: string; cls: string } {
+  switch (state) {
+    case 'AVAILABLE':
+      return { label: 'Available', cls: 'text-emerald-400' };
+    case 'UNAVAILABLE':
+      return { label: 'Unavailable', cls: 'text-amber-300' };
+    case 'UNKNOWN':
+    default:
+      return { label: 'Unknown', cls: 'text-zinc-400' };
+  }
+}
+
+function formatDerivedEmployeeLabel(state?: DerivedEmployeeStatus): { label: string; cls: string } {
+  switch (state) {
+    case 'READY':
+      return { label: 'Ready', cls: 'text-emerald-400' };
+    case 'SLEEPING':
+      return { label: 'Sleeping', cls: 'text-emerald-300' };
+    case 'BUSY':
+      return { label: 'Busy', cls: 'text-blue-300' };
+    case 'INITIALIZING':
+      return { label: 'Initializing', cls: 'text-blue-300' };
+    case 'WAITING_FOR_SIGN_IN':
+      return { label: 'Waiting for sign-in', cls: 'text-amber-300' };
+    case 'WAITING_FOR_MODEL':
+      return { label: 'Waiting for model', cls: 'text-amber-300' };
+    case 'ERROR':
+      return { label: 'Error', cls: 'text-red-400' };
+    case 'OFFLINE':
+    default:
+      return { label: 'Offline', cls: 'text-zinc-400' };
+  }
+}
+
+function formatSubVerification(state?: SubscriptionVerificationState): string {
+  switch (state) {
+    case 'VERIFIED':
+      return 'Verified';
+    case 'CHECKING':
+      return 'Checking';
+    case 'FAILED':
+      return 'Failed';
+    case 'UNVERIFIED':
+    default:
+      return 'Unverified';
+  }
+}
+
 function EmployeeDesk({
   employee,
   variant,
@@ -112,20 +197,61 @@ function EmployeeDesk({
   const tier: ModelTier = employee?.modelTier || 'UNKNOWN';
   const verSource: VerificationSource = employee?.verificationSource || 'UNVERIFIED';
   const isExplicitFallback = Boolean(employee?.isExplicitFallback);
+  const browserStatus: BrowserConnectionState =
+    employee?.browserStatus ||
+    (employee?.connectionStatus === 'connected' ? 'CONNECTED' : 'DISCONNECTED');
+  const authStatus: AccountAuthState =
+    employee?.authStatus ||
+    (browserStatus === 'CONNECTED' ? 'SIGNED_IN' : 'UNKNOWN');
+  const modelAvailability: ModelAvailabilityState =
+    employee?.modelAvailability ||
+    (employee?.actualModel ? 'AVAILABLE' : status === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'UNKNOWN');
+  const subVerification: SubscriptionVerificationState =
+    employee?.subscriptionVerification || (accountPlanVerified ? 'VERIFIED' : 'UNVERIFIED');
+  const derivedStatus: DerivedEmployeeStatus =
+    employee?.derivedStatus ||
+    (status === 'WORKING' || status === 'REVIEWING'
+      ? 'BUSY'
+      : status === 'CONNECTING'
+      ? 'INITIALIZING'
+      : status === 'ERROR'
+      ? 'ERROR'
+      : status === 'UNAVAILABLE'
+      ? browserStatus === 'CONNECTED'
+        ? authStatus === 'SIGNED_OUT' || authStatus === 'SESSION_EXPIRED'
+          ? 'WAITING_FOR_SIGN_IN'
+          : 'WAITING_FOR_MODEL'
+        : 'OFFLINE'
+      : browserStatus === 'CONNECTED'
+      ? 'READY'
+      : 'OFFLINE');
+
   const isVerifiedPro =
     variant === 'reviewer' &&
     !isExplicitFallback &&
     tier === 'PRO' &&
-    employee?.connectionStatus === 'connected' &&
+    browserStatus === 'CONNECTED' &&
+    authStatus === 'SIGNED_IN' &&
+    modelAvailability === 'AVAILABLE' &&
     (verSource === 'LIVE' || verSource === 'CACHE');
 
-  const isWorking = status === 'WORKING' || status === 'REVIEWING' || status === 'CONNECTING';
-  const isUnavailableOrError = status === 'UNAVAILABLE' || status === 'ERROR';
-  const isCompleted = status === 'COMPLETED';
+  const isWorking =
+    derivedStatus === 'BUSY' ||
+    derivedStatus === 'INITIALIZING' ||
+    status === 'WORKING' ||
+    status === 'REVIEWING' ||
+    status === 'CONNECTING';
+  const isWaitingAttention =
+    derivedStatus === 'WAITING_FOR_SIGN_IN' || derivedStatus === 'WAITING_FOR_MODEL';
+  const isOfflineOrError = derivedStatus === 'OFFLINE' || derivedStatus === 'ERROR';
+  const isUnavailableOrError = isOfflineOrError || isWaitingAttention;
+  const isCompleted = status === 'COMPLETED' && !isUnavailableOrError;
   const isSleeping = !isWorking && !isUnavailableOrError;
 
-  const accentHex = isUnavailableOrError
+  const accentHex = isOfflineOrError
     ? '#ef4444'
+    : isWaitingAttention
+    ? '#f59e0b'
     : isChatGpt
     ? '#14b8a6'
     : isTranslator
@@ -136,8 +262,10 @@ function EmployeeDesk({
     ? '#a855f7'
     : '#f59e0b';
 
-  const cardRing = isUnavailableOrError
+  const cardRing = isOfflineOrError
     ? 'border-red-500/40'
+    : isWaitingAttention
+    ? 'border-amber-500/40'
     : isWorking
     ? isChatGpt
       ? 'border-teal-400/60 shadow-[0_0_24px_rgba(20,184,166,0.12)]'
@@ -161,36 +289,91 @@ function EmployeeDesk({
     employee?.role ||
     (isChatGpt ? 'Final Khmer QA · Pass 2' : isTranslator ? 'Draft Translation' : 'Senior QA · Pass 1');
   const displayModel =
-    employee?.actualModelName ||
-    employee?.actualModel ||
-    (isChatGpt ? 'ChatGPT Free' : isTranslator ? 'Auto' : 'Unavailable');
+    employee?.actualModelName && employee.actualModelName !== 'UNKNOWN'
+      ? employee.actualModelName
+      : employee?.actualModel ||
+        (isChatGpt
+          ? employee?.modelDetectionStatus === 'WEB_SESSION_DEFAULT'
+            ? 'Web Session Default'
+            : 'Unverified'
+          : modelAvailability === 'UNAVAILABLE'
+          ? 'Unavailable'
+          : 'Not verified');
 
-  const formattedPlan = isChatGpt ? 'ChatGPT Free' : formatDynamicPlanDisplay(accountPlanLabel);
+  const formattedPlan = isChatGpt
+    ? accountPlanLabel && !/^unknown$/i.test(accountPlanLabel)
+      ? accountPlanLabel
+      : 'Unknown'
+    : formatDynamicPlanDisplay(accountPlanLabel, employee?.subscriptionType);
   const hasValidPort = typeof accountDebugPort === 'number' && Number.isFinite(accountDebugPort) && accountDebugPort > 0;
 
-  const statusPill = isUnavailableOrError
-    ? {
-        label: status === 'UNAVAILABLE' ? 'OFFLINE' : 'ERROR',
-        cls: 'bg-red-500/15 text-red-300 border-red-500/35'
-      }
-    : isWorking
-    ? {
-        label: isReviewer ? 'REVIEWING' : 'WORKING',
-        cls: isChatGpt
-          ? 'bg-teal-500/15 text-teal-200 border-teal-400/45'
-          : isTranslator
-          ? 'bg-blue-500/15 text-blue-200 border-blue-400/45'
-          : 'bg-purple-500/15 text-purple-200 border-purple-400/45'
-      }
+  const statusPill =
+    derivedStatus === 'ERROR'
+      ? {
+          label: 'ERROR',
+          cls: 'bg-red-500/15 text-red-300 border-red-500/35'
+        }
+      : derivedStatus === 'OFFLINE'
+      ? {
+          label: 'OFFLINE',
+          cls: 'bg-red-500/15 text-red-300 border-red-500/35'
+        }
+      : derivedStatus === 'WAITING_FOR_SIGN_IN'
+      ? {
+          label: 'SIGN IN',
+          cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+        }
+      : derivedStatus === 'WAITING_FOR_MODEL'
+      ? {
+          label: 'WAITING MODEL',
+          cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+        }
+      : derivedStatus === 'INITIALIZING'
+      ? {
+          label: 'INITIALIZING',
+          cls: 'bg-blue-500/15 text-blue-200 border-blue-400/45'
+        }
+      : isWorking
+      ? {
+          label: isReviewer ? 'REVIEWING' : 'WORKING',
+          cls: isChatGpt
+            ? 'bg-teal-500/15 text-teal-200 border-teal-400/45'
+            : isTranslator
+            ? 'bg-blue-500/15 text-blue-200 border-blue-400/45'
+            : 'bg-purple-500/15 text-purple-200 border-purple-400/45'
+        }
+      : isCompleted
+      ? {
+          label: 'DONE · Zzz',
+          cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+        }
+      : {
+          label: 'READY',
+          cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+        };
+
+  const browserBadge = formatBrowserState(browserStatus);
+  const authBadge = formatAuthState(authStatus);
+  const modelBadge = formatModelAvailability(modelAvailability);
+  const empBadge = formatDerivedEmployeeLabel(derivedStatus);
+  const subVerLabel = formatSubVerification(subVerification);
+
+  const statusLineText = isWorking
+    ? employee?.currentTask ||
+      employee?.statusReason ||
+      (derivedStatus === 'INITIALIZING'
+        ? 'Initializing browser & verifying account...'
+        : isReviewer
+        ? 'Reviewing Khmer lines...'
+        : 'Translating dialogue...')
+    : isUnavailableOrError
+    ? employee?.statusReason ||
+      employee?.unavailableReason ||
+      employee?.currentTask ||
+      empBadge.label
     : isCompleted
-    ? {
-        label: 'DONE · Zzz',
-        cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-      }
-    : {
-        label: 'SLEEPING',
-        cls: 'bg-zinc-800/80 text-zinc-400 border-zinc-700/60'
-      };
+    ? 'Finished — ready for next job'
+    : 'Ready — sleeping until next task';
 
   return (
     <div
@@ -261,15 +444,11 @@ function EmployeeDesk({
           <span className="truncate text-zinc-300 flex items-center gap-1.5">
             {isWorking && <Sparkles className="w-3 h-3 text-blue-400 flex-shrink-0 animate-pulse" />}
             {isCompleted && <CheckCircle2 className="w-3 h-3 text-emerald-400 flex-shrink-0" />}
-            {isUnavailableOrError && <ShieldAlert className="w-3 h-3 text-red-400 flex-shrink-0" />}
+            {isUnavailableOrError && (
+              <ShieldAlert className={`w-3 h-3 flex-shrink-0 ${isWaitingAttention ? 'text-amber-400' : 'text-red-400'}`} />
+            )}
             {isSleeping && !isCompleted && <Moon className="w-3 h-3 text-zinc-500 flex-shrink-0" />}
-            {isWorking
-              ? employee?.currentTask || (isReviewer ? 'Reviewing Khmer lines...' : 'Translating dialogue...')
-              : isUnavailableOrError
-              ? employee?.currentTask || 'Waiting for sign-in'
-              : isCompleted
-              ? 'Finished — resting until next job'
-              : 'Sleeping — waiting for next task'}
+            {statusLineText}
           </span>
           <span className="font-mono text-zinc-400 flex-shrink-0">{employee?.progress ?? 0}%</span>
         </div>
@@ -512,8 +691,19 @@ function EmployeeDesk({
                   animate={{ opacity: [0.06, 0.2, 0.06] }}
                   transition={{ duration: 1.4, repeat: Infinity }}
                 />
-                <text x="180" y="98" textAnchor="middle" fill="#fca5a5" fontSize="9" fontFamily="monospace">
-                  OFFLINE
+                <text
+                  x="180"
+                  y="98"
+                  textAnchor="middle"
+                  fill={isWaitingAttention ? '#fcd34d' : '#fca5a5'}
+                  fontSize="8.5"
+                  fontFamily="monospace"
+                >
+                  {derivedStatus === 'WAITING_FOR_SIGN_IN'
+                    ? 'SIGN IN'
+                    : derivedStatus === 'WAITING_FOR_MODEL'
+                    ? 'NO MODEL'
+                    : derivedStatus}
                 </text>
               </g>
             ) : isWorking ? (
@@ -621,16 +811,35 @@ function EmployeeDesk({
         </svg>
       </div>
 
-      {/* Clean Footer: Model + Plan + Simple Metrics */}
+      {/* Clean Footer: Model + Plan + Separated Status Dimensions + Metrics */}
       <div className="relative z-10 space-y-2">
         <div className="flex items-center justify-between gap-2 text-[10px]">
           <span className="font-mono text-zinc-200 bg-[#181c26] px-2 py-0.5 rounded border border-[#262b38] truncate">
             {displayModel}
           </span>
           <span className="text-zinc-400 truncate">
-            {formattedPlan}
-            {accountPlanVerified ? ' · Verified' : ''}
+            {formattedPlan} · {subVerLabel}
           </span>
+        </div>
+
+        {/* Independent Status Dimensions (Browser / Account / Model / Employee) */}
+        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] bg-[#131720] rounded-md px-2 py-1.5 border border-[#1f2433]">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-zinc-500">Browser</span>
+            <span className={`font-medium ${browserBadge.cls}`}>{browserBadge.label}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-zinc-500">Account</span>
+            <span className={`font-medium ${authBadge.cls}`}>{authBadge.label}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-zinc-500">Model</span>
+            <span className={`font-medium ${modelBadge.cls}`}>{modelBadge.label}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-zinc-500">Employee</span>
+            <span className={`font-medium truncate ${empBadge.cls}`}>{empBadge.label}</span>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-[#161922] rounded-md p-2 border border-[#222634]">
@@ -638,9 +847,7 @@ function EmployeeDesk({
             <>
               <div>
                 <span className="text-zinc-500 block">Status</span>
-                <span className={employee?.connectionStatus === 'connected' ? 'text-emerald-400' : 'text-zinc-400'}>
-                  {employee?.connectionStatus === 'connected' ? 'Online' : 'Offline'}
-                </span>
+                <span className={empBadge.cls}>{empBadge.label}</span>
               </div>
               <div>
                 <span className="text-zinc-500 block">Translated</span>
@@ -657,9 +864,7 @@ function EmployeeDesk({
             <>
               <div>
                 <span className="text-zinc-500 block">Status</span>
-                <span className={employee?.connectionStatus === 'connected' ? 'text-teal-300' : 'text-amber-300'}>
-                  {employee?.connectionStatus === 'connected' ? 'Ready' : 'Sign in'}
-                </span>
+                <span className={empBadge.cls}>{empBadge.label}</span>
               </div>
               <div>
                 <span className="text-zinc-500 block">Scope</span>
@@ -717,6 +922,13 @@ interface WorkforceOfficeSceneProps {
     modelVerified?: boolean;
     modelDetectionStatus?: string;
     sessionHealth?: string;
+    browserStatus?: BrowserConnectionState;
+    authStatus?: AccountAuthState;
+    subscriptionType?: 'FREE' | 'PRO' | 'PLUS' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
+    subscriptionVerification?: SubscriptionVerificationState;
+    modelAvailability?: ModelAvailabilityState;
+    derivedStatus?: DerivedEmployeeStatus;
+    statusReason?: string | null;
   }>;
   reviewer?: EmployeeCardData;
   reviewerEmail?: string | null;
@@ -881,6 +1093,13 @@ export function WorkforceOfficeScene({
       modelVerified?: boolean;
       modelDetectionStatus?: string;
       sessionHealth?: string;
+      browserStatus?: BrowserConnectionState;
+      authStatus?: AccountAuthState;
+      subscriptionType?: 'FREE' | 'PRO' | 'PLUS' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
+      subscriptionVerification?: SubscriptionVerificationState;
+      modelAvailability?: ModelAvailabilityState;
+      derivedStatus?: DerivedEmployeeStatus;
+      statusReason?: string | null;
     } | null,
     idx: number
   ): EmployeeCardData => {
@@ -890,10 +1109,10 @@ export function WorkforceOfficeScene({
     const observedModelLabel =
       acc?.selectedModel ||
       (acc?.modelDetectionStatus === 'WEB_SESSION_DEFAULT'
-        ? 'WEB_SESSION_DEFAULT'
-        : acc?.ready
-        ? 'UNKNOWN'
-        : 'Unavailable');
+        ? 'Web Session Default'
+        : acc?.selectedModelLabel && acc.selectedModelLabel !== 'UNKNOWN'
+        ? acc.selectedModelLabel
+        : 'Unverified');
     return {
       workerId: 'chatgpt_reviewer',
       name: hasMultipleChatGpt ? `ChatGPT Final QA #${idx + 1}` : 'ChatGPT Final QA',
@@ -905,7 +1124,7 @@ export function WorkforceOfficeScene({
       verificationSource: acc?.modelVerified ? 'LIVE' : 'UNVERIFIED',
       verifiedAt: null,
       isExplicitFallback: false,
-      connectionStatus: acc?.ready ? 'connected' : 'disconnected',
+      connectionStatus: acc?.browserStatus === 'CONNECTED' ? 'connected' : 'disconnected',
       status: !acc || !acc.ready
         ? 'UNAVAILABLE'
         : isThisActive
@@ -917,13 +1136,14 @@ export function WorkforceOfficeScene({
         : 'IDLE',
       currentTask: isThisActive
         ? chatgptReviewer?.currentTask || 'Polishing final Khmer lines...'
-        : acc?.ready
-        ? chatgptReviewer?.status === 'COMPLETED'
-          ? chatgptReviewer.currentTask
-          : null
-        : acc
-        ? `Session ${acc.sessionHealth || 'login_required'} — open /accounts`
-        : 'Add ChatGPT (QA) in /accounts',
+        : acc?.statusReason ||
+          (acc?.ready
+            ? chatgptReviewer?.status === 'COMPLETED'
+              ? chatgptReviewer.currentTask
+              : null
+            : acc
+            ? `Session ${acc.sessionHealth || 'login_required'} — open /accounts`
+            : 'Add ChatGPT (QA) in /accounts'),
       currentJobId: chatgptReviewer?.currentJobId || null,
       currentBatchIndex: chatgptReviewer?.currentBatchIndex ?? null,
       totalBatches: chatgptReviewer?.totalBatches ?? 0,
@@ -940,10 +1160,17 @@ export function WorkforceOfficeScene({
       timestampIssuesFound: 0,
       lastActivity: chatgptReviewer?.lastActivity ?? null,
       lastError: chatgptReviewer?.lastError ?? null,
-      unavailableReason: acc ? null : 'Add ChatGPT (QA) in /accounts',
+      unavailableReason: acc ? acc.statusReason || null : 'Add ChatGPT (QA) in /accounts',
       sessionHealth: acc?.sessionHealth || chatgptReviewer?.sessionHealth,
       modelDetectionStatus: acc?.modelDetectionStatus || chatgptReviewer?.modelDetectionStatus,
-      retryCount: chatgptReviewer?.retryCount ?? 0
+      retryCount: chatgptReviewer?.retryCount ?? 0,
+      browserStatus: acc?.browserStatus || 'DISCONNECTED',
+      authStatus: acc?.authStatus || 'UNKNOWN',
+      subscriptionType: acc?.subscriptionType || 'UNKNOWN',
+      subscriptionVerification: acc?.subscriptionVerification || (acc?.planVerified ? 'VERIFIED' : 'UNVERIFIED'),
+      modelAvailability: acc?.modelAvailability || 'UNKNOWN',
+      derivedStatus: isThisActive ? 'BUSY' : acc?.derivedStatus || 'OFFLINE',
+      statusReason: acc?.statusReason || (acc ? null : 'No ChatGPT Chrome account connected')
     };
   };
 
@@ -1076,7 +1303,14 @@ export function WorkforceOfficeScene({
                   timestampIssuesFound: 0,
                   lastActivity: w.lastActivity,
                   lastError: w.lastError,
-                  unavailableReason: null
+                  unavailableReason: null,
+                  browserStatus: w.browserStatus,
+                  authStatus: w.authStatus,
+                  subscriptionType: w.subscriptionType,
+                  subscriptionVerification: w.subscriptionVerification,
+                  modelAvailability: w.modelAvailability,
+                  derivedStatus: w.derivedStatus,
+                  statusReason: w.statusReason
                 };
                 return (
                   <EmployeeDesk
@@ -1123,9 +1357,24 @@ export function WorkforceOfficeScene({
                           timestampIssuesFound: 0,
                           lastActivity: pool[0].lastActivity,
                           lastError: pool[0].lastError,
-                          unavailableReason: null
+                          unavailableReason: null,
+                          browserStatus: pool[0].browserStatus,
+                          authStatus: pool[0].authStatus,
+                          subscriptionType: pool[0].subscriptionType,
+                          subscriptionVerification: pool[0].subscriptionVerification,
+                          modelAvailability: pool[0].modelAvailability,
+                          derivedStatus: pool[0].derivedStatus,
+                          statusReason: pool[0].statusReason
                         }),
-                        name: pool[0].workerName
+                        name: pool[0].workerName,
+                        browserStatus: pool[0].browserStatus ?? translator?.browserStatus,
+                        authStatus: pool[0].authStatus ?? translator?.authStatus,
+                        subscriptionType: pool[0].subscriptionType ?? translator?.subscriptionType,
+                        subscriptionVerification:
+                          pool[0].subscriptionVerification ?? translator?.subscriptionVerification,
+                        modelAvailability: pool[0].modelAvailability ?? translator?.modelAvailability,
+                        derivedStatus: pool[0].derivedStatus ?? translator?.derivedStatus,
+                        statusReason: pool[0].statusReason ?? translator?.statusReason
                       }
                     : translator
                 }

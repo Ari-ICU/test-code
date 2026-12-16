@@ -493,7 +493,10 @@ export class AccountsService {
       target.lastActive = 'Opening Chrome...';
       const res = await this.browserService.launchBrowserForAccount(target);
       target.status = res.status === 'ready' ? 'ready' : 'login_required';
-      target.lastActive = 'Active now';
+      target.lastActive = res.status === 'ready' ? 'Active now' : 'Waiting for sign-in';
+      if (res.status === 'ready') {
+        await this.detectAccountLive(target);
+      }
       this.saveAccounts(summary.accounts);
       this.pollForAccountLogin(
         target.id,
@@ -531,24 +534,45 @@ export class AccountsService {
         target.availableModels = [];
         target.model = 'Sign-in required';
         target.lastDetectedAt = sub.lastCheckedAt;
+        this.browserService.notifyAccountDetected({
+          accountId: target.id,
+          provider: target.provider || 'gemini',
+          debugPort: target.debugPort,
+          googleAccountIndex: target.googleAccountIndex,
+          subscription: sub,
+          availableModels: []
+        });
         return;
       }
 
       if (!sub.signedIn) {
+        const isBrowserOpen = this.browserService.isBrowserConnected(target.id);
         if (target.status !== 'cooldown') {
-          target.status = 'disconnected';
+          target.status = isBrowserOpen ? 'login_required' : 'disconnected';
         }
         target.lastDetectedAt = sub.lastCheckedAt;
+        this.browserService.notifyAccountDetected({
+          accountId: target.id,
+          provider: target.provider || 'gemini',
+          debugPort: target.debugPort,
+          googleAccountIndex: target.googleAccountIndex,
+          subscription: sub,
+          availableModels: []
+        });
         return;
       }
 
-      target.plan = sub.plan;
-      target.planLabel =
-        target.provider === 'chatgpt'
-          ? (sub as any).planLabel || (sub.planVerified ? formatSubscriptionPlanLabel(sub.plan) : 'Unknown')
-          : formatSubscriptionPlanLabel(sub.plan);
-      target.planVerified = sub.planVerified;
-      target.tier = this.mapPlanToShortTier(sub.plan);
+      // Do not overwrite previously verified plan with transient UNKNOWN while signed in
+      const incomingPlanVerified = Boolean(sub.planVerified && sub.plan && sub.plan !== 'UNKNOWN');
+      if (incomingPlanVerified || !target.planVerified || target.plan === 'UNKNOWN') {
+        target.plan = sub.plan;
+        target.planLabel =
+          target.provider === 'chatgpt'
+            ? (sub as any).planLabel || (sub.planVerified ? formatSubscriptionPlanLabel(sub.plan) : 'Unknown')
+            : formatSubscriptionPlanLabel(sub.plan);
+        target.planVerified = sub.planVerified;
+        target.tier = this.mapPlanToShortTier(sub.plan);
+      }
       target.lastDetectedAt = sub.lastCheckedAt;
 
       if (target.status !== 'cooldown') {
@@ -563,12 +587,28 @@ export class AccountsService {
           const activeModelObj = modelsRes.models.find((m: any) => m.selected) || modelsRes.models[0];
           target.model = activeModelObj ? String(activeModelObj.name || activeModelObj.value) : target.availableModels[0];
         } else if (target.provider === 'chatgpt') {
-          target.availableModels = [];
-          target.model =
+          const detectedModel =
             (sub as any).selectedModel ||
-            ((sub as any).modelDetectionStatus === 'WEB_SESSION_DEFAULT' ? 'WEB_SESSION_DEFAULT' : 'UNKNOWN');
+            ((sub as any).modelDetectionStatus === 'WEB_SESSION_DEFAULT' ? 'WEB_SESSION_DEFAULT' : null);
+          if (detectedModel) {
+            target.model = detectedModel;
+          } else if (!target.model || target.model === 'Unavailable' || target.model === 'Detecting...') {
+            target.model = 'UNKNOWN';
+          }
+          if (!Array.isArray(target.availableModels)) {
+            target.availableModels = [];
+          }
         }
       }
+
+      this.browserService.notifyAccountDetected({
+        accountId: target.id,
+        provider: target.provider || 'gemini',
+        debugPort: target.debugPort,
+        googleAccountIndex: target.googleAccountIndex,
+        subscription: sub,
+        availableModels: target.availableModels || []
+      });
     } catch (_) {}
   }
 

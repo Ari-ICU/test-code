@@ -12,6 +12,63 @@ export type EmployeeId = 'gemini_translator' | 'gemini_pro_reviewer' | 'chatgpt_
 
 export type EmployeeRole = 'Translator' | 'Senior QA Reviewer' | 'ChatGPT Final QA';
 
+export type BrowserConnectionState = 'STARTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
+
+export type AccountAuthState =
+  | 'UNKNOWN'
+  | 'CHECKING'
+  | 'SIGNED_IN'
+  | 'SIGNED_OUT'
+  | 'SESSION_EXPIRED'
+  | 'ERROR';
+
+export type SubscriptionType = 'FREE' | 'PRO' | 'PLUS' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
+export type SubscriptionVerificationState = 'VERIFIED' | 'UNVERIFIED' | 'CHECKING' | 'FAILED';
+export type ModelAvailabilityState = 'AVAILABLE' | 'UNAVAILABLE' | 'UNKNOWN';
+
+export type DerivedEmployeeStatus =
+  | 'INITIALIZING'
+  | 'SLEEPING'
+  | 'READY'
+  | 'BUSY'
+  | 'WAITING_FOR_SIGN_IN'
+  | 'WAITING_FOR_MODEL'
+  | 'OFFLINE'
+  | 'ERROR';
+
+export interface AccountRuntimeStatus {
+  accountId: string;
+  provider: 'gemini' | 'chatgpt';
+  debugPort: number;
+  googleAccountIndex?: number;
+  sharedBrowser: boolean;
+  browserStatus: BrowserConnectionState;
+  browserMessage?: string | null;
+  authStatus: AccountAuthState;
+  emailMasked: string | null;
+  accountKey: string | null;
+  subscriptionType: SubscriptionType;
+  subscriptionPlan: string;
+  subscriptionLabel: string;
+  subscriptionVerification: SubscriptionVerificationState;
+  modelAvailability: ModelAvailabilityState;
+  selectedModel: string | null;
+  selectedModelName: string | null;
+  selectedModelLabel: string | null;
+  modelVerified: boolean;
+  modelDetectionStatus: string;
+  availableModels: string[];
+  proModelAvailable: boolean;
+  proModel: string | null;
+  proModelName: string | null;
+  sessionHealth: string;
+  lastBrowserUpdateAt: string | null;
+  lastAuthUpdateAt: string | null;
+  lastModelUpdateAt: string | null;
+  lastError: string | null;
+  statusReason: string | null;
+}
+
 export type EmployeeStatus =
   | 'IDLE'
   | 'CONNECTING'
@@ -80,6 +137,14 @@ export interface EmployeeState {
   sessionHealth?: string;
   modelDetectionStatus?: string;
   retryCount?: number;
+  // Separated authoritative status dimensions
+  browserStatus?: BrowserConnectionState;
+  authStatus?: AccountAuthState;
+  subscriptionType?: SubscriptionType;
+  subscriptionVerification?: SubscriptionVerificationState;
+  modelAvailability?: ModelAvailabilityState;
+  derivedStatus?: DerivedEmployeeStatus;
+  statusReason?: string | null;
 }
 
 export interface BatchRecord {
@@ -241,6 +306,14 @@ export interface TranslatorPoolMember {
   failedCount: number;
   lastActivity: string | null;
   lastError: string | null;
+  googleAccountIndex?: number;
+  browserStatus?: BrowserConnectionState;
+  authStatus?: AccountAuthState;
+  subscriptionType?: SubscriptionType;
+  subscriptionVerification?: SubscriptionVerificationState;
+  modelAvailability?: ModelAvailabilityState;
+  derivedStatus?: DerivedEmployeeStatus;
+  statusReason?: string | null;
 }
 
 export interface WorkforceSnapshot {
@@ -264,7 +337,15 @@ export interface WorkforceSnapshot {
     modelVerified?: boolean;
     modelDetectionStatus?: string;
     sessionHealth?: string;
+    browserStatus?: BrowserConnectionState;
+    authStatus?: AccountAuthState;
+    subscriptionType?: SubscriptionType;
+    subscriptionVerification?: SubscriptionVerificationState;
+    modelAvailability?: ModelAvailabilityState;
+    derivedStatus?: DerivedEmployeeStatus;
+    statusReason?: string | null;
   }>;
+  accountStatuses?: Record<string, AccountRuntimeStatus>;
   modelConfig: WorkforceModelConfig;
   discoveredModels: DiscoveredModel[];
   fallbackSuggestions: DiscoveredModel[];

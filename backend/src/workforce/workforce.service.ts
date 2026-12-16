@@ -8,7 +8,11 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrowserService } from '../browser/browser.service';
+import {
+  BrowserAccountSubscriptionResult,
+  BrowserLifecycleEvent,
+  BrowserService
+} from '../browser/browser.service';
 import { WsHubService } from '../events/ws-hub.service';
 import { TranslationService } from '../translation/translation.service';
 import {
@@ -37,12 +41,23 @@ import {
   VerificationSource
 } from './model-classifier';
 import {
+  AccountStatusStore,
+  deriveEmployeeStatus,
+  formatSubscriptionDisplayLabel,
+  normalizeSubscriptionType
+} from './status-sync';
+import {
+  AccountAuthState,
+  AccountRuntimeStatus,
   BatchRecord,
+  BrowserConnectionState,
+  DerivedEmployeeStatus,
   DiscoveredModel,
   EmployeeId,
   EmployeeState,
   EmployeeStatus,
   JobWorkforceState,
+  ModelAvailabilityState,
   StageOutcomeStatus,
   TimestampProposal,
   TranslationQaFinding,
@@ -117,6 +132,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     explicitFallbackSelectedAt: null
   };
 
+  private readonly accountStatuses = new AccountStatusStore();
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly inFlightAccountSyncs = new Map<string, Promise<void>>();
   private employees: Record<EmployeeId, EmployeeState>;
   private translatorWorkers: TranslatorPoolMember[] = [];
   private activeChatGptAccountId: string | null = null;
@@ -147,17 +165,552 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (this.translationService && typeof this.translationService === 'object') {
       (this.translationService as any).workforceStateProvider = (jobId: string) => this.getJobWorkforceState(jobId);
     }
-    this.browserService.onBrowserReadyListeners.push((accountId: string) => {
-      if (
-        accountId === 'acc_primary' &&
-        this.activeJobRuns.size === 0 &&
-        !this.isAutoMonitorDisabled() &&
-        !this.browserService.isAccountBusy('acc_primary') &&
-        Date.now() - this.lastFullDetectionMs > 15000
-      ) {
-        this.detectAndApply({ refresh: true }).catch(() => {});
+    if (Array.isArray((this.browserService as any)?.onBrowserLifecycleListeners)) {
+      this.browserService.onBrowserLifecycleListeners.push((ev: BrowserLifecycleEvent) => {
+        this.handleBrowserLifecycleEvent(ev);
+      });
+    }
+    if (Array.isArray((this.browserService as any)?.onAccountDetectedListeners)) {
+      this.browserService.onAccountDetectedListeners.push((ev) => {
+        this.applyExternalAccountDetection(ev);
+      });
+    }
+    if (Array.isArray(this.browserService?.onBrowserReadyListeners)) {
+      this.browserService.onBrowserReadyListeners.push((accountId: string) => {
+        if (this.isAutoMonitorDisabled() || this.activeJobRuns.size > 0) return;
+        if (accountId === 'acc_primary') {
+          if (!this.browserService.isAccountBusy('acc_primary')) {
+            this.triggerPrimaryDetectionWithBackoff('browser_ready').catch(() => {});
+          }
+        } else {
+          const ctrl = this.browserService.getController(accountId);
+          if (ctrl?.provider === 'chatgpt') {
+            this.syncChatGptAccount(accountId).catch(() => {});
+          } else if (ctrl) {
+            this.syncSecondaryGeminiAccount(accountId).catch(() => {});
+          }
+        }
+      });
+    }
+  }
+
+  private clearRetryTimer(accountId: string) {
+    const existing = this.retryTimers.get(accountId);
+    if (existing) {
+      clearTimeout(existing);
+      this.retryTimers.delete(accountId);
+    }
+  }
+
+  private scheduleBoundedRetry(accountId: string, attempt: number, fn: () => Promise<void>) {
+    if (attempt > 2 || this.isAutoMonitorDisabled()) return;
+    this.clearRetryTimer(accountId);
+    const delayMs = attempt === 1 ? 1500 : 3000;
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(accountId);
+      if (typeof this.browserService?.isBrowserConnected === 'function' && !this.browserService.isBrowserConnected(accountId)) {
+        return;
       }
+      fn().catch(() => {});
+    }, delayMs);
+    if (timer.unref) timer.unref();
+    this.retryTimers.set(accountId, timer);
+  }
+
+  private logStructured(
+    level: 'info' | 'warn' | 'error' | 'success',
+    message: string,
+    source: 'browser' | 'gemini' | 'system' = 'system'
+  ) {
+    if (typeof (this.wsHub as any)?.addLog === 'function') {
+      (this.wsHub as any).addLog(source, level, message);
+    }
+  }
+
+  public broadcastWorkforceState() {
+    this.wsHub.broadcast('workforce_state_updated', this.getSnapshot());
+  }
+
+  public getAccountStatus(accountId: string): AccountRuntimeStatus | null {
+    return this.accountStatuses.get(accountId);
+  }
+
+  /**
+   * Authoritative browser lifecycle handler.
+   * Updates ONLY browser connectivity (and explicit sign-out hint) without clobbering
+   * verified account/subscription/model state during normal reconnects, then recalculates
+   * employee states and broadcasts the latest complete snapshot.
+   */
+  public handleBrowserLifecycleEvent(ev: BrowserLifecycleEvent) {
+    if (!ev || !ev.accountId) return;
+    const prev = this.accountStatuses.get(ev.accountId);
+    const updated = this.accountStatuses.updateBrowser(
+      ev.accountId,
+      {
+        provider: ev.provider,
+        debugPort: ev.debugPort,
+        googleAccountIndex: ev.googleAccountIndex,
+        sharedBrowser: ev.sharedBrowser,
+        browserStatus: ev.browserStatus,
+        browserMessage: ev.message || null,
+        error: ev.browserStatus === 'ERROR' ? ev.message || 'Browser connection error' : null,
+        timestamp: ev.timestamp
+      },
+      {
+        provider: ev.provider,
+        debugPort: ev.debugPort,
+        googleAccountIndex: ev.googleAccountIndex,
+        sharedBrowser: ev.sharedBrowser
+      }
+    );
+
+    if (ev.browserStatus === 'DISCONNECTED' || ev.browserStatus === 'ERROR') {
+      this.clearRetryTimer(ev.accountId);
+    } else if (ev.browserStatus === 'CONNECTED') {
+      if (ev.authHint === 'SIGNED_OUT') {
+        this.accountStatuses.updateAuth(ev.accountId, {
+          authStatus: 'SIGNED_OUT',
+          statusReason: ev.message || 'Browser connected — waiting for account sign-in',
+          timestamp: ev.timestamp
+        });
+      } else if (ev.authHint === 'SIGNED_IN' && updated.authStatus !== 'SIGNED_IN') {
+        this.accountStatuses.updateAuth(ev.accountId, {
+          authStatus: 'CHECKING',
+          statusReason: 'Browser connected — verifying account & model availability...',
+          timestamp: ev.timestamp
+        });
+      }
+    }
+
+    this.applyDerivedDimensionsToEmployees();
+    this.broadcastWorkforceState();
+
+    // Trigger immediate live verification when a browser finishes connecting/reconnecting
+    const newlyConnected = ev.browserStatus === 'CONNECTED' && prev?.browserStatus !== 'CONNECTED';
+    if (newlyConnected && !this.isAutoMonitorDisabled() && this.activeJobRuns.size === 0) {
+      if (ev.accountId === 'acc_primary' && !this.browserService.isAccountBusy('acc_primary')) {
+        this.triggerPrimaryDetectionWithBackoff('browser_connected').catch(() => {});
+      } else if (ev.provider === 'chatgpt') {
+        this.syncChatGptAccount(ev.accountId).catch(() => {});
+      } else if (ev.provider === 'gemini') {
+        this.syncSecondaryGeminiAccount(ev.accountId).catch(() => {});
+      }
+    }
+  }
+
+  private async triggerPrimaryDetectionWithBackoff(_trigger: string, attempt = 0) {
+    if (this.activeJobRuns.size > 0 || this.browserService.isAccountBusy('acc_primary')) return;
+    if (this.accountDetectionService.isCurrentlyDetecting('acc_primary')) return;
+    if (typeof this.browserService.isBrowserStarting === 'function' && this.browserService.isBrowserStarting('acc_primary')) {
+      await this.browserService.waitForBrowserInitialization('acc_primary');
+    }
+    const res = await this.detectAndApply({ refresh: true });
+    const primaryState = this.accountStatuses.get('acc_primary');
+    if (
+      primaryState &&
+      primaryState.browserStatus === 'CONNECTED' &&
+      (primaryState.authStatus === 'UNKNOWN' ||
+        (primaryState.authStatus === 'SIGNED_IN' && primaryState.modelAvailability === 'UNKNOWN'))
+    ) {
+      this.scheduleBoundedRetry('acc_primary', attempt + 1, () =>
+        this.triggerPrimaryDetectionWithBackoff('backoff_retry', attempt + 1)
+      );
+    } else if (res.account.signedIn) {
+      this.clearRetryTimer('acc_primary');
+    }
+  }
+
+  public applyExternalAccountDetection(ev: {
+    accountId: string;
+    provider: 'gemini' | 'chatgpt';
+    debugPort?: number;
+    googleAccountIndex?: number;
+    subscription: BrowserAccountSubscriptionResult;
+    availableModels?: string[];
+  }) {
+    if (!ev || !ev.accountId || !ev.subscription) return;
+    if (ev.provider === 'chatgpt') {
+      this.applyChatGptSubscriptionToStore(ev.accountId, ev.subscription, ev.debugPort);
+    } else {
+      this.applyGeminiSubscriptionToStore(
+        ev.accountId,
+        ev.subscription,
+        ev.availableModels || [],
+        ev.debugPort,
+        ev.googleAccountIndex
+      );
+    }
+    this.applyDerivedDimensionsToEmployees();
+    this.broadcastWorkforceState();
+  }
+
+  private applyChatGptSubscriptionToStore(
+    accountId: string,
+    sub: BrowserAccountSubscriptionResult,
+    debugPortOverride?: number
+  ): AccountRuntimeStatus {
+    const ctrl = this.browserService.getController(accountId);
+    const debugPort = debugPortOverride || sub.debugPort || ctrl?.debugPort || 9226;
+    const browserConnected =
+      Boolean(ctrl?.page && !ctrl.page.isClosed()) ||
+      Boolean(sub.signedIn) ||
+      sub.sessionHealth === 'login_required' ||
+      sub.sessionHealth === 'challenge_required' ||
+      sub.sessionHealth === 'rate_limited' ||
+      sub.sessionHealth === 'healthy';
+
+    const browserStatus: BrowserConnectionState = browserConnected ? 'CONNECTED' : 'DISCONNECTED';
+    this.accountStatuses.updateBrowser(
+      accountId,
+      {
+        provider: 'chatgpt',
+        debugPort,
+        sharedBrowser: false,
+        browserStatus,
+        browserMessage: browserConnected ? `Isolated ChatGPT Chrome :${debugPort}` : sub.visibleEvidence || 'ChatGPT Chrome disconnected',
+        timestamp: sub.lastCheckedAt
+      },
+      { provider: 'chatgpt', debugPort, sharedBrowser: false }
+    );
+
+    const authStatus: AccountAuthState = !browserConnected
+      ? 'UNKNOWN'
+      : sub.sessionExpired
+      ? 'SESSION_EXPIRED'
+      : sub.signedIn
+      ? 'SIGNED_IN'
+      : sub.sessionHealth === 'login_required' || sub.sessionHealth === 'challenge_required'
+      ? 'SIGNED_OUT'
+      : 'UNKNOWN';
+
+    this.accountStatuses.updateAuth(accountId, {
+      authStatus,
+      emailMasked: sub.emailMasked ?? null,
+      accountKey: sub.accountKey ?? null,
+      sessionHealth: sub.sessionHealth || (sub.signedIn ? 'healthy' : browserConnected ? 'login_required' : 'disconnected'),
+      statusReason: !sub.signedIn ? sub.visibleEvidence || 'Sign in to ChatGPT in Chrome' : null,
+      timestamp: sub.lastCheckedAt
     });
+
+    const subType = normalizeSubscriptionType(sub.plan);
+    const subVerified = Boolean(sub.planVerified && subType !== 'UNKNOWN');
+    const selectedModel = sub.selectedModel || null;
+    const modelVerified = Boolean(sub.modelVerified && selectedModel);
+    const modelDetectionStatus =
+      sub.modelDetectionStatus ||
+      (modelVerified ? 'VERIFIED' : sub.selectedModelLabel ? 'WEB_SESSION_DEFAULT' : 'UNKNOWN');
+
+    // A connected, signed-in ChatGPT session only marks modelAvailability AVAILABLE when
+    // either a specific model is verified OR the live web session explicitly confirmed WEB_SESSION_DEFAULT.
+    // Never mark AVAILABLE when detection status is still UNKNOWN or session is challenged/rate-limited.
+    const modelAvailability: ModelAvailabilityState = !sub.signedIn
+      ? 'UNKNOWN'
+      : sub.sessionHealth === 'challenge_required' || sub.sessionHealth === 'rate_limited'
+      ? 'UNAVAILABLE'
+      : modelVerified || modelDetectionStatus === 'WEB_SESSION_DEFAULT'
+      ? 'AVAILABLE'
+      : 'UNAVAILABLE';
+
+    const selectedModelLabel =
+      selectedModel ||
+      (modelDetectionStatus === 'WEB_SESSION_DEFAULT' ? 'Web Session Default' : null);
+
+    const reason = !browserConnected
+      ? 'ChatGPT Chrome is disconnected'
+      : !sub.signedIn
+      ? sub.visibleEvidence || 'Waiting for ChatGPT sign-in'
+      : modelAvailability === 'AVAILABLE'
+      ? modelVerified
+        ? `Verified ChatGPT model: ${selectedModel}`
+        : 'Signed in · Using ChatGPT Web session default (specific model label not shown)'
+      : 'ChatGPT model could not be verified from web session';
+
+    const finalState = this.accountStatuses.updateModel(accountId, {
+      subscriptionType: subType,
+      subscriptionPlan: sub.plan || 'UNKNOWN',
+      subscriptionLabel: sub.planLabel || formatSubscriptionDisplayLabel('chatgpt', subType),
+      subscriptionVerification: subVerified ? 'VERIFIED' : sub.signedIn ? 'UNVERIFIED' : 'UNVERIFIED',
+      modelAvailability,
+      selectedModel,
+      selectedModelName: selectedModelLabel,
+      selectedModelLabel,
+      modelVerified,
+      modelDetectionStatus,
+      availableModels: selectedModel ? [selectedModel] : [],
+      proModelAvailable: modelAvailability === 'AVAILABLE',
+      proModel: selectedModel,
+      proModelName: selectedModelLabel,
+      statusReason: reason,
+      timestamp: sub.lastCheckedAt
+    });
+
+    this.logStructured(
+      authStatus === 'SIGNED_IN' ? 'success' : 'warn',
+      `[ACCOUNT][${accountId}][${authStatus}] ChatGPT session ${authStatus === 'SIGNED_IN' ? 'verified' : reason}`
+    );
+    this.logStructured(
+      modelAvailability === 'AVAILABLE' ? 'info' : 'warn',
+      `[MODEL][${accountId}][${finalState.subscriptionVerification}] Subscription: ${finalState.subscriptionType}, Model: ${finalState.selectedModelLabel || 'UNKNOWN'} (${finalState.modelAvailability})`
+    );
+    return finalState;
+  }
+
+  private applyGeminiSubscriptionToStore(
+    accountId: string,
+    sub: BrowserAccountSubscriptionResult,
+    availableModels: string[],
+    debugPortOverride?: number,
+    googleAccountIndexOverride?: number
+  ): AccountRuntimeStatus {
+    const ctrl = this.browserService.getController(accountId);
+    const debugPort = debugPortOverride || sub.debugPort || ctrl?.debugPort || 9223;
+    const googleAccountIndex =
+      googleAccountIndexOverride ??
+      (typeof ctrl?.googleAccountIndex === 'number' ? ctrl.googleAccountIndex : accountId === 'acc_primary' ? 0 : 1);
+    const browserConnected =
+      Boolean(ctrl?.page && !ctrl.page.isClosed()) || Boolean(sub.signedIn) || Boolean(sub.sessionExpired);
+
+    this.accountStatuses.updateBrowser(
+      accountId,
+      {
+        provider: 'gemini',
+        debugPort,
+        googleAccountIndex,
+        sharedBrowser: true,
+        browserStatus: browserConnected ? 'CONNECTED' : 'DISCONNECTED',
+        browserMessage: browserConnected
+          ? `Shared Gemini Chrome :${debugPort} (tab /u/${googleAccountIndex})`
+          : sub.visibleEvidence || 'Gemini Chrome disconnected',
+        timestamp: sub.lastCheckedAt
+      },
+      { provider: 'gemini', debugPort, googleAccountIndex, sharedBrowser: true }
+    );
+
+    const authStatus: AccountAuthState = !browserConnected
+      ? 'UNKNOWN'
+      : sub.sessionExpired
+      ? 'SESSION_EXPIRED'
+      : sub.signedIn
+      ? 'SIGNED_IN'
+      : 'SIGNED_OUT';
+
+    this.accountStatuses.updateAuth(accountId, {
+      authStatus,
+      emailMasked: sub.emailMasked ?? null,
+      accountKey: sub.accountKey ?? null,
+      statusReason: !sub.signedIn ? sub.visibleEvidence || 'Waiting for Google sign-in' : null,
+      timestamp: sub.lastCheckedAt
+    });
+
+    const subType = normalizeSubscriptionType(sub.plan);
+    const subVerified = Boolean(sub.planVerified && subType !== 'UNKNOWN');
+    const hasModels = availableModels.length > 0;
+    return this.accountStatuses.updateModel(accountId, {
+      subscriptionType: subType,
+      subscriptionPlan: sub.plan || 'UNKNOWN',
+      subscriptionLabel: formatSubscriptionDisplayLabel('gemini', subType),
+      subscriptionVerification: subVerified ? 'VERIFIED' : 'UNVERIFIED',
+      modelAvailability: !sub.signedIn ? 'UNKNOWN' : hasModels ? 'AVAILABLE' : 'UNAVAILABLE',
+      selectedModel: hasModels ? availableModels[0] : null,
+      selectedModelName: hasModels ? availableModels[0] : null,
+      selectedModelLabel: hasModels ? availableModels[0] : null,
+      modelVerified: hasModels,
+      modelDetectionStatus: hasModels ? 'VERIFIED' : 'UNKNOWN',
+      availableModels,
+      statusReason: !sub.signedIn
+        ? sub.visibleEvidence || 'Waiting for Google sign-in'
+        : hasModels
+        ? `Ready (${availableModels[0]})`
+        : 'No selectable Gemini models found',
+      timestamp: sub.lastCheckedAt
+    });
+  }
+
+  public async syncChatGptAccount(
+    accountId: string,
+    subscriptionOverride?: BrowserAccountSubscriptionResult,
+    attempt = 0
+  ): Promise<AccountRuntimeStatus | null> {
+    if (!subscriptionOverride) {
+      const inFlight = this.inFlightAccountSyncs.get(accountId);
+      if (inFlight) {
+        await inFlight;
+        return this.accountStatuses.get(accountId);
+      }
+    }
+
+    const run = (async () => {
+      let sub = subscriptionOverride;
+      if (!sub) {
+        if (typeof this.browserService.waitForBrowserInitialization === 'function' && this.browserService.isBrowserStarting?.(accountId)) {
+          await this.browserService.waitForBrowserInitialization(accountId);
+        }
+        sub = await this.browserService.getAccountSubscriptionInfo(accountId);
+      }
+      const next = this.applyChatGptSubscriptionToStore(accountId, sub);
+      this.persistChatGptDetectionToAccountsJson(accountId, next);
+      this.applyDerivedDimensionsToEmployees();
+      this.broadcastWorkforceState();
+
+      if (
+        !subscriptionOverride &&
+        next.browserStatus === 'CONNECTED' &&
+        (next.authStatus === 'UNKNOWN' || (next.authStatus === 'SIGNED_IN' && next.modelAvailability === 'UNKNOWN'))
+      ) {
+        this.scheduleBoundedRetry(accountId, attempt + 1, async () => {
+          await this.syncChatGptAccount(accountId, undefined, attempt + 1);
+        });
+      }
+    })();
+
+    if (!subscriptionOverride) {
+      this.inFlightAccountSyncs.set(accountId, run);
+    }
+    try {
+      await run;
+    } finally {
+      if (!subscriptionOverride) {
+        this.inFlightAccountSyncs.delete(accountId);
+      }
+    }
+    return this.accountStatuses.get(accountId);
+  }
+
+  public async syncSecondaryGeminiAccount(accountId: string): Promise<AccountRuntimeStatus | null> {
+    if (!accountId || accountId === 'acc_primary') return null;
+    const inFlight = this.inFlightAccountSyncs.get(accountId);
+    if (inFlight) {
+      await inFlight;
+      return this.accountStatuses.get(accountId);
+    }
+    const run = (async () => {
+      try {
+        if (typeof this.browserService.waitForBrowserInitialization === 'function' && this.browserService.isBrowserStarting?.(accountId)) {
+          await this.browserService.waitForBrowserInitialization(accountId);
+        }
+        const sub = await this.browserService.getAccountSubscriptionInfo(accountId);
+        let modelNames: string[] = [];
+        if (sub.signedIn && typeof this.browserService.getAvailableModelsForAccount === 'function') {
+          const modelsRes = await this.browserService.getAvailableModelsForAccount(accountId, true);
+          modelNames = (modelsRes?.models || []).map((m) => String(m.name || m.value));
+        }
+        this.applyGeminiSubscriptionToStore(accountId, sub, modelNames);
+        this.applyDerivedDimensionsToEmployees();
+        this.broadcastWorkforceState();
+      } catch (_) {}
+    })();
+    this.inFlightAccountSyncs.set(accountId, run);
+    try {
+      await run;
+    } finally {
+      this.inFlightAccountSyncs.delete(accountId);
+    }
+    return this.accountStatuses.get(accountId);
+  }
+
+  private persistChatGptDetectionToAccountsJson(accountId: string, runtime: AccountRuntimeStatus) {
+    const accountsPath = path.join(this.rootDir, 'backend', 'data', 'accounts.json');
+    try {
+      if (!fs.existsSync(accountsPath)) return;
+      const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
+      if (!Array.isArray(parsed)) return;
+      const target = parsed.find((a: any) => a && a.id === accountId && a.provider === 'chatgpt');
+      if (!target) return;
+      let changed = false;
+      if (runtime.subscriptionVerification === 'VERIFIED' && runtime.subscriptionType !== 'UNKNOWN') {
+        if (target.plan !== runtime.subscriptionPlan || target.planVerified !== true) {
+          target.plan = runtime.subscriptionPlan;
+          target.planLabel = runtime.subscriptionLabel;
+          target.planVerified = true;
+          target.tier = runtime.subscriptionType;
+          changed = true;
+        }
+      }
+      if (runtime.selectedModel) {
+        if (target.model !== runtime.selectedModel) {
+          target.model = runtime.selectedModel;
+          changed = true;
+        }
+      } else if (runtime.modelDetectionStatus === 'WEB_SESSION_DEFAULT' && (!target.model || target.model === 'Unavailable' || target.model === 'UNKNOWN')) {
+        target.model = 'WEB_SESSION_DEFAULT';
+        changed = true;
+      }
+      if (runtime.authStatus === 'SIGNED_IN' && target.status !== 'cooldown' && target.status !== 'ready') {
+        target.status = 'ready';
+        changed = true;
+      } else if (
+        (runtime.authStatus === 'SIGNED_OUT' || runtime.authStatus === 'SESSION_EXPIRED') &&
+        target.status !== 'cooldown' &&
+        target.status !== 'login_required'
+      ) {
+        target.status = 'login_required';
+        changed = true;
+      }
+      if (changed) {
+        target.lastDetectedAt = runtime.lastModelUpdateAt || new Date().toISOString();
+        fs.writeFileSync(accountsPath, JSON.stringify(parsed, null, 2), 'utf8');
+      }
+    } catch (_) {}
+  }
+
+  private applyDerivedDimensionsToEmployees() {
+    const primary = this.accountStatuses.get('acc_primary');
+    if (primary) {
+      const transBusy = this.employees.gemini_translator.status === 'WORKING';
+      const transDerived = deriveEmployeeStatus({
+        browserStatus: primary.browserStatus,
+        authStatus: primary.authStatus,
+        modelAvailability: primary.modelAvailability,
+        isBusy: transBusy,
+        statusReason: primary.statusReason,
+        lastError: primary.lastError
+      });
+      this.employees.gemini_translator.browserStatus = primary.browserStatus;
+      this.employees.gemini_translator.authStatus = primary.authStatus;
+      this.employees.gemini_translator.subscriptionType = primary.subscriptionType;
+      this.employees.gemini_translator.subscriptionVerification = primary.subscriptionVerification;
+      this.employees.gemini_translator.modelAvailability = primary.modelAvailability;
+      this.employees.gemini_translator.derivedStatus = transDerived.status;
+      this.employees.gemini_translator.statusReason = transDerived.reason;
+
+      const revBusy =
+        this.employees.gemini_pro_reviewer.status === 'REVIEWING' ||
+        this.employees.gemini_pro_reviewer.status === 'WORKING';
+      const revModelAvail: ModelAvailabilityState =
+        primary.authStatus !== 'SIGNED_IN'
+          ? 'UNKNOWN'
+          : primary.proModelAvailable || Boolean(this.employees.gemini_pro_reviewer.actualModel)
+          ? 'AVAILABLE'
+          : primary.modelAvailability === 'UNKNOWN'
+          ? 'UNKNOWN'
+          : 'UNAVAILABLE';
+      const revDerived = deriveEmployeeStatus({
+        browserStatus: primary.browserStatus,
+        authStatus: primary.authStatus,
+        modelAvailability: revModelAvail,
+        isBusy: revBusy,
+        statusReason:
+          revModelAvail === 'UNAVAILABLE'
+            ? this.employees.gemini_pro_reviewer.unavailableReason || primary.statusReason
+            : primary.statusReason,
+        lastError: this.employees.gemini_pro_reviewer.lastError || primary.lastError
+      });
+      this.employees.gemini_pro_reviewer.browserStatus = primary.browserStatus;
+      this.employees.gemini_pro_reviewer.authStatus = primary.authStatus;
+      this.employees.gemini_pro_reviewer.subscriptionType = primary.subscriptionType;
+      this.employees.gemini_pro_reviewer.subscriptionVerification = primary.subscriptionVerification;
+      this.employees.gemini_pro_reviewer.modelAvailability = revModelAvail;
+      this.employees.gemini_pro_reviewer.derivedStatus = revDerived.status;
+      this.employees.gemini_pro_reviewer.statusReason = revDerived.reason;
+      if (primary.browserStatus === 'CONNECTED' && !revBusy) {
+        if (revDerived.status === 'READY') {
+          this.employees.gemini_pro_reviewer.connectionStatus = 'connected';
+          if (this.employees.gemini_pro_reviewer.status === 'UNAVAILABLE' || this.employees.gemini_pro_reviewer.status === 'CONNECTING') {
+            this.employees.gemini_pro_reviewer.status = 'IDLE';
+          }
+        }
+      }
+    }
   }
 
   private isAutoMonitorDisabled(): boolean {
@@ -172,15 +725,24 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   public onModuleInit() {
     if (this.isAutoMonitorDisabled()) return;
 
-    // 1. Automatic startup detection (non-blocking)
+    // 1. Safe startup synchronization: only run detection once Chrome is actually connected or finishing startup.
+    // Never fire premature "Browser is not open" checks before Chrome launches.
     this.startupTimer = setTimeout(() => {
-      if (this.activeJobRuns.size === 0) {
-        this.detectAndApply({ refresh: true }).catch(() => {});
+      if (this.activeJobRuns.size !== 0) return;
+      const isPrimaryConnected =
+        typeof this.browserService.isBrowserConnected === 'function' &&
+        this.browserService.isBrowserConnected('acc_primary');
+      const isPrimaryStarting =
+        typeof this.browserService.isBrowserStarting === 'function' &&
+        this.browserService.isBrowserStarting('acc_primary');
+
+      if (isPrimaryConnected || isPrimaryStarting) {
+        this.triggerPrimaryDetectionWithBackoff('startup').catch(() => {});
       }
     }, 2000);
     if (this.startupTimer.unref) this.startupTimer.unref();
 
-    // 2. Periodic background monitor (checks account switch, reconnection, or 5m staleness)
+    // 2. Periodic background monitor (only inspects already-connected sessions; never spams closed browsers)
     this.monitorInterval = setInterval(() => {
       this.runPeriodicMonitorCheck().catch(() => {});
     }, 45000);
@@ -196,6 +758,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       clearInterval(this.monitorInterval);
       this.monitorInterval = null;
     }
+    for (const timer of this.retryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
   }
 
   private async runPeriodicMonitorCheck() {
@@ -203,6 +769,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (this.browserService.isAccountBusy('acc_primary')) return;
+    if (
+      typeof this.browserService.isBrowserConnected === 'function' &&
+      !this.browserService.isBrowserConnected('acc_primary')
+    ) {
+      return;
+    }
 
     const now = Date.now();
     const staleMs = 5 * 60 * 1000;
@@ -544,7 +1116,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       unavailableReason: null,
       sessionHealth: 'disconnected',
       modelDetectionStatus: 'UNKNOWN',
-      retryCount: 0
+      retryCount: 0,
+      browserStatus: 'DISCONNECTED',
+      authStatus: 'UNKNOWN',
+      subscriptionType: 'UNKNOWN',
+      subscriptionVerification: 'UNVERIFIED',
+      modelAvailability: 'UNKNOWN',
+      derivedStatus: 'OFFLINE',
+      statusReason: 'Browser not started'
     };
   }
 
@@ -730,22 +1309,66 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.translatorWorkers = chosenAccounts.map((acc, idx) => {
       const prev = prevByAccount.get(acc.id);
-      const isReady = acc.status === 'ready' || acc.status === 'in_flight';
-      const unlockedModels: string[] = Array.isArray(acc.availableModels) ? acc.availableModels : [];
+      const runtime = this.accountStatuses.get(acc.id);
+      const ctrl = this.browserService.getController(acc.id);
+      const ctrlConnected = Boolean(ctrl?.page && !ctrl.page.isClosed());
+      const browserStatus: BrowserConnectionState =
+        runtime?.browserStatus ||
+        (ctrl?.isLaunching
+          ? 'STARTING'
+          : ctrlConnected || ctrl?.status === 'ready' || ctrl?.status === 'busy' || ctrl?.status === 'login_required'
+          ? 'CONNECTED'
+          : 'DISCONNECTED');
+      const authStatus: AccountAuthState =
+        runtime?.authStatus ||
+        (browserStatus !== 'CONNECTED'
+          ? 'UNKNOWN'
+          : ctrl?.status === 'login_required' || acc.status === 'login_required'
+          ? 'SIGNED_OUT'
+          : ctrl?.status === 'ready' || ctrl?.status === 'busy'
+          ? 'SIGNED_IN'
+          : 'UNKNOWN');
+      const unlockedModels: string[] =
+        runtime && runtime.availableModels.length > 0
+          ? runtime.availableModels
+          : Array.isArray(acc.availableModels)
+          ? acc.availableModels
+          : [];
       const modelName =
+        runtime?.selectedModelName ||
         unlockedModels.find((m) => /^auto$/i.test(m)) ||
         unlockedModels[0] ||
         (acc.model && acc.model !== 'Detecting...' && acc.model !== 'Unavailable' ? acc.model : null) ||
-        this.employees.gemini_translator.actualModelName ||
-        'Auto';
-      const modelSlug = String(modelName || 'auto')
-        .toLowerCase()
-        .replace(/[^a-z0-9.]+/g, '-')
-        .replace(/^-+|-+$/g, '');
+        (acc.id === 'acc_primary' ? this.employees.gemini_translator.actualModelName : null) ||
+        null;
+      const modelSlug = modelName
+        ? String(modelName)
+            .toLowerCase()
+            .replace(/[^a-z0-9.]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+        : null;
 
-      const isFree =
-        String(acc.plan || '').toUpperCase() === 'FREE' ||
-        String(acc.tier || '').toUpperCase() === 'FREE';
+      const subType = runtime?.subscriptionType || normalizeSubscriptionType(acc.plan || acc.tier);
+      const subVer =
+        runtime?.subscriptionVerification ||
+        (acc.planVerified && subType !== 'UNKNOWN' ? 'VERIFIED' : 'UNVERIFIED');
+      const modelAvailability: ModelAvailabilityState =
+        runtime?.modelAvailability ||
+        (authStatus !== 'SIGNED_IN'
+          ? 'UNKNOWN'
+          : unlockedModels.length > 0 || Boolean(modelSlug)
+          ? 'AVAILABLE'
+          : 'UNKNOWN');
+      const isBusy = prev?.status === 'WORKING' || this.browserService.isAccountBusy(acc.id);
+      const derived = deriveEmployeeStatus({
+        browserStatus,
+        authStatus,
+        modelAvailability,
+        isBusy,
+        statusReason: runtime?.statusReason || null,
+        lastError: prev?.lastError || runtime?.lastError || null
+      });
+      const isConnected = browserStatus === 'CONNECTED' && authStatus === 'SIGNED_IN';
 
       return {
         accountId: acc.id,
@@ -753,16 +1376,29 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           chosenAccounts.length > 1
             ? `Gemini Translator #${idx + 1}`
             : 'Gemini Translator',
-        emailMasked: maskEmailAddress(acc.email) || acc.maskedEmail || acc.id,
-        debugPort: Number(acc.debugPort) || (9223 + idx),
-        plan: acc.plan || (isFree ? 'FREE' : 'UNKNOWN'),
-        planLabel: acc.planLabel || (isFree ? 'Free' : 'Unknown'),
-        planVerified: Boolean(acc.planVerified),
-        actualModel: isReady ? modelSlug : null,
-        actualModelName: isReady ? modelName : null,
+        emailMasked: runtime?.emailMasked || maskEmailAddress(acc.email) || acc.maskedEmail || acc.id,
+        debugPort: Number(runtime?.debugPort || acc.debugPort) || 9223,
+        googleAccountIndex:
+          typeof runtime?.googleAccountIndex === 'number'
+            ? runtime.googleAccountIndex
+            : typeof acc.googleAccountIndex === 'number'
+            ? acc.googleAccountIndex
+            : idx,
+        plan: runtime?.subscriptionPlan || acc.plan || subType,
+        planLabel:
+          runtime?.subscriptionLabel ||
+          formatSubscriptionDisplayLabel('gemini', subType, acc.planLabel),
+        planVerified: subVer === 'VERIFIED',
+        actualModel: isConnected ? modelSlug : null,
+        actualModelName: isConnected ? modelName : null,
         modelTier: modelSlug === 'auto' ? 'STANDARD' : 'UNKNOWN',
-        verificationSource: acc.lastDetectedAt ? 'LIVE' : this.employees.gemini_translator.verificationSource,
-        connectionStatus: isReady ? 'connected' : 'disconnected',
+        verificationSource:
+          runtime?.lastModelUpdateAt || acc.lastDetectedAt
+            ? 'LIVE'
+            : acc.id === 'acc_primary'
+            ? this.employees.gemini_translator.verificationSource
+            : 'UNVERIFIED',
+        connectionStatus: isConnected ? 'connected' : 'disconnected',
         status: prev?.status && prev.status !== 'IDLE' ? prev.status : 'IDLE',
         currentTask: prev?.currentTask ?? null,
         currentBatchIndex: prev?.currentBatchIndex ?? null,
@@ -770,8 +1406,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         progress: prev?.progress ?? 0,
         completedCount: prev?.completedCount ?? 0,
         failedCount: prev?.failedCount ?? 0,
-        lastActivity: prev?.lastActivity ?? acc.lastDetectedAt ?? null,
-        lastError: prev?.lastError ?? null
+        lastActivity: prev?.lastActivity ?? runtime?.lastModelUpdateAt ?? acc.lastDetectedAt ?? null,
+        lastError: prev?.lastError ?? runtime?.lastError ?? null,
+        browserStatus,
+        authStatus,
+        subscriptionType: subType,
+        subscriptionVerification: subVer,
+        modelAvailability,
+        derivedStatus: derived.status,
+        statusReason: derived.reason
       };
     });
   }
@@ -779,7 +1422,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   public getSnapshot(): WorkforceSnapshot {
     this.syncTranslatorPoolFromAccounts();
     const accountsPath = path.join(this.rootDir, 'backend', 'data', 'accounts.json');
-    let chatgptReviewers: WorkforceSnapshot['chatgptReviewers'] = [];
+    let chatgptReviewers: NonNullable<WorkforceSnapshot['chatgptReviewers']> = [];
+    const seenChatGptIds = new Set<string>();
     try {
       if (fs.existsSync(accountsPath)) {
         const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
@@ -787,9 +1431,41 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           chatgptReviewers = parsed
             .filter((a: any) => a && a.id && a.provider === 'chatgpt' && a.status !== 'cooldown')
             .map((a: any) => {
+              seenChatGptIds.add(a.id);
+              const runtime = this.accountStatuses.get(a.id);
               const ctrl = this.browserService.getController(a.id);
-              const livePlan = ctrl?.observedPlan || a.plan || 'UNKNOWN';
+              const ctrlConnected = Boolean(ctrl?.page && !ctrl.page.isClosed());
+
+              const browserStatus: BrowserConnectionState =
+                runtime?.browserStatus ||
+                (ctrl?.isLaunching
+                  ? 'STARTING'
+                  : ctrlConnected ||
+                    ctrl?.status === 'ready' ||
+                    ctrl?.status === 'busy' ||
+                    ctrl?.status === 'login_required'
+                  ? 'CONNECTED'
+                  : 'DISCONNECTED');
+              const authStatus: AccountAuthState =
+                runtime?.authStatus ||
+                (browserStatus !== 'CONNECTED'
+                  ? 'UNKNOWN'
+                  : ctrl?.status === 'login_required' || a.status === 'login_required'
+                  ? 'SIGNED_OUT'
+                  : ctrl?.status === 'ready' || ctrl?.status === 'busy'
+                  ? 'SIGNED_IN'
+                  : 'UNKNOWN');
+
+              const rawPlan = runtime?.subscriptionPlan || ctrl?.observedPlan || a.plan || 'UNKNOWN';
+              const subType = runtime?.subscriptionType || normalizeSubscriptionType(rawPlan);
+              const subVerified =
+                runtime?.subscriptionVerification === 'VERIFIED' ||
+                Boolean((ctrl?.observedPlanVerified || a.planVerified) && subType !== 'UNKNOWN');
+              const subscriptionVerification =
+                runtime?.subscriptionVerification || (subVerified ? 'VERIFIED' : 'UNVERIFIED');
+
               const rawModel =
+                runtime?.selectedModel ||
                 ctrl?.observedModel ||
                 (a.model &&
                 a.model !== 'Unavailable' &&
@@ -798,35 +1474,109 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 !/^chatgpt(\s+free)?$/i.test(String(a.model).trim())
                   ? a.model
                   : null);
-              const modelVerified = Boolean(rawModel);
-              const modelDetectionStatus = modelVerified
-                ? 'VERIFIED'
-                : a.model === 'WEB_SESSION_DEFAULT'
-                ? 'WEB_SESSION_DEFAULT'
-                : 'UNKNOWN';
-              const liveHealth = ctrl?.sessionHealth || (a.status === 'ready' ? 'healthy' : a.status || 'disconnected');
+              const modelVerified = Boolean(runtime ? runtime.modelVerified : rawModel);
+              const modelDetectionStatus =
+                runtime?.modelDetectionStatus ||
+                ctrl?.observedModelDetectionStatus ||
+                (modelVerified
+                  ? 'VERIFIED'
+                  : a.model === 'WEB_SESSION_DEFAULT'
+                  ? 'WEB_SESSION_DEFAULT'
+                  : 'UNKNOWN');
+              const modelAvailability: ModelAvailabilityState =
+                runtime?.modelAvailability ||
+                (authStatus !== 'SIGNED_IN'
+                  ? 'UNKNOWN'
+                  : modelVerified || modelDetectionStatus === 'WEB_SESSION_DEFAULT'
+                  ? 'AVAILABLE'
+                  : 'UNKNOWN');
+
+              const liveHealth =
+                runtime?.sessionHealth ||
+                ctrl?.sessionHealth ||
+                (browserStatus === 'CONNECTED' && authStatus === 'SIGNED_IN' ? 'healthy' : a.status || 'disconnected');
+              const isBusy = this.activeChatGptAccountId === a.id;
+              const derived = deriveEmployeeStatus({
+                browserStatus,
+                authStatus,
+                modelAvailability,
+                isBusy,
+                sessionHealth: liveHealth,
+                statusReason: runtime?.statusReason || null,
+                lastError: runtime?.lastError || null
+              });
+
+              const selectedModelLabel =
+                rawModel ||
+                runtime?.selectedModelLabel ||
+                (modelDetectionStatus === 'WEB_SESSION_DEFAULT' ? 'Web Session Default' : null);
+
               return {
                 accountId: a.id,
-                emailMasked: maskEmailAddress(a.email) || a.maskedEmail || a.id,
-                debugPort: a.debugPort || 9226,
-                status:
-                  this.activeChatGptAccountId === a.id
-                    ? 'REVIEWING'
-                    : a.status || 'disconnected',
-                ready: a.status === 'ready' || a.status === 'in_flight',
-                plan: livePlan,
-                planLabel: livePlan === 'UNKNOWN' ? 'Unknown' : a.planLabel || `ChatGPT ${livePlan}`,
-                planVerified: Boolean(a.planVerified && livePlan !== 'UNKNOWN'),
+                emailMasked: runtime?.emailMasked || maskEmailAddress(a.email) || a.maskedEmail || a.id,
+                debugPort: runtime?.debugPort || a.debugPort || 9226,
+                status: isBusy ? 'REVIEWING' : a.status || 'disconnected',
+                ready: derived.status === 'READY' || derived.status === 'BUSY' || derived.status === 'SLEEPING',
+                plan: rawPlan,
+                planLabel:
+                  runtime?.subscriptionLabel ||
+                  formatSubscriptionDisplayLabel('chatgpt', subType, a.planLabel),
+                planVerified: subVerified,
                 selectedModel: rawModel,
-                selectedModelLabel: rawModel || modelDetectionStatus,
+                selectedModelLabel: selectedModelLabel || modelDetectionStatus,
                 modelVerified,
                 modelDetectionStatus,
-                sessionHealth: liveHealth
+                sessionHealth: liveHealth,
+                browserStatus,
+                authStatus,
+                subscriptionType: subType,
+                subscriptionVerification,
+                modelAvailability,
+                derivedStatus: derived.status,
+                statusReason: derived.reason
               };
             });
         }
       }
     } catch (_) {}
+
+    // Include any live ChatGPT accounts registered in AccountStatusStore (e.g. unit tests or newly synced sessions)
+    for (const [id, runtime] of Object.entries(this.accountStatuses.getAll())) {
+      if (runtime.provider !== 'chatgpt' || seenChatGptIds.has(id)) continue;
+      const isBusy = this.activeChatGptAccountId === id;
+      const derived = deriveEmployeeStatus({
+        browserStatus: runtime.browserStatus,
+        authStatus: runtime.authStatus,
+        modelAvailability: runtime.modelAvailability,
+        isBusy,
+        sessionHealth: runtime.sessionHealth,
+        statusReason: runtime.statusReason,
+        lastError: runtime.lastError
+      });
+      chatgptReviewers.push({
+        accountId: id,
+        emailMasked: runtime.emailMasked || id,
+        debugPort: runtime.debugPort || 9226,
+        status: isBusy ? 'REVIEWING' : runtime.authStatus === 'SIGNED_IN' ? 'ready' : 'disconnected',
+        ready: derived.status === 'READY' || derived.status === 'BUSY' || derived.status === 'SLEEPING',
+        plan: runtime.subscriptionPlan,
+        planLabel: runtime.subscriptionLabel,
+        planVerified: runtime.subscriptionVerification === 'VERIFIED',
+        selectedModel: runtime.selectedModel,
+        selectedModelLabel: runtime.selectedModelLabel || runtime.modelDetectionStatus,
+        modelVerified: runtime.modelVerified,
+        modelDetectionStatus: runtime.modelDetectionStatus,
+        sessionHealth: runtime.sessionHealth,
+        browserStatus: runtime.browserStatus,
+        authStatus: runtime.authStatus,
+        subscriptionType: runtime.subscriptionType,
+        subscriptionVerification: runtime.subscriptionVerification,
+        modelAvailability: runtime.modelAvailability,
+        derivedStatus: derived.status,
+        statusReason: derived.reason
+      });
+    }
+
     const jobsObj: Record<string, JobWorkforceState> = {};
     for (const [k, v] of this.jobStates.entries()) {
       jobsObj[k] = v;
@@ -838,9 +1588,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         ? String(primaryCtrl.currentAction)
         : null;
 
+    this.applyDerivedDimensionsToEmployees();
+
     const reviewerSnapshot: EmployeeState = { ...this.employees.gemini_pro_reviewer };
     if (reviewerSnapshot.status !== 'REVIEWING' && primaryBusy) {
       reviewerSnapshot.status = 'WORKING';
+      reviewerSnapshot.derivedStatus = 'BUSY';
       reviewerSnapshot.currentTask = primaryAction || 'Assisting translation in Chrome :9223...';
       reviewerSnapshot.progress = this.employees.gemini_translator.progress || 0;
     }
@@ -860,6 +1613,25 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const resolvedChatGptHealth = liveChatGptDisconnected
       ? 'disconnected'
       : primaryChatGpt?.sessionHealth || this.employees.chatgpt_reviewer.sessionHealth || 'disconnected';
+    const cgBrowserStatus: BrowserConnectionState = liveChatGptDisconnected
+      ? 'DISCONNECTED'
+      : primaryChatGpt?.browserStatus || this.employees.chatgpt_reviewer.browserStatus || 'DISCONNECTED';
+    const cgAuthStatus: AccountAuthState = liveChatGptDisconnected
+      ? 'UNKNOWN'
+      : primaryChatGpt?.authStatus || this.employees.chatgpt_reviewer.authStatus || 'UNKNOWN';
+    const cgModelAvailability: ModelAvailabilityState = liveChatGptDisconnected
+      ? 'UNKNOWN'
+      : primaryChatGpt?.modelAvailability || this.employees.chatgpt_reviewer.modelAvailability || 'UNKNOWN';
+    const cgDerived = deriveEmployeeStatus({
+      browserStatus: cgBrowserStatus,
+      authStatus: cgAuthStatus,
+      modelAvailability: cgModelAvailability,
+      isBusy: this.employees.chatgpt_reviewer.status === 'REVIEWING',
+      sessionHealth: resolvedChatGptHealth,
+      statusReason: primaryChatGpt?.statusReason || this.employees.chatgpt_reviewer.statusReason || null,
+      lastError: this.employees.chatgpt_reviewer.lastError || null
+    });
+
     const chatgptSnapshot: EmployeeState = {
       ...this.employees.chatgpt_reviewer,
       connectionStatus: resolvedChatGptConn,
@@ -867,13 +1639,28 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       actualModel: primaryChatGpt?.selectedModel ?? this.employees.chatgpt_reviewer.actualModel ?? null,
       actualModelName:
         primaryChatGpt?.selectedModel ||
+        primaryChatGpt?.selectedModelLabel ||
         primaryChatGpt?.modelDetectionStatus ||
         this.employees.chatgpt_reviewer.actualModelName ||
         'UNKNOWN',
       verificationSource: primaryChatGpt?.modelVerified ? 'LIVE' : 'UNVERIFIED',
       sessionHealth: resolvedChatGptHealth,
       modelDetectionStatus:
-        primaryChatGpt?.modelDetectionStatus || this.employees.chatgpt_reviewer.modelDetectionStatus || 'UNKNOWN'
+        primaryChatGpt?.modelDetectionStatus || this.employees.chatgpt_reviewer.modelDetectionStatus || 'UNKNOWN',
+      browserStatus: cgBrowserStatus,
+      authStatus: cgAuthStatus,
+      subscriptionType: primaryChatGpt?.subscriptionType || this.employees.chatgpt_reviewer.subscriptionType || 'UNKNOWN',
+      subscriptionVerification:
+        primaryChatGpt?.subscriptionVerification ||
+        this.employees.chatgpt_reviewer.subscriptionVerification ||
+        'UNVERIFIED',
+      modelAvailability: cgModelAvailability,
+      derivedStatus:
+        this.employees.chatgpt_reviewer.status === 'ERROR' ? 'ERROR' : cgDerived.status,
+      statusReason:
+        this.employees.chatgpt_reviewer.status === 'ERROR'
+          ? this.employees.chatgpt_reviewer.lastError || cgDerived.reason
+          : cgDerived.reason
     };
 
     return {
@@ -884,6 +1671,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       },
       translatorWorkers: this.translatorWorkers.map((w) => ({ ...w })),
       chatgptReviewers,
+      accountStatuses: this.accountStatuses.getAll(),
       modelConfig: { ...this.modelConfig },
       discoveredModels: [...this.discoveredModels],
       fallbackSuggestions: [...this.fallbackSuggestions],
@@ -1075,10 +1863,75 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     });
 
     this.latestDetection = detection;
-    this.lastFullDetectionMs = Date.now();
+    const evidenceLower = String(detection.account.visibleEvidence || '').toLowerCase();
+    const isBrowserActuallyConnected =
+      Boolean(detection.account.signedIn) ||
+      Boolean(detection.account.sessionExpired) ||
+      detection.source === 'live' ||
+      detection.source === 'cache' ||
+      (typeof this.browserService.isBrowserConnected === 'function' &&
+        this.browserService.isBrowserConnected(detection.account.accountId)) ||
+      (!evidenceLower.includes('not connected') &&
+        !evidenceLower.includes('not open') &&
+        !evidenceLower.includes('unavailable') &&
+        !evidenceLower.includes('not started'));
+
+    if (isBrowserActuallyConnected) {
+      this.lastFullDetectionMs = Date.now();
+    }
     this.modelDiscoverySource = detection.source;
     this.lastVerifiedAt = detection.lastCheckedAt;
     this.configWarnings = [];
+
+    const primaryAccountId = detection.account.accountId || 'acc_primary';
+    const primaryPort = detection.account.debugPort || 9223;
+    const primaryBrowserStatus: BrowserConnectionState = isBrowserActuallyConnected
+      ? 'CONNECTED'
+      : 'DISCONNECTED';
+    const primaryAuthStatus: AccountAuthState = !isBrowserActuallyConnected
+      ? 'UNKNOWN'
+      : detection.account.sessionExpired
+      ? 'SESSION_EXPIRED'
+      : detection.account.signedIn
+      ? 'SIGNED_IN'
+      : detection.status === 'ERROR'
+      ? 'ERROR'
+      : 'SIGNED_OUT';
+
+    this.accountStatuses.updateBrowser(
+      primaryAccountId,
+      {
+        provider: 'gemini',
+        debugPort: primaryPort,
+        googleAccountIndex: 0,
+        sharedBrowser: true,
+        browserStatus: primaryBrowserStatus,
+        browserMessage: isBrowserActuallyConnected
+          ? `Shared Gemini Chrome :${primaryPort} (tab /u/0)`
+          : detection.account.visibleEvidence || 'Browser is disconnected',
+        timestamp: detection.lastCheckedAt
+      },
+      { provider: 'gemini', debugPort: primaryPort, googleAccountIndex: 0, sharedBrowser: true }
+    );
+    this.accountStatuses.updateAuth(primaryAccountId, {
+      authStatus: primaryAuthStatus,
+      emailMasked: detection.account.emailMasked ?? null,
+      accountKey: detection.account.accountKey ?? null,
+      statusReason: !detection.account.signedIn
+        ? detection.recommended.reviewerReason || detection.account.visibleEvidence || 'Waiting for Google sign-in'
+        : null,
+      error: detection.error || null,
+      timestamp: detection.lastCheckedAt
+    });
+
+    this.logStructured(
+      primaryAuthStatus === 'SIGNED_IN' ? 'success' : 'warn',
+      `[ACCOUNT][${primaryAccountId}][${primaryAuthStatus}] ${
+        primaryAuthStatus === 'SIGNED_IN'
+          ? 'Google account verified'
+          : detection.account.visibleEvidence || 'Google account not signed in'
+      }`
+    );
 
     // Populate discoveredModels with selectable unlocked models
     this.discoveredModels = detection.models.verifiedSelectable.map((m) => ({
@@ -1235,7 +2088,65 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    const primarySubType = normalizeSubscriptionType(detection.account.plan);
+    const primarySubVer =
+      detection.account.planVerified && primarySubType !== 'UNKNOWN'
+        ? 'VERIFIED'
+        : detection.status === 'ERROR'
+        ? 'FAILED'
+        : 'UNVERIFIED';
+    const primaryTransAvail: ModelAvailabilityState = !detection.account.signedIn
+      ? 'UNKNOWN'
+      : activeTrans
+      ? 'AVAILABLE'
+      : 'UNAVAILABLE';
+    const hasReviewerModel = Boolean(this.employees.gemini_pro_reviewer.actualModel);
+    const primaryProAvail: ModelAvailabilityState = !detection.account.signedIn
+      ? 'UNKNOWN'
+      : hasReviewerModel
+      ? 'AVAILABLE'
+      : 'UNAVAILABLE';
+
+    this.accountStatuses.updateModel(primaryAccountId, {
+      subscriptionType: primarySubType,
+      subscriptionPlan: detection.account.plan,
+      subscriptionLabel: detection.account.planLabel,
+      subscriptionVerification: primarySubVer,
+      modelAvailability: primaryTransAvail,
+      selectedModel: activeTrans?.value || null,
+      selectedModelName: activeTrans?.name || null,
+      selectedModelLabel: activeTrans?.label || null,
+      modelVerified: Boolean(activeTrans && (verSource === 'LIVE' || verSource === 'CACHE')),
+      modelDetectionStatus: activeTrans ? 'VERIFIED' : detection.account.signedIn ? 'UNAVAILABLE' : 'UNKNOWN',
+      availableModels: detection.models.verifiedSelectable.map((m) => m.value),
+      proModelAvailable: hasReviewerModel,
+      proModel: this.employees.gemini_pro_reviewer.actualModel,
+      proModelName: this.employees.gemini_pro_reviewer.actualModelName,
+      statusReason:
+        hasReviewerModel
+          ? 'All requirements satisfied'
+          : this.employees.gemini_pro_reviewer.unavailableReason || detection.recommended.reviewerReason || null,
+      error: detection.error || null,
+      timestamp: detection.lastCheckedAt
+    });
+
+    this.applyDerivedDimensionsToEmployees();
+
+    this.logStructured(
+      primarySubVer === 'VERIFIED' ? 'success' : 'info',
+      `[MODEL][${primaryAccountId}][${primarySubVer}] Subscription: ${primarySubType} · Reviewer model: ${
+        this.employees.gemini_pro_reviewer.actualModelName || 'UNAVAILABLE'
+      } (${primaryProAvail})`
+    );
+    this.logStructured(
+      this.employees.gemini_pro_reviewer.derivedStatus === 'READY' ? 'success' : 'warn',
+      `[WORKFORCE][gemini-pro-reviewer][${this.employees.gemini_pro_reviewer.derivedStatus || 'OFFLINE'}] ${
+        this.employees.gemini_pro_reviewer.statusReason || 'Status updated'
+      }`
+    );
+
     this.syncTranslatorPoolFromAccounts();
+    this.broadcastWorkforceState();
     return detection;
   }
 
