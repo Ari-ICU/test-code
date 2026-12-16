@@ -28,6 +28,7 @@ interface StudioSubtitleEditorProps {
   onCueTextChange: (idx: number, newVal: string) => void;
   onOriginalTextChange: (idx: number, newVal: string) => void;
   onCueTimestampChange: (idx: number, field: 'start' | 'end', newMs: number) => void;
+  onCueBlur?: () => void;
   onRetranslateCue: (idx: number, styleOverride?: string) => void;
   onDeleteCue: (idx: number) => void;
 }
@@ -57,6 +58,7 @@ export function StudioSubtitleEditor({
   onCueTextChange,
   onOriginalTextChange,
   onCueTimestampChange,
+  onCueBlur,
   onRetranslateCue,
   onDeleteCue
 }: StudioSubtitleEditorProps) {
@@ -265,6 +267,7 @@ export function StudioSubtitleEditor({
                   rows={rowLines}
                   value={cue.translatedText || ''}
                   onChange={(e) => onCueTextChange(idx, e.target.value)}
+                  onBlur={() => onCueBlur?.()}
                   className="w-full bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-2.5 py-1.5 text-[14px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none resize-none placeholder:text-zinc-600"
                   placeholder="Enter or generate Khmer translation..."
                 />
@@ -274,6 +277,7 @@ export function StudioSubtitleEditor({
                   type="text"
                   value={cue.text || ''}
                   onChange={(e) => onOriginalTextChange(idx, e.target.value)}
+                  onBlur={() => onCueBlur?.()}
                   className="w-full bg-transparent hover:bg-[#121316]/60 focus:bg-[#121316] border border-transparent focus:border-[#2a2e37] rounded px-2 py-1 text-[11px] text-zinc-400 focus:text-zinc-200 focus:outline-none"
                   placeholder="Original Chinese dialogue..."
                 />

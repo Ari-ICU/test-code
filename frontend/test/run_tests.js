@@ -36,4 +36,12 @@ require.extensions['.ts'] = compileTs;
 require.extensions['.tsx'] = compileTs;
 
 require('./test_workforce_panel.tsx');
-require('./test_workforce_office_scene.tsx');
+const { runSubtitleAutosaveTests } = require('./test_subtitle_autosave.ts');
+runSubtitleAutosaveTests()
+  .then(() => {
+    require('./test_workforce_office_scene.tsx');
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

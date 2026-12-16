@@ -47,6 +47,7 @@ import {
   getStatusBadgeClasses
 } from '@/components/studio/StudioWorkforcePanel';
 import { StudioCue, formatMsToSrtShort } from '@/components/studio/types';
+import { SubtitleAutosaveController } from '@/lib/subtitleAutosave';
 
 interface SubtitleCue {
   index: number;
@@ -350,6 +351,43 @@ export default function DashboardPage() {
   const [repairingTiming, setRepairingTiming] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [saveError, setSaveError] = useState<string | null>(null);
+  const autosaveRef = useRef<SubtitleAutosaveController<SubtitleCue> | null>(null);
+  if (!autosaveRef.current) {
+    autosaveRef.current = new SubtitleAutosaveController<SubtitleCue>({
+      debounceMs: 500,
+      saveFn: (jobId, cues, revision) => jobsService.updateCues(jobId, cues, revision),
+      onStatusChange: (status) => {
+        setSaveState(status.state);
+        setSaveError(status.error);
+      }
+    });
+  }
+
+  // Flush pending subtitle edits safely when tab hides, unmounts, or user leaves page
+  useEffect(() => {
+    const flushNow = () => {
+      void autosaveRef.current?.flush();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (autosaveRef.current?.hasUnsavedChanges()) {
+        flushNow();
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushNow();
+    };
+  }, []);
   const [showWorkforcePanel, setShowWorkforcePanel] = useState(false);
   const [workforceSnapshot, setWorkforceSnapshot] = useState<WorkforceSnapshotData | null>(null);
   const [workforceBusy, setWorkforceBusy] = useState(false);
@@ -562,6 +600,7 @@ export default function DashboardPage() {
                 setModelOptions(payload.models);
               }
             } else if (type === 'job_cleared') {
+              autosaveRef.current?.reset();
               setCurrentJob(null);
               setIsTranslating(false);
               setActiveCueIndex(null);
@@ -601,7 +640,18 @@ export default function DashboardPage() {
             } else if (type === 'job_update') {
               setCurrentJob((prev) => {
                 if (!prev || prev.id === payload.id || payload.status === 'running' || payload.status === 'completed') {
-                  return { ...(prev || {}), ...payload };
+                  // Protect in-progress local user edits from being overwritten by delayed WS job_update echoes
+                  const keepLocalCues =
+                    prev &&
+                    prev.id === payload.id &&
+                    payload.status !== 'running' &&
+                    payload.status !== 'starting' &&
+                    autosaveRef.current?.hasPendingForJob(payload.id);
+                  return {
+                    ...(prev || {}),
+                    ...payload,
+                    ...(keepLocalCues ? { cues: prev.cues } : {})
+                  };
                 }
                 return prev;
               });
@@ -888,6 +938,7 @@ export default function DashboardPage() {
 
   const handleLoadSrt = async (opts: { srtPath?: string; srtContent?: string; label?: string }) => {
     if (isLoadingSrt || jobRunning) return;
+    await autosaveRef.current?.flush();
     setIsLoadingSrt(true);
     try {
       const videoTarget = await ensureVideoFilePathForSrt();
@@ -1498,49 +1549,44 @@ export default function DashboardPage() {
     }
   };
 
-  // Update cue translated text inline
-  const handleCueChange = async (index: number, newTranslated: string) => {
-    if (!currentJob || !currentJob.cues) return;
-    const updated = [...currentJob.cues];
-    updated[index] = { ...updated[index], translatedText: newTranslated };
-    setCurrentJob({ ...currentJob, cues: updated });
-    setSaveState('saving');
-    setSaveError(null);
-
-    try {
-      await jobsService.updateCues(currentJob.id, updated);
-      setSaveState('saved');
-    } catch (err: any) {
-      setSaveState('error');
-      setSaveError(err?.message || 'Failed to save subtitle changes');
-    }
+  // Update cue translated text inline (debounced + monotonic revision autosave)
+  const handleCueChange = (index: number, newTranslated: string) => {
+    setCurrentJob((prev) => {
+      if (!prev || !prev.cues || index < 0 || index >= prev.cues.length) return prev;
+      const updated = [...prev.cues];
+      updated[index] = { ...updated[index], translatedText: newTranslated };
+      cuesRef.current = updated;
+      if (prev.id) {
+        autosaveRef.current?.scheduleSave(prev.id, updated);
+      }
+      return { ...prev, cues: updated };
+    });
   };
 
-  const handleCueTimestampChange = async (index: number, field: 'start' | 'end', newMs: number) => {
-    if (!currentJob || !currentJob.cues) return;
-    const updated = [...currentJob.cues];
-    const target = { ...updated[index] };
-    if (field === 'start') {
-      target.startMs = Math.max(0, newMs);
-      if ((target.endMs ?? 0) <= target.startMs) {
-        target.endMs = target.startMs + 400;
+  const handleCueTimestampChange = (index: number, field: 'start' | 'end', newMs: number) => {
+    setCurrentJob((prev) => {
+      if (!prev || !prev.cues || index < 0 || index >= prev.cues.length) return prev;
+      const updated = [...prev.cues];
+      const target = { ...updated[index] };
+      if (field === 'start') {
+        target.startMs = Math.max(0, newMs);
+        if ((target.endMs ?? 0) <= target.startMs) {
+          target.endMs = target.startMs + 400;
+        }
+      } else {
+        target.endMs = Math.max((target.startMs ?? 0) + 200, newMs);
       }
-    } else {
-      target.endMs = Math.max((target.startMs ?? 0) + 200, newMs);
-    }
-    target.startTime = formatMsToSrtShort(target.startMs ?? 0);
-    target.endTime = formatMsToSrtShort(target.endMs ?? 400);
-    updated[index] = target;
-    setCurrentJob({ ...currentJob, cues: updated });
-    setSaveState('saving');
-    setSaveError(null);
-    try {
-      await jobsService.updateCues(currentJob.id, updated);
-      setSaveState('saved');
-    } catch (err: any) {
-      setSaveState('error');
-      setSaveError(err?.message || 'Failed to save timestamp');
-    }
+      target.startTime = formatMsToSrtShort(target.startMs ?? 0);
+      target.endTime = formatMsToSrtShort(target.endMs ?? 400);
+      updated[index] = target;
+      cuesRef.current = updated;
+      if (prev.id) {
+        autosaveRef.current?.scheduleSave(prev.id, updated);
+        // Timestamp inputs only fire onBlur, so flush immediately after scheduling
+        void autosaveRef.current?.flush();
+      }
+      return { ...prev, cues: updated };
+    });
   };
 
   const handleWorkforceVerify = async () => {
@@ -1603,21 +1649,24 @@ export default function DashboardPage() {
     }
   };
 
-  // Update cue original source text (e.g. Chinese) inline
-  const handleOriginalTextChange = async (index: number, newText: string) => {
-    if (!currentJob || !currentJob.cues) return;
-    const updated = [...currentJob.cues];
-    updated[index] = { ...updated[index], text: newText };
-    setCurrentJob({ ...currentJob, cues: updated });
-
-    try {
-      await jobsService.updateCues(currentJob.id, updated);
-    } catch (_) {}
+  // Update cue original source text (e.g. Chinese) inline (debounced + monotonic revision autosave)
+  const handleOriginalTextChange = (index: number, newText: string) => {
+    setCurrentJob((prev) => {
+      if (!prev || !prev.cues || index < 0 || index >= prev.cues.length) return prev;
+      const updated = [...prev.cues];
+      updated[index] = { ...updated[index], text: newText };
+      cuesRef.current = updated;
+      if (prev.id) {
+        autosaveRef.current?.scheduleSave(prev.id, updated);
+      }
+      return { ...prev, cues: updated };
+    });
   };
 
   // Delete a single subtitle cue inline (with instant persistence and Undo toast)
   const handleDeleteCue = async (index: number) => {
     if (!currentJob || !currentJob.cues || index < 0 || index >= currentJob.cues.length) return;
+    await autosaveRef.current?.flush();
     const jobId = currentJob.id;
     const deletedCue = currentJob.cues[index];
     const updated = currentJob.cues.filter((_, i) => i !== index);
@@ -1750,9 +1799,7 @@ export default function DashboardPage() {
     syncTick();
 
     if (currentJob.id) {
-      try {
-        await jobsService.updateCues(currentJob.id, updated);
-      } catch (_) {}
+      autosaveRef.current?.scheduleSave(currentJob.id, updated);
     }
   };
 
@@ -1970,6 +2017,16 @@ export default function DashboardPage() {
                     ? 'Saving...'
                     : 'Saved'}
                 </span>
+                {!jobRunning && saveState === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => void autosaveRef.current?.retry()}
+                    className="text-[10px] px-1.5 py-0.5 rounded border border-red-500/45 bg-red-500/20 text-red-200 hover:bg-red-500/30 font-medium flex-shrink-0 transition-colors"
+                    title={saveError || 'Retry saving pending subtitle edits'}
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -2454,10 +2511,16 @@ export default function DashboardPage() {
               autoFollowCues={autoFollowCues}
               onSearchChange={setSubtitleSearch}
               onToggleAutoFollow={() => setAutoFollowCues((prev) => !prev)}
-              onJumpToCue={(cue, idx) => jumpToCue(cue, idx)}
+              onJumpToCue={(cue, idx) => {
+                void autosaveRef.current?.flush();
+                jumpToCue(cue, idx);
+              }}
               onCueTextChange={handleCueChange}
               onOriginalTextChange={handleOriginalTextChange}
               onCueTimestampChange={handleCueTimestampChange}
+              onCueBlur={() => {
+                void autosaveRef.current?.flush();
+              }}
               onRetranslateCue={handleRetranslateCue}
               onDeleteCue={handleDeleteCue}
             />

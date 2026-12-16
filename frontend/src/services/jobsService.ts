@@ -61,10 +61,10 @@ export const jobsService = {
     });
   },
 
-  updateCues<T = any>(jobId: string, cues: unknown[]) {
+  updateCues<T = any>(jobId: string, cues: unknown[], revision?: number) {
     return apiRequest<T>(`/api/jobs/${encodeURIComponent(jobId)}/update-cues`, {
       method: 'POST',
-      body: { cues }
+      body: revision !== undefined ? { cues, revision } : { cues }
     });
   },
 
