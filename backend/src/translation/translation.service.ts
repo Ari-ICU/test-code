@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -11,6 +11,7 @@ import {
   ExportSafetyEvaluation,
   getStableCueId
 } from '../workforce/review-validator';
+import { assertValidSubtitleCuesUpdate } from './cue-validator';
 import {
   assertSafePath,
   getApprovedMediaRoots,
@@ -684,23 +685,97 @@ export class TranslationService {
     return { ok: true };
   }
 
-  updateCues(jobId: string, cues: any[]) {
+  updateCues(
+    jobId: string,
+    cues: any[],
+    options: {
+      revision?: number;
+      actor?: 'human' | 'reviewer' | 'system';
+      allowTimestampChanges?: boolean;
+    } = {}
+  ) {
     const job = this.activeJobs.get(jobId);
     if (!job) return null;
+
+    if (options.revision !== undefined) {
+      if (
+        typeof options.revision !== 'number' ||
+        !Number.isFinite(options.revision) ||
+        !Number.isInteger(options.revision) ||
+        options.revision <= 0
+      ) {
+        throw new BadRequestException('revision must be a positive integer');
+      }
+      if (job.lastClientRevision && options.revision < job.lastClientRevision) {
+        return {
+          ...job,
+          _staleUpdateIgnored: true
+        };
+      }
+    }
+
+    const existingCues = Array.isArray(job.cues) ? job.cues : [];
+    const validatedIds = assertValidSubtitleCuesUpdate(cues, {
+      existingCues,
+      actor: options.actor || 'human',
+      allowTimestampChanges: options.allowTimestampChanges
+    });
+
+    const existingById = new Map<number, any>();
+    for (let i = 0; i < existingCues.length; i++) {
+      const ex = existingCues[i];
+      if (!ex || typeof ex !== 'object') continue;
+      existingById.set(getStableCueId(ex, i + 1), ex);
+    }
+
     const targetLang = job.targetLanguage || 'km';
-    job.cues = (cues || []).map((c: any, idx: number) => {
-      const stableId = getStableCueId(c, idx + 1);
-      return {
+    job.cues = cues.map((c: any, idx: number) => {
+      const stableId = validatedIds[idx];
+      const existing = existingById.get(stableId);
+      const cleanedTranslated =
+        typeof c.translatedText === 'string' && c.translatedText.length > 0
+          ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
+          : c.translatedText;
+
+      // Preserve protection & audit metadata from existing cue when omitted by inline editor payloads
+      const preservedMeta: Record<string, any> = {};
+      if (existing) {
+        for (const key of [
+          'originalChinese',
+          'originalTranslation',
+          'geminiSuggestion',
+          'chatgptSuggestion',
+          'approvedCorrection',
+          'humanApproved',
+          'revisionHistory',
+          'mergedFromIds'
+        ]) {
+          if (c[key] === undefined && existing[key] !== undefined) {
+            preservedMeta[key] = existing[key];
+          }
+        }
+      }
+
+      const merged = {
+        ...preservedMeta,
         ...c,
         index: stableId,
         subtitleId: stableId,
         originalId: stableId,
         displayOrder: idx + 1,
-        translatedText: c.translatedText
-          ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
-          : c.translatedText
+        translatedText: cleanedTranslated
       };
+
+      // Keep finalTranslation aligned with translatedText when present
+      if (typeof cleanedTranslated === 'string' && merged.finalTranslation !== undefined) {
+        merged.finalTranslation = cleanedTranslated;
+      }
+      return merged;
     });
+
+    if (options.revision !== undefined) {
+      job.lastClientRevision = options.revision;
+    }
     job.cuesVersion = (job.cuesVersion || 0) + 1;
     job.exportState = undefined;
     if (job.outputs?.srtPath) {

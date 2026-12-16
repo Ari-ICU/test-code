@@ -312,11 +312,26 @@ export class TranslationController {
   }
 
   @Post(':jobId/update-cues')
-  updateCues(@Param('jobId') jobId: string, @Body() body: { cues: any[] }) {
+  updateCues(
+    @Param('jobId') jobId: string,
+    @Body() body: { cues: any[]; revision?: number }
+  ) {
     const safeId = validateJobId(jobId);
-    const job = this.translationService.updateCues(safeId, body?.cues || []);
+    if (!body || !Array.isArray(body.cues)) {
+      throw new BadRequestException('cues array is required');
+    }
+    const job = this.translationService.updateCues(safeId, body.cues, {
+      revision: body.revision,
+      actor: 'human'
+    });
     if (!job) throw new NotFoundException('Job not found');
-    return { ok: true, count: job.cues.length };
+    return {
+      ok: true,
+      stale: Boolean(job._staleUpdateIgnored),
+      count: job.cues.length,
+      revision: job.lastClientRevision ?? body.revision ?? null,
+      cuesVersion: job.cuesVersion
+    };
   }
 
   @Post(':jobId/align-voice')
