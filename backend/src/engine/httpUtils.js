@@ -189,10 +189,21 @@ function streamUploadToDisk(req, uploadsDir, originalName, options = {}) {
     }
     const writeStream = fs.createWriteStream(tempPath, { fd, autoClose: true });
 
+    const cleanupListeners = () => {
+      try { req.off?.('end', onReqEnd); } catch (_) {}
+      try { req.off?.('aborted', onReqAborted); } catch (_) {}
+      try { req.off?.('close', onReqClose); } catch (_) {}
+      try { req.off?.('timeout', onTimeout); } catch (_) {}
+      try { req.off?.('error', onReqError); } catch (_) {}
+      try { req.socket?.off?.('close', onSocketClose); } catch (_) {}
+      try { req.socket?.off?.('timeout', onTimeout); } catch (_) {}
+    };
+
     const fail = (err) => {
       if (settled) return;
       settled = true;
       activeUploadCount = Math.max(0, activeUploadCount - 1);
+      cleanupListeners();
       try {
         req.unpipe(byteLimiter);
       } catch (_) {}
@@ -227,33 +238,54 @@ function streamUploadToDisk(req, uploadsDir, originalName, options = {}) {
       }
     });
 
-    req.on('end', () => {
+    const onReqEnd = () => {
       if (!req.aborted && req.complete !== false) {
         reqEnded = true;
       }
-    });
+    };
 
-    req.on('aborted', () => {
+    const onReqAborted = () => {
       fail(new UploadError(499, 'Upload aborted by client', 'UPLOAD_ABORTED'));
-    });
+    };
 
-    req.on('close', () => {
+    const onReqClose = () => {
       if (!settled && (!reqEnded || req.aborted || req.complete === false)) {
         fail(new UploadError(499, 'Client disconnected before upload completed', 'UPLOAD_ABORTED'));
       }
-    });
+    };
+
+    const onSocketClose = () => {
+      if (!settled && (!reqEnded || req.aborted || req.complete === false)) {
+        fail(new UploadError(499, 'Socket closed before upload completed', 'UPLOAD_ABORTED'));
+      }
+    };
+
+    const onTimeout = () => {
+      if (!settled) {
+        fail(
+          new UploadError(
+            408,
+            'Upload timed out due to inactivity or exceeding maximum duration',
+            'UPLOAD_TIMEOUT'
+          )
+        );
+      }
+    };
+
+    const onReqError = (err) => {
+      fail(err instanceof UploadError ? err : new UploadError(400, err?.message || 'Upload stream error', 'UPLOAD_STREAM_ERROR'));
+    };
+
+    req.on('end', onReqEnd);
+    req.on('aborted', onReqAborted);
+    req.on('close', onReqClose);
+    req.on('timeout', onTimeout);
+    req.on('error', onReqError);
 
     if (req.socket) {
-      req.socket.once('close', () => {
-        if (!settled && (!reqEnded || req.aborted || req.complete === false)) {
-          fail(new UploadError(499, 'Socket closed before upload completed', 'UPLOAD_ABORTED'));
-        }
-      });
+      req.socket.once('close', onSocketClose);
+      req.socket.once('timeout', onTimeout);
     }
-
-    req.on('error', (err) => {
-      fail(err instanceof UploadError ? err : new UploadError(400, err?.message || 'Upload stream error', 'UPLOAD_STREAM_ERROR'));
-    });
 
     byteLimiter.on('error', (err) => {
       fail(err);
@@ -287,6 +319,7 @@ function streamUploadToDisk(req, uploadsDir, originalName, options = {}) {
         return;
       }
       settled = true;
+      cleanupListeners();
       activeUploadCount = Math.max(0, activeUploadCount - 1);
       resolve({
         originalname: baseOriginal,

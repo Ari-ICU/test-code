@@ -15,6 +15,8 @@ export interface CueValidationError {
     | 'invalid_type'
     | 'invalid_timestamp'
     | 'text_too_long'
+    | 'id_mutation'
+    | 'protected_field_mutation'
     | 'reviewer_id_mutation'
     | 'reviewer_timestamp_mutation'
     | 'human_approval_protected';
@@ -34,9 +36,26 @@ export interface ValidateCueUpdateOptions {
   existingCues?: any[];
   actor?: 'human' | 'reviewer' | 'system';
   allowTimestampChanges?: boolean;
+  allowIdChanges?: boolean;
   maxCues?: number;
   maxTextLength?: number;
   maxPayloadBytes?: number;
+}
+
+export const PROTECTED_APPROVAL_METADATA_FIELDS = [
+  'humanApproved',
+  'approvedCorrection',
+  'revisionHistory'
+] as const;
+
+function isSameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined && b === undefined) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch (_) {
+    return false;
+  }
 }
 
 export const DEFAULT_MAX_SUBTITLE_CUES = 10_000;
@@ -363,22 +382,45 @@ export function validateSubtitleCuesUpdate(
       }
     }
 
-    // 5. Reviewer-specific integrity guards: immutable IDs, timestamps, and human-approved locks
-    if (actor === 'reviewer' && existingById.size > 0) {
+    // 5. Existing stable ID preservation, approval metadata protection, and actor-specific guards
+    const enforceStableIds = existingById.size > 0 && !(actor === 'system' && options.allowIdChanges);
+    if (enforceStableIds) {
       const existing = existingById.get(stableId);
       if (!existing) {
         errors.push({
-          code: 'reviewer_id_mutation',
+          code: actor === 'reviewer' ? 'reviewer_id_mutation' : 'id_mutation',
           cueIndex: i,
           subtitleId: stableId,
           field: 'subtitleId',
-          message: `AI Reviewer cannot introduce or modify subtitle ID #${stableId}`
+          message:
+            actor === 'reviewer'
+              ? `AI Reviewer cannot introduce or modify subtitle ID #${stableId}`
+              : `Cannot introduce or modify subtitle ID #${stableId}: existing stable subtitle IDs must be preserved`
         });
       } else {
-        if (
-          !options.allowTimestampChanges &&
-          (Number(cue.startMs) !== Number(existing.startMs) || Number(cue.endMs) !== Number(existing.endMs))
-        ) {
+        // Protect system-controlled approval & audit metadata from client/reviewer tampering
+        if (actor !== 'system') {
+          for (const protectedField of PROTECTED_APPROVAL_METADATA_FIELDS) {
+            if (
+              Object.prototype.hasOwnProperty.call(cue, protectedField) &&
+              cue[protectedField] !== undefined &&
+              !isSameJsonValue(cue[protectedField], existing[protectedField])
+            ) {
+              errors.push({
+                code: 'protected_field_mutation',
+                cueIndex: i,
+                subtitleId: stableId,
+                field: protectedField,
+                message: `Protected approval metadata "${protectedField}" on cue #${stableId} can only be changed through the Human Approval workflow`
+              });
+            }
+          }
+        }
+
+        // Timestamp mutation guard
+        const timestampsChanged =
+          Number(cue.startMs) !== Number(existing.startMs) || Number(cue.endMs) !== Number(existing.endMs);
+        if (actor === 'reviewer' && !options.allowTimestampChanges && timestampsChanged) {
           errors.push({
             code: 'reviewer_timestamp_mutation',
             cueIndex: i,
@@ -386,8 +428,19 @@ export function validateSubtitleCuesUpdate(
             field: 'startMs',
             message: `AI Reviewer cannot modify timestamps on cue #${stableId} without explicit authorization`
           });
+        } else if (actor === 'human' && options.allowTimestampChanges === false && timestampsChanged) {
+          errors.push({
+            code: 'protected_field_mutation',
+            cueIndex: i,
+            subtitleId: stableId,
+            field: 'startMs',
+            message: `Timestamps on cue #${stableId} cannot be modified without explicit authorization`
+          });
         }
+
+        // Human-approved lock: AI Reviewer can never overwrite human-approved translations
         if (
+          actor === 'reviewer' &&
           existing.humanApproved === true &&
           typeof cue.translatedText === 'string' &&
           cue.translatedText !== String(existing.translatedText ?? '')
@@ -401,17 +454,43 @@ export function validateSubtitleCuesUpdate(
           });
         }
       }
+    } else if (actor !== 'system') {
+      // Even when no existing cues are present, client/reviewer payloads cannot forge approval metadata
+      for (const protectedField of PROTECTED_APPROVAL_METADATA_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(cue, protectedField) && cue[protectedField] !== undefined) {
+          const val = cue[protectedField];
+          const isNonEmptyAttempt =
+            protectedField === 'humanApproved'
+              ? val === true
+              : protectedField === 'revisionHistory'
+              ? Array.isArray(val) && val.length > 0
+              : Boolean(val);
+          if (isNonEmptyAttempt) {
+            errors.push({
+              code: 'protected_field_mutation',
+              cueIndex: i,
+              subtitleId: stableId,
+              field: protectedField,
+              message: `Protected approval metadata "${protectedField}" cannot be supplied by client payloads`
+            });
+          }
+        }
+      }
     }
   }
 
-  if (actor === 'reviewer' && existingById.size > 0 && seenIds.size !== existingById.size) {
+  const enforceNoDroppedIds = existingById.size > 0 && !(actor === 'system' && options.allowIdChanges);
+  if (enforceNoDroppedIds && seenIds.size !== existingById.size) {
     for (const exId of existingById.keys()) {
       if (!seenIds.has(exId)) {
         errors.push({
-          code: 'reviewer_id_mutation',
+          code: actor === 'reviewer' ? 'reviewer_id_mutation' : 'id_mutation',
           subtitleId: exId,
           field: 'subtitleId',
-          message: `AI Reviewer cannot drop existing subtitle ID #${exId}`
+          message:
+            actor === 'reviewer'
+              ? `AI Reviewer cannot drop existing subtitle ID #${exId}`
+              : `Cannot remove existing subtitle ID #${exId}: existing stable subtitle IDs must be preserved`
         });
       }
     }

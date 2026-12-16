@@ -692,6 +692,7 @@ export class TranslationService {
       revision?: number;
       actor?: 'human' | 'reviewer' | 'system';
       allowTimestampChanges?: boolean;
+      allowIdChanges?: boolean;
     } = {}
   ) {
     const job = this.activeJobs.get(jobId);
@@ -714,11 +715,13 @@ export class TranslationService {
       }
     }
 
+    const actor = options.actor || 'human';
     const existingCues = Array.isArray(job.cues) ? job.cues : [];
     const validatedIds = assertValidSubtitleCuesUpdate(cues, {
       existingCues,
-      actor: options.actor || 'human',
-      allowTimestampChanges: options.allowTimestampChanges
+      actor,
+      allowTimestampChanges: options.allowTimestampChanges,
+      allowIdChanges: options.allowIdChanges
     });
 
     const existingById = new Map<number, any>();
@@ -737,40 +740,90 @@ export class TranslationService {
           ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
           : c.translatedText;
 
-      // Preserve protection & audit metadata from existing cue when omitted by inline editor payloads
-      const preservedMeta: Record<string, any> = {};
-      if (existing) {
-        for (const key of [
-          'originalChinese',
-          'originalTranslation',
-          'geminiSuggestion',
-          'chatgptSuggestion',
-          'approvedCorrection',
-          'humanApproved',
-          'revisionHistory',
-          'mergedFromIds'
-        ]) {
-          if (c[key] === undefined && existing[key] !== undefined) {
-            preservedMeta[key] = existing[key];
+      if (actor === 'system') {
+        const preservedMeta: Record<string, any> = {};
+        if (existing) {
+          for (const key of [
+            'originalChinese',
+            'originalTranslation',
+            'geminiSuggestion',
+            'chatgptSuggestion',
+            'approvedCorrection',
+            'humanApproved',
+            'revisionHistory',
+            'mergedFromIds'
+          ]) {
+            if (c[key] === undefined && existing[key] !== undefined) {
+              preservedMeta[key] = existing[key];
+            }
           }
+        }
+        const merged = {
+          ...preservedMeta,
+          ...c,
+          index: stableId,
+          subtitleId: stableId,
+          originalId: stableId,
+          displayOrder: idx + 1,
+          translatedText: cleanedTranslated
+        };
+        if (typeof cleanedTranslated === 'string' && merged.finalTranslation !== undefined) {
+          merged.finalTranslation = cleanedTranslated;
+        }
+        return merged;
+      }
+
+      // For untrusted client ('human') or AI reviewer ('reviewer') payloads:
+      // NEVER spread raw client objects over server-controlled approval/audit metadata.
+      // Start from the authoritative existing cue and apply ONLY explicitly whitelisted editable fields.
+      const baseCue: Record<string, any> = existing ? { ...existing } : {};
+      if (existing && Array.isArray(existing.revisionHistory)) {
+        baseCue.revisionHistory = existing.revisionHistory.map((entry: any) =>
+          entry && typeof entry === 'object' ? { ...entry } : entry
+        );
+      }
+
+      const allowTs = actor === 'human' ? options.allowTimestampChanges !== false : options.allowTimestampChanges === true;
+
+      if (actor === 'human') {
+        baseCue.text = c.text;
+        if (cleanedTranslated !== undefined) {
+          baseCue.translatedText = cleanedTranslated;
+        }
+        if (allowTs) {
+          baseCue.startMs = c.startMs;
+          baseCue.endMs = c.endMs;
+          if (typeof c.startTime === 'string') baseCue.startTime = c.startTime;
+          if (typeof c.endTime === 'string') baseCue.endTime = c.endTime;
+        }
+      } else {
+        // actor === 'reviewer': only permitted to update non-approved translatedText (and authorized timestamps)
+        if (cleanedTranslated !== undefined && existing?.humanApproved !== true) {
+          baseCue.translatedText = cleanedTranslated;
+        }
+        if (allowTs) {
+          baseCue.startMs = c.startMs;
+          baseCue.endMs = c.endMs;
+          if (typeof c.startTime === 'string') baseCue.startTime = c.startTime;
+          if (typeof c.endTime === 'string') baseCue.endTime = c.endTime;
         }
       }
 
-      const merged = {
-        ...preservedMeta,
-        ...c,
-        index: stableId,
-        subtitleId: stableId,
-        originalId: stableId,
-        displayOrder: idx + 1,
-        translatedText: cleanedTranslated
-      };
+      // Always preserve canonical stable IDs and display ordering
+      baseCue.index = stableId;
+      baseCue.subtitleId = stableId;
+      baseCue.originalId = stableId;
+      baseCue.displayOrder = idx + 1;
 
-      // Keep finalTranslation aligned with translatedText when present
-      if (typeof cleanedTranslated === 'string' && merged.finalTranslation !== undefined) {
-        merged.finalTranslation = cleanedTranslated;
+      if (
+        typeof cleanedTranslated === 'string' &&
+        baseCue.finalTranslation !== undefined &&
+        baseCue.humanApproved !== true
+      ) {
+        baseCue.finalTranslation = cleanedTranslated;
       }
-      return merged;
+
+      return baseCue;
     });
 
     if (options.revision !== undefined) {
@@ -812,7 +865,7 @@ export class TranslationService {
     if (!aligned.matched) {
       throw new Error('Could not detect speech anchors for this video');
     }
-    this.updateCues(jobId, aligned.cues);
+    this.updateCues(jobId, aligned.cues, { actor: 'system', allowTimestampChanges: true });
     this.wsHub.addLog('system', 'success', `Aligned timing for ${aligned.cues.length} subtitle cues!`);
     return {
       ok: true,
@@ -829,7 +882,7 @@ export class TranslationService {
     const workDir = findJobWorkDir(this.rootDir, job.filePath, job.workDir);
     this.wsHub.addLog('ffmpeg', 'info', `Extracting character vocal profiles from ${job.fileName}...`);
     await extractCueVoiceProfiles(job.filePath, job.cues || [], workDir);
-    this.updateCues(jobId, job.cues || []);
+    this.updateCues(jobId, job.cues || [], { actor: 'system' });
     this.wsHub.addLog('ffmpeg', 'success', `Cloned speaker voice profiles for ${job.cues?.length || 0} lines`);
     return {
       ok: true,
@@ -995,7 +1048,11 @@ export class TranslationService {
       });
       fixesApplied = repaired.fixesApplied;
       if (fixesApplied.length > 0) {
-        this.updateCues(jobId, repaired.cues);
+        this.updateCues(jobId, repaired.cues, {
+          actor: 'system',
+          allowTimestampChanges: true,
+          allowIdChanges: true
+        });
       }
     }
     let voiceTimeline: any = null;
@@ -1364,7 +1421,7 @@ export class TranslationService {
       job.phase = 'completed';
       job.percent = 100;
       job.message = `Modernized ${finalCues.length} subtitle lines to natural Khmer!`;
-      this.updateCues(job.id, finalCues);
+      this.updateCues(job.id, finalCues, { actor: 'system' });
       this.wsHub.addLog('system', 'success', job.message);
     } catch (err: any) {
       job.status = 'completed';

@@ -20,10 +20,41 @@ interface PersistedSessionState {
   revoked: Record<string, number>;
 }
 
+export class SessionPersistenceError extends Error {
+  public readonly code: string;
+
+  constructor(message: string, code = 'SESSION_PERSISTENCE_ERROR') {
+    super(message);
+    this.name = 'SessionPersistenceError';
+    this.code = code;
+  }
+}
+
 let sessionVersion = 1;
 let sessionStateLoaded = false;
+let sessionStateLoadError: string | null = null;
 const activeSessions = new Map<string, { exp: number; createdAt: number }>();
 const revokedSessions = new Map<string, number>();
+
+function logSessionSecurityEvent(
+  level: 'warn' | 'error',
+  event: string,
+  details: Record<string, string | number | boolean>
+): void {
+  // Structured log strictly excluding tokens, session IDs, secrets, and host filesystem paths
+  const payload = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level,
+    component: 'security.session',
+    event,
+    ...details
+  });
+  if (level === 'error') {
+    console.error(payload);
+  } else {
+    console.warn(payload);
+  }
+}
 
 function getTokenFilePath(): string {
   const rootDir = path.resolve(__dirname, '..', '..', '..');
@@ -31,6 +62,10 @@ function getTokenFilePath(): string {
 }
 
 function getSessionStatePath(): string {
+  const custom = (process.env.STUDIO_SESSION_STATE_PATH || '').trim();
+  if (custom) {
+    return path.resolve(custom);
+  }
   const rootDir = path.resolve(__dirname, '..', '..', '..');
   return path.join(rootDir, 'backend', 'data', '.session_state.json');
 }
@@ -44,43 +79,129 @@ function pruneExpiredSessions(now = Date.now()): void {
   }
 }
 
+function parsePersistedSessionState(raw: string): PersistedSessionState {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (_) {
+    throw new SessionPersistenceError('Session revocation state file contains invalid JSON', 'SESSION_STATE_CORRUPT_JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SessionPersistenceError('Session revocation state must be a JSON object', 'SESSION_STATE_INVALID_SCHEMA');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.version !== 'number' || !Number.isInteger(obj.version) || obj.version < 1) {
+    throw new SessionPersistenceError('Session revocation state has invalid version', 'SESSION_STATE_INVALID_VERSION');
+  }
+  if (!obj.revoked || typeof obj.revoked !== 'object' || Array.isArray(obj.revoked)) {
+    throw new SessionPersistenceError('Session revocation state has invalid revoked map', 'SESSION_STATE_INVALID_REVOKED');
+  }
+  const validatedRevoked: Record<string, number> = {};
+  for (const [sid, exp] of Object.entries(obj.revoked as Record<string, unknown>)) {
+    if (typeof sid !== 'string' || !/^[a-f0-9]{16,64}$/i.test(sid)) {
+      throw new SessionPersistenceError('Session revocation state has malformed session key', 'SESSION_STATE_INVALID_ENTRY');
+    }
+    if (typeof exp !== 'number' || !Number.isFinite(exp)) {
+      throw new SessionPersistenceError('Session revocation state has non-numeric expiry', 'SESSION_STATE_INVALID_ENTRY');
+    }
+    validatedRevoked[sid] = exp;
+  }
+  return {
+    version: obj.version,
+    revoked: validatedRevoked
+  };
+}
+
 function ensureSessionStateLoaded(): void {
   if (sessionStateLoaded) return;
   sessionStateLoaded = true;
+  sessionStateLoadError = null;
   if (process.env.STUDIO_PERSIST_SESSIONS === 'false') return;
   const statePath = getSessionStatePath();
+  let raw: string;
   try {
-    if (fs.existsSync(statePath)) {
-      const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Partial<PersistedSessionState>;
-      if (Number.isInteger(parsed.version) && (parsed.version as number) >= 1) {
-        sessionVersion = parsed.version as number;
-      }
-      if (parsed.revoked && typeof parsed.revoked === 'object') {
-        const now = Date.now();
-        for (const [sid, exp] of Object.entries(parsed.revoked)) {
-          if (typeof exp === 'number' && Number.isFinite(exp) && exp > now) {
-            revokedSessions.set(sid, exp);
-          }
-        }
+    raw = fs.readFileSync(statePath, 'utf8');
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') {
+      // Clean initial startup with no prior revocation state file
+      return;
+    }
+    const errCode = typeof err?.code === 'string' ? err.code : 'READ_ERROR';
+    sessionStateLoadError = `Unable to read persisted session state (${errCode})`;
+    logSessionSecurityEvent('error', 'session_state_load_failed', {
+      code: errCode,
+      failClosed: true
+    });
+    return;
+  }
+
+  try {
+    const validated = parsePersistedSessionState(raw);
+    sessionVersion = validated.version;
+    revokedSessions.clear();
+    const now = Date.now();
+    for (const [sid, exp] of Object.entries(validated.revoked)) {
+      if (exp > now) {
+        revokedSessions.set(sid, exp);
       }
     }
-  } catch (_) {}
+  } catch (err: any) {
+    const errCode = err instanceof SessionPersistenceError ? err.code : 'CORRUPT_STATE';
+    sessionStateLoadError = `Persisted session state is corrupted (${errCode})`;
+    logSessionSecurityEvent('error', 'session_state_load_failed', {
+      code: errCode,
+      failClosed: true
+    });
+  }
 }
 
 function persistSessionState(): void {
   if (process.env.STUDIO_PERSIST_SESSIONS === 'false') return;
   pruneExpiredSessions();
   const statePath = getSessionStatePath();
+  const tmpPath = `${statePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let fd: number | null = null;
   try {
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
     const payload: PersistedSessionState = {
       version: sessionVersion,
       revoked: Object.fromEntries(revokedSessions.entries())
     };
-    const tmpPath = `${statePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    const serialized = JSON.stringify(payload);
+    fd = fs.openSync(tmpPath, 'wx', 0o600);
+    fs.writeFileSync(fd, serialized, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmpPath, statePath);
-  } catch (_) {}
+  } catch (err: any) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (_) {}
+    }
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch (_) {}
+    const errCode = typeof err?.code === 'string' ? err.code : 'PERSIST_ERROR';
+    logSessionSecurityEvent('error', 'session_state_persist_failed', {
+      code: errCode
+    });
+    throw new SessionPersistenceError(
+      `Failed to persist session revocation state (${errCode})`,
+      'SESSION_PERSISTENCE_FAILED'
+    );
+  }
+}
+
+export function getSessionStateHealth(): { healthy: boolean; error: string | null } {
+  ensureSessionStateLoaded();
+  return {
+    healthy: sessionStateLoadError === null,
+    error: sessionStateLoadError
+  };
 }
 
 /**
@@ -118,11 +239,12 @@ export function getStudioAuthToken(): string {
   return cachedToken;
 }
 
-export function resetCachedAuthConfig(): void {
+export function resetCachedAuthConfig(options: { reloadFromDisk?: boolean } = {}): void {
   cachedToken = null;
   cachedSessionSecret = null;
   sessionVersion = 1;
-  sessionStateLoaded = true;
+  sessionStateLoaded = !options.reloadFromDisk;
+  sessionStateLoadError = null;
   activeSessions.clear();
   revokedSessions.clear();
 }
@@ -179,6 +301,12 @@ function parseSignedSessionToken(cookieVal: string | undefined | null): ParsedSe
  */
 export function createSignedSessionValue(ttlMs = 7 * 24 * 60 * 60 * 1000): string {
   ensureSessionStateLoaded();
+  if (sessionStateLoadError) {
+    throw new SessionPersistenceError(
+      'Cannot issue session while persisted revocation state is unhealthy',
+      'SESSION_STATE_UNHEALTHY'
+    );
+  }
   pruneExpiredSessions();
   const sid = crypto.randomBytes(16).toString('hex');
   const exp = Date.now() + ttlMs;
@@ -190,6 +318,8 @@ export function createSignedSessionValue(ttlMs = 7 * 24 * 60 * 60 * 1000): strin
 
 export function verifySignedSessionValue(cookieVal: string | undefined | null): boolean {
   ensureSessionStateLoaded();
+  // Fail closed when persisted revocation state could not be loaded safely
+  if (sessionStateLoadError) return false;
   const parsed = parseSignedSessionToken(cookieVal);
   if (!parsed) return false;
   const now = Date.now();
@@ -208,6 +338,7 @@ export function verifySignedSessionValue(cookieVal: string | undefined | null): 
 
 /**
  * Revoke a specific session token on the server so it can never be reused after logout.
+ * Throws SessionPersistenceError if revocation state cannot be durably persisted.
  */
 export function revokeSessionValue(cookieVal: string | undefined | null): boolean {
   ensureSessionStateLoaded();
@@ -221,15 +352,28 @@ export function revokeSessionValue(cookieVal: string | undefined | null): boolea
 
   activeSessions.delete(parsed.sid);
   revokedSessions.set(parsed.sid, Math.max(parsed.exp, Date.now() + 60_000));
+  if (sessionStateLoadError) {
+    throw new SessionPersistenceError(
+      'Cannot persist session revocation while existing session state is corrupted',
+      'SESSION_STATE_UNHEALTHY'
+    );
+  }
   persistSessionState();
   return true;
 }
 
 /**
  * Invalidate all currently active sessions globally by incrementing the server session version.
+ * Throws SessionPersistenceError if the updated session version cannot be durably persisted.
  */
 export function revokeAllSessions(): number {
   ensureSessionStateLoaded();
+  if (sessionStateLoadError) {
+    throw new SessionPersistenceError(
+      'Cannot rotate session version while existing session state is corrupted',
+      'SESSION_STATE_UNHEALTHY'
+    );
+  }
   sessionVersion += 1;
   activeSessions.clear();
   revokedSessions.clear();

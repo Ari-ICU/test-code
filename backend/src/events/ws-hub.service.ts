@@ -112,7 +112,19 @@ export class WsHubService implements OnModuleDestroy {
 
       const upgradeCheck = validateWsUpgradeRequest(req);
       if (!upgradeCheck.ok || !upgradeCheck.key) {
-        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        const statusLine =
+          upgradeCheck.statusCode === 426
+            ? 'HTTP/1.1 426 Upgrade Required'
+            : 'HTTP/1.1 400 Bad Request';
+        socket.write(
+          [
+            statusLine,
+            'Sec-WebSocket-Version: 13',
+            'Connection: close',
+            '',
+            ''
+          ].join('\r\n')
+        );
         socket.destroy();
         return;
       }

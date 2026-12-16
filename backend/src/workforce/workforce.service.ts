@@ -3168,7 +3168,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             assignedWorker.lastActivity = new Date().toISOString();
           }
 
-          this.translationService.updateCues(jobId, job.cues);
+          this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
           this.persistJobState(state);
 
           this.emitEvent('employee_progress', 'gemini_translator', {
@@ -3869,7 +3869,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         this.employees.gemini_pro_reviewer.timestampIssuesFound = tsIssuesTotal;
 
         if (bCorrected > 0) {
-          this.translationService.updateCues(job.id, job.cues);
+          this.translationService.updateCues(job.id, job.cues, { actor: 'system' });
         }
         this.persistJobState(state);
 
@@ -4223,7 +4223,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const cgPct = Math.round((cgCompletedBatches / Math.max(1, reviewableBatches.length)) * 100);
 
               if (cgApplied > 0) {
-                this.translationService.updateCues(job.id, job.cues);
+                this.translationService.updateCues(job.id, job.cues, { actor: 'system' });
               }
               this.persistJobState(state);
 
@@ -4458,7 +4458,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     cue.endMs = prop.proposedEndMs;
     cue.startTime = formatMsToSrtTime(prop.proposedStartMs);
     cue.endTime = formatMsToSrtTime(prop.proposedEndMs);
-    this.translationService.updateCues(jobId, job.cues);
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system', allowTimestampChanges: true });
 
     prop.status = 'accepted';
     prop.decidedAt = new Date().toISOString();
@@ -4527,7 +4527,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
-    this.translationService.updateCues(jobId, job.cues);
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,
@@ -4570,7 +4570,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
-    this.translationService.updateCues(jobId, job.cues);
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,

@@ -181,7 +181,7 @@ export async function runSubtitleAutosaveTests() {
     pass('4. Coalesces edits during slow in-flight saves and preserves edits across cue switches');
   }
 
-  // 5. Save failure surfaces error state and manual retry() recovers cleanly
+  // 5. Save failure rejects flush(), surfaces error state, keeps failedSnapshot recoverable, and retry() recovers cleanly
   {
     let shouldFail = true;
     let savedText = '';
@@ -195,11 +195,16 @@ export async function runSubtitleAutosaveTests() {
 
     const base: MockCue = { subtitleId: 1, startMs: 0, endMs: 1000, text: '你好', translatedText: 'សួស្តី' };
     ctrl.scheduleSave('job_5', [base]);
-    await ctrl.flush();
+    await assert.rejects(() => ctrl.flush(), /Network offline/, 'Failed autosave must NOT resolve flush() as successful');
 
     assert.strictEqual(ctrl.getStatus().state, 'error');
     assert.strictEqual(ctrl.getStatus().error, 'Network offline');
     assert.strictEqual(ctrl.hasUnsavedChanges(), true);
+    assert.ok(ctrl.getFailedSnapshot('job_5'), 'Failed snapshot must remain recoverable');
+
+    // Calling flush() again while failedSnapshot still exists must NOT report success
+    await assert.rejects(() => ctrl.flush(), /Network offline/, 'Subsequent flush() while failedSnapshot remains must still reject');
+    assert.ok(ctrl.getFailedSnapshot('job_5'), 'Failed snapshot must remain intact after failed flush()');
 
     shouldFail = false;
     await ctrl.retry();
@@ -207,7 +212,92 @@ export async function runSubtitleAutosaveTests() {
     assert.strictEqual(ctrl.getStatus().error, null);
     assert.strictEqual(savedText, 'សួស្តី');
     assert.strictEqual(ctrl.hasUnsavedChanges(), false);
-    pass('5. Failed save reports error state and manual retry() persists latest edit cleanly');
+    assert.strictEqual(ctrl.getFailedSnapshot('job_5'), null);
+    pass('5. Failed save rejects flush(), preserves failedSnapshot, and manual retry() recovers cleanly');
+  }
+
+  // 6. Job switching does NOT silently discard failed or pending edits from previous job
+  {
+    const savedByJob = new Map<string, string>();
+    const failJobs = new Set<string>(['job_A']);
+
+    const ctrl = new SubtitleAutosaveController<MockCue>({
+      debounceMs: 30,
+      saveFn: async (jobId, cues) => {
+        if (failJobs.has(jobId)) {
+          throw new Error(`Save failed for ${jobId}`);
+        }
+        savedByJob.set(jobId, cues[0].translatedText);
+      }
+    });
+
+    const cueA: MockCue = { subtitleId: 1, startMs: 0, endMs: 1000, text: 'A', translatedText: 'កែប្រែ A' };
+    const cueB: MockCue = { subtitleId: 1, startMs: 0, endMs: 1000, text: 'B', translatedText: 'កែប្រែ B' };
+
+    // Edit job_A and fail
+    ctrl.scheduleSave('job_A', [cueA]);
+    await assert.rejects(() => ctrl.flush(), /Save failed for job_A/);
+    assert.ok(ctrl.getFailedSnapshot('job_A'), 'job_A failed snapshot must be preserved');
+
+    // Explicit switchJob must reject rather than silently discarding job_A edits
+    await assert.rejects(() => ctrl.switchJob('job_B'), /Save failed for job_A/);
+    assert.ok(ctrl.getFailedSnapshot('job_A'), 'switchJob failure must preserve job_A failed snapshot');
+
+    // Even if caller schedules an edit directly on job_B, job_A's failed snapshot must NOT be cleared
+    ctrl.scheduleSave('job_B', [cueB]);
+    await assert.rejects(() => ctrl.flush(), /Save failed for job_A/, 'Global flush() must report job_A unsaved failure');
+    assert.strictEqual(savedByJob.get('job_B'), 'កែប្រែ B', 'job_B edit still saves cleanly');
+    assert.strictEqual(ctrl.hasPendingForJob('job_B'), false);
+    assert.strictEqual(ctrl.hasPendingForJob('job_A'), true, 'job_A must still report unsaved edits');
+    assert.ok(ctrl.getFailedSnapshot('job_A'), 'job_A failed snapshot must still be recoverable after job_B edit');
+    assert.strictEqual(ctrl.getStatus().state, 'error', 'UI status must continue surfacing unsaved job_A failure');
+
+    // Recover job_A once network returns
+    failJobs.delete('job_A');
+    await ctrl.retry();
+    assert.strictEqual(savedByJob.get('job_A'), 'កែប្រែ A', 'job_A edits must be recovered on retry()');
+    assert.strictEqual(ctrl.getStatus().state, 'saved');
+    assert.strictEqual(ctrl.hasUnsavedChanges(), false);
+    pass('6. Job switching preserves previous job failed snapshots and recovers them cleanly via retry()');
+  }
+
+  // 7. Multiple concurrent calls to flush() all settle together accurately (success and failure)
+  {
+    const defSuccess = makeDeferred();
+    let saveCalls = 0;
+    const ctrlOk = new SubtitleAutosaveController<MockCue>({
+      debounceMs: 50,
+      saveFn: async () => {
+        saveCalls++;
+        await defSuccess.promise;
+      }
+    });
+
+    const base: MockCue = { subtitleId: 1, startMs: 0, endMs: 1000, text: 'X', translatedText: 'Y' };
+    ctrlOk.scheduleSave('job_7a', [base]);
+    const f1 = ctrlOk.flush();
+    const f2 = ctrlOk.flush();
+    const f3 = ctrlOk.flush();
+    assert.strictEqual(saveCalls, 1, 'Multiple flush() calls must not trigger duplicate saves');
+    defSuccess.resolve();
+    await Promise.all([f1, f2, f3]);
+    assert.strictEqual(ctrlOk.getStatus().state, 'saved');
+
+    const defFail = makeDeferred();
+    const ctrlErr = new SubtitleAutosaveController<MockCue>({
+      debounceMs: 50,
+      saveFn: async () => {
+        await defFail.promise;
+      }
+    });
+    ctrlErr.scheduleSave('job_7b', [base]);
+    const e1 = ctrlErr.flush();
+    const e2 = ctrlErr.flush();
+    defFail.reject(new Error('Disk full'));
+    const results = await Promise.allSettled([e1, e2]);
+    assert.strictEqual(results[0].status, 'rejected');
+    assert.strictEqual(results[1].status, 'rejected');
+    pass('7. Multiple concurrent flush() calls share one save and all settle accurately on success or failure');
   }
 
   console.log(`\n✅ ALL ${passed} FRONTEND AUTOSAVE RELIABILITY TESTS PASSED!\n`);

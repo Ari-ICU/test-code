@@ -27,8 +27,19 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
-      - name: Install FFmpeg for media fixture tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg (with libass) and Khmer font dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-noto-core fonts-khmer-os || \
+            sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-noto-core
+          fc-cache -f
+
+      - name: Verify FFmpeg libass and Khmer font availability
+        run: |
+          ffmpeg -version
+          ffmpeg -hide_banner -filters | grep -E '\bass\b'
+          fc-list :lang=km | head -n 10
+          test -n "$(fc-list :lang=km)"
 
       - name: Install backend dependencies
         run: npm ci

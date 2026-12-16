@@ -287,6 +287,119 @@ async function runPhase2Tests() {
     assert.strictEqual(ts.getJob(jobId).cues[1].translatedText, 'ឆាប់ដកថយ!', 'Stale revision must not overwrite newer edit');
     pass('Valid cue updates preserve IDs, order, humanApproved metadata, and ignore stale out-of-order revisions');
 
+    // Phase 5: Protect existing stable IDs and approval metadata from client tampering
+    // 1. Existing ID cannot be changed (10 -> 99)
+    const changedIdApi = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      cues: [
+        { index: 99, subtitleId: 99, originalId: 99, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!' },
+        { index: 5, subtitleId: 5, originalId: 5, startMs: 3000, endMs: 4500, text: '快撤', translatedText: 'ឆាប់ដកថយ!' }
+      ]
+    });
+    assert.strictEqual(changedIdApi.status, 400, 'Changing an existing subtitle ID must be rejected (400)');
+    assert.ok(
+      changedIdApi.body?.errors?.some((e: any) => e.code === 'id_mutation'),
+      'Error must report id_mutation'
+    );
+
+    // 2. Existing ID cannot be dropped/removed ([10, 5] -> [10])
+    const droppedIdApi = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      cues: [
+        { index: 10, subtitleId: 10, originalId: 10, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!' }
+      ]
+    });
+    assert.strictEqual(droppedIdApi.status, 400, 'Removing an existing subtitle ID must be rejected (400)');
+
+    // 3. Client payload cannot forge humanApproved=true on unapproved cue #5
+    const forgeApproveApi = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      cues: [
+        { index: 10, subtitleId: 10, originalId: 10, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!' },
+        { index: 5, subtitleId: 5, originalId: 5, startMs: 3000, endMs: 4500, text: '快撤', translatedText: 'ឆាប់ដកថយ!', humanApproved: true }
+      ]
+    });
+    assert.strictEqual(forgeApproveApi.status, 400, 'Forging humanApproved=true via update-cues must be rejected (400)');
+    assert.strictEqual(ts.getJob(jobId).cues[1].humanApproved, undefined);
+
+    // 4. Client payload cannot unset humanApproved=false on approved cue #10
+    const unapproveApi = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      cues: [
+        { index: 10, subtitleId: 10, originalId: 10, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!', humanApproved: false },
+        { index: 5, subtitleId: 5, originalId: 5, startMs: 3000, endMs: 4500, text: '快撤', translatedText: 'ឆាប់ដកថយ!' }
+      ]
+    });
+    assert.strictEqual(unapproveApi.status, 400, 'Unsetting humanApproved via update-cues must be rejected (400)');
+    assert.strictEqual(ts.getJob(jobId).cues[0].humanApproved, true);
+
+    // 5. Client payload cannot erase revisionHistory or forge approvedCorrection
+    const eraseHistoryApi = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      cues: [
+        { index: 10, subtitleId: 10, originalId: 10, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!', revisionHistory: [] },
+        { index: 5, subtitleId: 5, originalId: 5, startMs: 3000, endMs: 4500, text: '快撤', translatedText: 'ឆាប់ដកថយ!' }
+      ]
+    });
+    assert.strictEqual(eraseHistoryApi.status, 400, 'Erasing revisionHistory must be rejected (400)');
+    assert.strictEqual(ts.getJob(jobId).cues[0].revisionHistory.length, 1);
+
+    const forgeCorrectionApi = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      cues: [
+        { index: 10, subtitleId: 10, originalId: 10, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!', approvedCorrection: 'FORGED' },
+        { index: 5, subtitleId: 5, originalId: 5, startMs: 3000, endMs: 4500, text: '快撤', translatedText: 'ឆាប់ដកថយ!' }
+      ]
+    });
+    assert.strictEqual(forgeCorrectionApi.status, 400, 'Forging approvedCorrection must be rejected (400)');
+    assert.strictEqual(ts.getJob(jobId).cues[0].approvedCorrection, 'វ៉ាង លីន ប្រយ័ត្ន!');
+
+    // 6. Normal editable update echoing unchanged metadata succeeds & strips unwhitelisted injected fields
+    const echoedValidUpdate = await httpPostJson(port, `/api/jobs/${jobId}/update-cues`, authHeaders, {
+      revision: 6,
+      cues: [
+        {
+          index: 10,
+          subtitleId: 10,
+          originalId: 10,
+          startMs: 1000,
+          endMs: 2500,
+          text: '王林小心',
+          translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!',
+          humanApproved: true,
+          approvedCorrection: 'វ៉ាង លីន ប្រយ័ត្ន!',
+          revisionHistory: ts.getJob(jobId).cues[0].revisionHistory,
+          injectedEvilField: 'should_not_persist'
+        },
+        {
+          index: 5,
+          subtitleId: 5,
+          originalId: 5,
+          startMs: 3000,
+          endMs: 4500,
+          text: '快撤',
+          translatedText: 'ឆាប់ដកថយឥឡូវនេះ!',
+          geminiSuggestion: 'forged_suggestion'
+        }
+      ]
+    });
+    assert.strictEqual(echoedValidUpdate.status, 201, 'Valid update with unchanged echoed metadata must succeed');
+    assert.strictEqual(ts.getJob(jobId).cues[1].translatedText, 'ឆាប់ដកថយឥឡូវនេះ!');
+    assert.strictEqual(ts.getJob(jobId).cues[0].injectedEvilField, undefined, 'Unwhitelisted client fields must be stripped');
+    assert.strictEqual(ts.getJob(jobId).cues[1].geminiSuggestion, undefined, 'Non-whitelisted agent fields must be stripped');
+    assert.strictEqual(ts.getJob(jobId).cues[0].humanApproved, true);
+    assert.strictEqual(ts.getJob(jobId).cues[0].revisionHistory.length, 1);
+
+    // 7. Reviewer actor cannot bypass human approval or overwrite approved cues
+    assert.throws(
+      () =>
+        ts.updateCues(
+          jobId,
+          [
+            { index: 10, subtitleId: 10, originalId: 10, startMs: 1000, endMs: 2500, text: '王林小心', translatedText: 'វ៉ាង លីន ប្រយ័ត្ន!' },
+            { index: 5, subtitleId: 5, originalId: 5, startMs: 3000, endMs: 4500, text: '快撤', translatedText: 'ឆាប់ដកថយ!', humanApproved: true }
+          ],
+          { actor: 'reviewer' }
+        ),
+      /Protected approval metadata/i,
+      'Reviewer must not be allowed to set humanApproved'
+    );
+    pass('Phase 5: Existing IDs, humanApproved, approvedCorrection, revisionHistory, and whitelisted editable fields are strictly enforced');
+
     console.log(`\n✅ ALL ${passed} PHASE 2 SUBTITLE INTEGRITY TESTS PASSED!\n`);
   } finally {
     try {

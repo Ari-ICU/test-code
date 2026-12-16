@@ -322,7 +322,8 @@ export class TranslationController {
     }
     const job = this.translationService.updateCues(safeId, body.cues, {
       revision: body.revision,
-      actor: 'human'
+      actor: 'human',
+      allowTimestampChanges: true
     });
     if (!job) throw new NotFoundException('Job not found');
     return {

@@ -83,6 +83,102 @@ export function computeIncrementalDelta(emittedSoFar: string, latestFullText: st
   return '';
 }
 
+function addEventListenerSafe(emitter: any, event: string, handler: (...args: any[]) => void): void {
+  if (emitter && typeof emitter.on === 'function') {
+    emitter.on(event, handler);
+  }
+}
+
+function removeEventListenerSafe(emitter: any, event: string, handler: (...args: any[]) => void): void {
+  if (!emitter) return;
+  if (typeof emitter.off === 'function') {
+    emitter.off(event, handler);
+  } else if (typeof emitter.removeListener === 'function') {
+    emitter.removeListener(event, handler);
+  }
+}
+
+export interface ClientDisconnectTracker {
+  readonly signal: AbortSignal;
+  isDisconnected(): boolean;
+  markDisconnected(): void;
+  markCompleted(): void;
+  cleanup(): void;
+}
+
+/**
+ * Tracks genuine HTTP client disconnects without treating normal IncomingMessage
+ * request-body completion (`req` 'close') as a client disconnect.
+ *
+ * Uses response & socket lifecycle signals:
+ * - `res` 'finish' marks normal response completion so subsequent 'close' never aborts
+ * - `res` 'close' / 'error' and `socket` 'close' abort only if the response has not finished
+ * - `req` 'aborted' aborts if the client prematurely drops the request
+ * - Guarantees single cancellation, idempotent cleanup, and zero listener leaks
+ */
+export function attachClientDisconnectTracker(
+  req: any,
+  res: any,
+  abortController: AbortController = new AbortController()
+): ClientDisconnectTracker {
+  let disconnected = false;
+  let completed = false;
+  let cleanedUp = false;
+
+  const socket = res?.socket || req?.socket || null;
+
+  const isResponseFinished = (): boolean =>
+    completed || Boolean(res?.writableFinished) || Boolean(res?.writableEnded);
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    removeEventListenerSafe(res, 'finish', onFinish);
+    removeEventListenerSafe(res, 'close', onDisconnectSignal);
+    removeEventListenerSafe(res, 'error', onDisconnectSignal);
+    removeEventListenerSafe(req, 'aborted', onDisconnectSignal);
+    removeEventListenerSafe(socket, 'close', onDisconnectSignal);
+  };
+
+  const onFinish = () => {
+    completed = true;
+    cleanup();
+  };
+
+  const onDisconnectSignal = () => {
+    if (disconnected || isResponseFinished()) {
+      return;
+    }
+    disconnected = true;
+    cleanup();
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
+  };
+
+  addEventListenerSafe(res, 'finish', onFinish);
+  addEventListenerSafe(res, 'close', onDisconnectSignal);
+  addEventListenerSafe(res, 'error', onDisconnectSignal);
+  addEventListenerSafe(req, 'aborted', onDisconnectSignal);
+  addEventListenerSafe(socket, 'close', onDisconnectSignal);
+
+  // Check if the request or connection was already torn down before listeners attached
+  if (
+    !isResponseFinished() &&
+    (Boolean(req?.aborted) || Boolean(res?.destroyed) || Boolean(socket?.destroyed))
+  ) {
+    onDisconnectSignal();
+  }
+
+  return {
+    signal: abortController.signal,
+    isDisconnected: () => disconnected,
+    markDisconnected: onDisconnectSignal,
+    markCompleted: onFinish,
+    cleanup
+  };
+}
+
 @Controller()
 export class RouterController {
   public readonly routerLogs: any[] = [];
@@ -134,21 +230,30 @@ export class RouterController {
     const completionId = `chatcmpl-gemini-${Date.now()}`;
     const model = body?.model || 'gemini-web-auto';
     const abortController = new AbortController();
-    let clientDisconnected = false;
+    const disconnectTracker = attachClientDisconnectTracker(req, res, abortController);
 
-    const markDisconnected = () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-        abortController.abort();
+    const isClosedOrDisconnected = (): boolean =>
+      disconnectTracker.isDisconnected() ||
+      Boolean(res?.writableFinished) ||
+      Boolean(res?.writableEnded) ||
+      Boolean(res?.destroyed);
+
+    const safeWriteSse = (chunk: string): boolean => {
+      if (isClosedOrDisconnected()) return false;
+      try {
+        res.write(chunk);
+        return true;
+      } catch (_) {
+        disconnectTracker.markDisconnected();
+        return false;
       }
     };
-    req?.on?.('close', markDisconnected);
-    res?.on?.('close', markDisconnected);
 
     try {
       const { messages = [], new_chat = false } = body || {};
 
       if (!Array.isArray(messages) || messages.length === 0) {
+        disconnectTracker.markCompleted();
         return res.status(400).json({
           error: { message: 'messages array is required', type: 'invalid_request_error' }
         });
@@ -157,12 +262,14 @@ export class RouterController {
       const formattedParts: string[] = [];
       for (const m of messages) {
         if (!m || typeof m !== 'object') {
+          disconnectTracker.markCompleted();
           return res.status(400).json({
             error: { message: 'Each message must be an object', type: 'invalid_request_error' }
           });
         }
         const extracted = extractOpenAiMessageText(m.content);
         if (extracted.unsupportedType) {
+          disconnectTracker.markCompleted();
           return res.status(400).json({
             error: {
               message: `Unsupported content part type "${extracted.unsupportedType}" on /v1/chat/completions; only text content is supported.`,
@@ -183,9 +290,14 @@ export class RouterController {
 
       const formattedPrompt = formattedParts.join('\n\n').trim();
       if (!formattedPrompt) {
+        disconnectTracker.markCompleted();
         return res.status(400).json({
           error: { message: 'At least one non-empty text message is required', type: 'invalid_request_error' }
         });
+      }
+
+      if (isClosedOrDisconnected()) {
+        return;
       }
 
       this.logRequest({
@@ -206,7 +318,7 @@ export class RouterController {
         }
 
         const writeSseChunk = (delta: Record<string, unknown>, finishReason: string | null = null) => {
-          if (clientDisconnected || res.writableEnded || res.destroyed) return;
+          if (isClosedOrDisconnected()) return;
           const payload = {
             id: completionId,
             object: 'chat.completion.chunk',
@@ -220,7 +332,7 @@ export class RouterController {
               }
             ]
           };
-          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          safeWriteSse(`data: ${JSON.stringify(payload)}\n\n`);
         };
 
         // Emit initial assistant role frame as soon as the SSE stream opens
@@ -230,10 +342,10 @@ export class RouterController {
         const finalReplyText = await this.browserService.enqueuePrompt(formattedPrompt, {
           model,
           newChat: Boolean(new_chat),
-          signal: abortController.signal,
+          signal: disconnectTracker.signal,
           statusLabel: `API Router streaming (${model})...`,
           onStreamUpdate: (accumulatedText: string) => {
-            if (clientDisconnected) return;
+            if (isClosedOrDisconnected()) return;
             const delta = computeIncrementalDelta(emittedText, String(accumulatedText || ''));
             if (delta) {
               emittedText += delta;
@@ -242,7 +354,7 @@ export class RouterController {
           }
         });
 
-        if (clientDisconnected || res.writableEnded || res.destroyed) {
+        if (isClosedOrDisconnected()) {
           return;
         }
 
@@ -255,21 +367,23 @@ export class RouterController {
         }
 
         writeSseChunk({}, 'stop');
-        res.write('data: [DONE]\n\n');
+        safeWriteSse('data: [DONE]\n\n');
+        disconnectTracker.markCompleted();
         return res.end();
       }
 
       const replyText = await this.browserService.enqueuePrompt(formattedPrompt, {
         model,
         newChat: Boolean(new_chat),
-        signal: abortController.signal,
+        signal: disconnectTracker.signal,
         statusLabel: `API Router request (${model})...`
       });
 
-      if (clientDisconnected || res.writableEnded || res.destroyed) {
+      if (isClosedOrDisconnected()) {
         return;
       }
 
+      disconnectTracker.markCompleted();
       return res.status(200).json({
         id: completionId,
         object: 'chat.completion',
@@ -293,19 +407,21 @@ export class RouterController {
         }
       });
     } catch (err: any) {
-      if (clientDisconnected || res.writableEnded || res.destroyed) {
+      if (isClosedOrDisconnected()) {
         return;
       }
       const safeMsg = sanitizeErrorMessage(err, 'Gemini Browser Router failed to process request');
       if (wantStream && res.headersSent) {
-        res.write(
+        safeWriteSse(
           `event: error\ndata: ${JSON.stringify({
             error: { message: safeMsg, type: 'browser_automation_error' }
           })}\n\n`
         );
-        res.write('data: [DONE]\n\n');
+        safeWriteSse('data: [DONE]\n\n');
+        disconnectTracker.markCompleted();
         return res.end();
       }
+      disconnectTracker.markCompleted();
       return res.status(500).json({
         error: {
           message: safeMsg,
@@ -313,8 +429,7 @@ export class RouterController {
         }
       });
     } finally {
-      req?.off?.('close', markDisconnected);
-      res?.off?.('close', markDisconnected);
+      disconnectTracker.cleanup();
     }
   }
 

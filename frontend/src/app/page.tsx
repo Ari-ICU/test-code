@@ -366,7 +366,7 @@ export default function DashboardPage() {
   // Flush pending subtitle edits safely when tab hides, unmounts, or user leaves page
   useEffect(() => {
     const flushNow = () => {
-      void autosaveRef.current?.flush();
+      void autosaveRef.current?.flush().catch(() => {});
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -938,7 +938,16 @@ export default function DashboardPage() {
 
   const handleLoadSrt = async (opts: { srtPath?: string; srtContent?: string; label?: string }) => {
     if (isLoadingSrt || jobRunning) return;
-    await autosaveRef.current?.flush();
+    try {
+      await autosaveRef.current?.flush();
+    } catch (flushErr: any) {
+      showPopup(
+        'Unsaved Subtitle Changes',
+        flushErr?.message || 'Previous subtitle edits could not be saved. Click Retry before switching jobs.',
+        'error'
+      );
+      return;
+    }
     setIsLoadingSrt(true);
     try {
       const videoTarget = await ensureVideoFilePathForSrt();
@@ -988,6 +997,16 @@ export default function DashboardPage() {
 
   // Start Translation Job
   const handleStartTranslate = async () => {
+    try {
+      await autosaveRef.current?.flush();
+    } catch (flushErr: any) {
+      showPopup(
+        'Unsaved Subtitle Changes',
+        flushErr?.message || 'Previous subtitle edits could not be saved. Click Retry before starting a new job.',
+        'error'
+      );
+      return;
+    }
     try {
       setIsTranslating(true);
       let data: any;
@@ -1583,7 +1602,7 @@ export default function DashboardPage() {
       if (prev.id) {
         autosaveRef.current?.scheduleSave(prev.id, updated);
         // Timestamp inputs only fire onBlur, so flush immediately after scheduling
-        void autosaveRef.current?.flush();
+        void autosaveRef.current?.flush().catch(() => {});
       }
       return { ...prev, cues: updated };
     });
@@ -1666,7 +1685,12 @@ export default function DashboardPage() {
   // Delete a single subtitle cue inline (with instant persistence and Undo toast)
   const handleDeleteCue = async (index: number) => {
     if (!currentJob || !currentJob.cues || index < 0 || index >= currentJob.cues.length) return;
-    await autosaveRef.current?.flush();
+    try {
+      await autosaveRef.current?.flush();
+    } catch (flushErr: any) {
+      showToast(flushErr?.message || 'Retry saving pending edits before deleting a cue.', 'error');
+      return;
+    }
     const jobId = currentJob.id;
     const deletedCue = currentJob.cues[index];
     const updated = currentJob.cues.filter((_, i) => i !== index);
@@ -2020,7 +2044,7 @@ export default function DashboardPage() {
                 {!jobRunning && saveState === 'error' && (
                   <button
                     type="button"
-                    onClick={() => void autosaveRef.current?.retry()}
+                    onClick={() => void autosaveRef.current?.retry().catch(() => {})}
                     className="text-[10px] px-1.5 py-0.5 rounded border border-red-500/45 bg-red-500/20 text-red-200 hover:bg-red-500/30 font-medium flex-shrink-0 transition-colors"
                     title={saveError || 'Retry saving pending subtitle edits'}
                   >
@@ -2512,14 +2536,14 @@ export default function DashboardPage() {
               onSearchChange={setSubtitleSearch}
               onToggleAutoFollow={() => setAutoFollowCues((prev) => !prev)}
               onJumpToCue={(cue, idx) => {
-                void autosaveRef.current?.flush();
+                void autosaveRef.current?.flush().catch(() => {});
                 jumpToCue(cue, idx);
               }}
               onCueTextChange={handleCueChange}
               onOriginalTextChange={handleOriginalTextChange}
               onCueTimestampChange={handleCueTimestampChange}
               onCueBlur={() => {
-                void autosaveRef.current?.flush();
+                void autosaveRef.current?.flush().catch(() => {});
               }}
               onRetranslateCue={handleRetranslateCue}
               onDeleteCue={handleDeleteCue}

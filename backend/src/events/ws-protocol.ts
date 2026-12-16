@@ -29,31 +29,36 @@ export interface ParsedWsEvent {
   reason?: string;
 }
 
-export function validateWsUpgradeRequest(req: IncomingMessage): { ok: boolean; key?: string; error?: string } {
+export function validateWsUpgradeRequest(
+  req: IncomingMessage
+): { ok: boolean; key?: string; statusCode?: number; error?: string } {
   const upgrade = String(req.headers['upgrade'] || '').trim().toLowerCase();
   const connection = String(req.headers['connection'] || '').toLowerCase();
   const version = String(req.headers['sec-websocket-version'] || '').trim();
   const key = String(req.headers['sec-websocket-key'] || '').trim();
 
   if (upgrade !== 'websocket') {
-    return { ok: false, error: 'Missing or invalid Upgrade: websocket header' };
+    return { ok: false, statusCode: 400, error: 'Missing or invalid Upgrade: websocket header' };
   }
   if (!connection.split(',').some((t) => t.trim() === 'upgrade')) {
-    return { ok: false, error: 'Missing Connection: Upgrade header' };
+    return { ok: false, statusCode: 400, error: 'Missing Connection: Upgrade header' };
   }
-  if (version && version !== '13') {
-    return { ok: false, error: 'Unsupported Sec-WebSocket-Version (expected 13)' };
+  if (!version) {
+    return { ok: false, statusCode: 400, error: 'Missing Sec-WebSocket-Version header (expected 13)' };
+  }
+  if (version !== '13') {
+    return { ok: false, statusCode: 426, error: 'Unsupported Sec-WebSocket-Version (expected 13)' };
   }
   if (!key) {
-    return { ok: false, error: 'Missing Sec-WebSocket-Key header' };
+    return { ok: false, statusCode: 400, error: 'Missing Sec-WebSocket-Key header' };
   }
   try {
     const decoded = Buffer.from(key, 'base64');
     if (decoded.length !== 16) {
-      return { ok: false, error: 'Invalid Sec-WebSocket-Key length' };
+      return { ok: false, statusCode: 400, error: 'Invalid Sec-WebSocket-Key length' };
     }
   } catch (_) {
-    return { ok: false, error: 'Malformed Sec-WebSocket-Key header' };
+    return { ok: false, statusCode: 400, error: 'Malformed Sec-WebSocket-Key header' };
   }
   return { ok: true, key };
 }

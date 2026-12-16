@@ -532,8 +532,22 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
   assert.strictEqual(boldLockedParsed[2].translatedText, 'រកស្លាប់ហើយឯង!');
   assert.strictEqual(boldLockedParsed[2].startMs, masterList[2].startMs);
 
-  // Verify end-to-end burnSubtitlesIntoVideo with CoreText Khmer rendering + hardsub blur cover
-  const { burnSubtitlesIntoVideo } = require('../src/engine/subBurner');
+  // Verify end-to-end burnSubtitlesIntoVideo with CoreText (macOS) or FFmpeg libass (Linux) Khmer rendering + hardsub blur cover
+  const {
+    burnSubtitlesIntoVideo,
+    hasFfmpegLibass,
+    formatAssTimestamp,
+    escapeAssText,
+    buildKhmerAssDocument
+  } = require('../src/engine/subBurner');
+  assert.strictEqual(typeof hasFfmpegLibass(), 'boolean', 'hasFfmpegLibass() must return a boolean');
+  assert.strictEqual(formatAssTimestamp(3661250), '1:01:01.25');
+  assert.strictEqual(escapeAssText('សួស្តី {test}\nបន្ទាត់២'), 'សួស្តី \\{test\\}\\Nបន្ទាត់២');
+  const assSample = buildKhmerAssDocument(
+    [{ index: 1, startMs: 100, endMs: 1000, text: 'យ៉ាវយុន ប្រញាប់ថយចេញទៅ!', subText: '姚云！' }],
+    { width: 640, height: 360, bottomMarginPx: 20, captionStyle: 'bold', accentColor: '#facc15' }
+  );
+  assert.ok(assSample.includes('[Script Info]') && assSample.includes('Noto Sans Khmer') && assSample.includes('យ៉ាវយុន ប្រញាប់ថយចេញទៅ!'));
   const burnTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'test_burn_cover_'));
   try {
     const inVid = path.join(burnTmpDir, 'src.mp4');

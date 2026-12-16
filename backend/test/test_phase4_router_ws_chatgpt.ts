@@ -3,12 +3,19 @@ import * as assert from 'assert';
 import * as crypto from 'crypto';
 import * as http from 'http';
 import * as net from 'net';
+import { EventEmitter } from 'events';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/main';
 import { BrowserService } from '../src/browser/browser.service';
+import { attachClientDisconnectTracker } from '../src/router/router.controller';
 import { WsHubService } from '../src/events/ws-hub.service';
-import { WS_CLOSE_CODE, WS_OPCODE, WsFrameParser } from '../src/events/ws-protocol';
+import {
+  validateWsUpgradeRequest,
+  WS_CLOSE_CODE,
+  WS_OPCODE,
+  WsFrameParser
+} from '../src/events/ws-protocol';
 import { resetCachedAuthConfig } from '../src/security/security.config';
 import { resetRateLimitsForTest } from '../src/security/security.middleware';
 
@@ -51,21 +58,24 @@ function makeMaskedClientFrame(opcode: number, payload: Buffer, fin = true, mask
 
 function openRawWsClient(
   port: number,
-  extraHeaders: Record<string, string> = {}
+  extraHeaders: Record<string, string> = {},
+  options: { wsVersion?: string | null } = {}
 ): Promise<{
   statusLine: string;
+  headersRaw: string;
   socket: net.Socket;
   initialBody: Buffer;
 }> {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      const wsVersion = options.wsVersion === undefined ? '13' : options.wsVersion;
       const lines = [
         'GET / HTTP/1.1',
         `Host: 127.0.0.1:${port}`,
         'Upgrade: websocket',
         'Connection: Upgrade',
         `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}`,
-        'Sec-WebSocket-Version: 13',
+        ...(wsVersion !== null ? [`Sec-WebSocket-Version: ${wsVersion}`] : []),
         ...Object.entries(extraHeaders).map(([k, v]) => `${k}: ${v}`),
         '',
         ''
@@ -83,6 +93,7 @@ function openRawWsClient(
         const initialBody = buf.subarray(sep + 4);
         resolve({
           statusLine: headerText.split('\r\n')[0],
+          headersRaw: headerText,
           socket,
           initialBody
         });
@@ -278,6 +289,115 @@ async function runPhase4Tests() {
   }
 
   // =========================================================================
+  // Phase 6: Strict WebSocket Version Validation (RFC 6455 version 13 required)
+  // =========================================================================
+  {
+    const validKey = crypto.randomBytes(16).toString('base64');
+    const makeMockReq = (headers: Record<string, string>) => ({ headers } as any);
+
+    const ok13 = validateWsUpgradeRequest(
+      makeMockReq({
+        upgrade: 'websocket',
+        connection: 'Upgrade',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': validKey
+      })
+    );
+    assert.strictEqual(ok13.ok, true, 'Sec-WebSocket-Version: 13 must be accepted');
+
+    const missingVer = validateWsUpgradeRequest(
+      makeMockReq({
+        upgrade: 'websocket',
+        connection: 'Upgrade',
+        'sec-websocket-key': validKey
+      })
+    );
+    assert.strictEqual(missingVer.ok, false, 'Missing Sec-WebSocket-Version must be rejected');
+    assert.strictEqual(missingVer.statusCode, 400);
+
+    const unsupportedVer = validateWsUpgradeRequest(
+      makeMockReq({
+        upgrade: 'websocket',
+        connection: 'Upgrade',
+        'sec-websocket-version': '8',
+        'sec-websocket-key': validKey
+      })
+    );
+    assert.strictEqual(unsupportedVer.ok, false, 'Unsupported Sec-WebSocket-Version must be rejected');
+    assert.strictEqual(unsupportedVer.statusCode, 426);
+    pass('Phase 6: validateWsUpgradeRequest requires exact Sec-WebSocket-Version: 13 and rejects missing/unsupported versions');
+  }
+
+  // =========================================================================
+  // Phase 1: Router Client Disconnect Lifecycle Unit Tests
+  // =========================================================================
+  {
+    // 1. Normal request body completion (req 'end' + req 'close') must NOT abort ongoing AI response
+    const req1 = new EventEmitter() as any;
+    const sock1 = new EventEmitter() as any;
+    const res1 = new EventEmitter() as any;
+    res1.socket = sock1;
+    res1.writableEnded = false;
+    res1.writableFinished = false;
+    req1.socket = sock1;
+
+    const ac1 = new AbortController();
+    let abortCount1 = 0;
+    ac1.signal.addEventListener('abort', () => abortCount1++);
+    const tracker1 = attachClientDisconnectTracker(req1, res1, ac1);
+
+    req1.complete = true;
+    req1.emit('end');
+    req1.emit('close');
+    assert.strictEqual(tracker1.isDisconnected(), false, 'Normal req close after body read must NOT mark disconnected');
+    assert.strictEqual(ac1.signal.aborted, false, 'Normal req close must NOT abort ongoing AI operation');
+    assert.strictEqual(abortCount1, 0);
+
+    // Completed response (res 'finish' then 'close' + socket 'close') must NOT abort
+    res1.writableEnded = true;
+    res1.writableFinished = true;
+    res1.emit('finish');
+    res1.emit('close');
+    sock1.emit('close');
+    assert.strictEqual(tracker1.isDisconnected(), false, 'Completed response must NOT be marked disconnected');
+    assert.strictEqual(ac1.signal.aborted, false, 'Completed response must NOT be aborted');
+    assert.strictEqual(req1.listenerCount('aborted'), 0);
+    assert.strictEqual(res1.listenerCount('close'), 0);
+    assert.strictEqual(res1.listenerCount('finish'), 0);
+    assert.strictEqual(sock1.listenerCount('close'), 0);
+
+    // 2. Genuine client disconnect with multiple events aborts exactly ONCE and cleans up all listeners
+    const req2 = new EventEmitter() as any;
+    const sock2 = new EventEmitter() as any;
+    const res2 = new EventEmitter() as any;
+    res2.socket = sock2;
+    res2.writableEnded = false;
+    res2.writableFinished = false;
+    req2.socket = sock2;
+
+    const ac2 = new AbortController();
+    let abortCount2 = 0;
+    ac2.signal.addEventListener('abort', () => abortCount2++);
+    const tracker2 = attachClientDisconnectTracker(req2, res2, ac2);
+
+    res2.emit('close');
+    sock2.emit('close');
+    req2.emit('aborted');
+    res2.emit('error', new Error('EPIPE'));
+    tracker2.cleanup();
+    tracker2.cleanup();
+    assert.strictEqual(tracker2.isDisconnected(), true);
+    assert.strictEqual(ac2.signal.aborted, true);
+    assert.strictEqual(abortCount2, 1, 'Multiple disconnect events must trigger abort only once');
+    assert.strictEqual(req2.listenerCount('aborted'), 0);
+    assert.strictEqual(res2.listenerCount('close'), 0);
+    assert.strictEqual(res2.listenerCount('error'), 0);
+    assert.strictEqual(sock2.listenerCount('close'), 0);
+
+    pass('Phase 1: Client disconnect tracker ignores normal req.close, handles real disconnects once, and cleans up all listeners');
+  }
+
+  // =========================================================================
   // Live NestJS Server Tests for M-03 (Streaming Router) & M-04 (Live WebSocket)
   // =========================================================================
   const app = await NestFactory.create(AppModule, { bodyParser: false, logger: ['error'] });
@@ -297,6 +417,19 @@ async function runPhase4Tests() {
     const unauthWs = await openRawWsClient(port);
     assert.ok(unauthWs.statusLine.includes('401'), `Expected 401, got ${unauthWs.statusLine}`);
     unauthWs.socket.destroy();
+
+    // Missing Sec-WebSocket-Version rejected (400) with Sec-WebSocket-Version: 13 hint
+    const missingVerWs = await openRawWsClient(port, authHeaders, { wsVersion: null });
+    assert.ok(missingVerWs.statusLine.includes('400'), `Expected 400 for missing WS version, got ${missingVerWs.statusLine}`);
+    assert.ok(missingVerWs.headersRaw.includes('Sec-WebSocket-Version: 13'));
+    missingVerWs.socket.destroy();
+
+    // Unsupported Sec-WebSocket-Version rejected (426) with Sec-WebSocket-Version: 13 hint
+    const badVerWs = await openRawWsClient(port, authHeaders, { wsVersion: '12' });
+    assert.ok(badVerWs.statusLine.includes('426'), `Expected 426 for unsupported WS version, got ${badVerWs.statusLine}`);
+    assert.ok(badVerWs.headersRaw.includes('Sec-WebSocket-Version: 13'));
+    badVerWs.socket.destroy();
+    pass('Phase 6: Live WebSocket server rejects missing (400) and unsupported (426) Sec-WebSocket-Version while accepting version 13');
 
     // Authenticated upgrade connects, handles ping -> pong, fragmented message, and clean close
     const receivedMessages: string[] = [];
@@ -384,13 +517,18 @@ async function runPhase4Tests() {
     assert.strictEqual(v1betaImg.status, 400);
     pass('M-03: Unsupported image/multimodal content parts are explicitly rejected (400)');
 
-    // 2. Genuine incremental SSE streaming via onStreamUpdate
+    // 2. Genuine incremental SSE streaming via onStreamUpdate (must NOT abort after request body finishes)
+    let normalStreamAborted = false;
     (browserService as any).enqueuePrompt = async (_prompt: string, opts: any) => {
-      await new Promise((r) => setTimeout(r, 15));
+      opts?.signal?.addEventListener('abort', () => {
+        normalStreamAborted = true;
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.strictEqual(opts?.signal?.aborted, false, 'Normal POST body completion must NOT abort ongoing AI stream');
       opts?.onStreamUpdate?.('Hello');
-      await new Promise((r) => setTimeout(r, 15));
+      await new Promise((r) => setTimeout(r, 25));
       opts?.onStreamUpdate?.('Hello Khmer');
-      await new Promise((r) => setTimeout(r, 15));
+      await new Promise((r) => setTimeout(r, 25));
       opts?.onStreamUpdate?.('Hello Khmer Studio!');
       return 'Hello Khmer Studio!';
     };
@@ -401,6 +539,7 @@ async function runPhase4Tests() {
       messages: [{ role: 'user', content: 'Say hi' }]
     });
     assert.strictEqual(sseRes.status, 200);
+    assert.strictEqual(normalStreamAborted, false, 'Completed streaming response must never trigger abort');
     assert.ok(String(sseRes.headers['content-type']).includes('text/event-stream'));
     const dataLines = sseRes.body
       .split('\n')

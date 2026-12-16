@@ -9,8 +9,11 @@ import { configureApp, configureServerTimeouts, getHttpTimeoutConfig } from '../
 import { TranslationService } from '../src/translation/translation.service';
 import {
   createSignedSessionValue,
+  getSessionStateHealth,
   resetCachedAuthConfig,
   revokeAllSessions,
+  revokeSessionValue,
+  SessionPersistenceError,
   verifySignedSessionValue
 } from '../src/security/security.config';
 import { resetRateLimitsForTest } from '../src/security/security.middleware';
@@ -101,10 +104,14 @@ async function runPhase1Tests() {
     console.log('\n[Phase 1 Security Tests: H-01, H-02, H-03, M-06]');
 
     // =========================================================================
-    // H-03: Safe HTTP Timeouts
+    // H-03 / Phase 2: Safe HTTP Timeouts & Large Upload Timeout Compatibility
     // =========================================================================
     assert.ok(httpServer.headersTimeout > 0, 'headersTimeout must be non-zero');
     assert.ok(httpServer.requestTimeout > 0, 'requestTimeout must be non-zero');
+    assert.ok(
+      httpServer.requestTimeout >= timeoutCfg.uploadTimeoutMs,
+      'Server requestTimeout must accommodate configured uploadTimeoutMs'
+    );
     assert.ok(httpServer.keepAliveTimeout > 0, 'keepAliveTimeout must be non-zero');
     assert.ok(
       httpServer.headersTimeout > httpServer.keepAliveTimeout,
@@ -114,7 +121,116 @@ async function runPhase1Tests() {
     process.env.HTTP_REQUEST_TIMEOUT_MS = '120000';
     assert.strictEqual(getHttpTimeoutConfig().requestTimeout, 120000);
     delete process.env.HTTP_REQUEST_TIMEOUT_MS;
-    pass('H-03: Bounded configurable HTTP timeouts restored (no global 0/unlimited timeouts)');
+
+    // Verify large active upload outlives standard requestTimeout while stalled upload times out and cleans up
+    process.env.HTTP_REQUEST_TIMEOUT_MS = '600';
+    process.env.HTTP_UPLOAD_IDLE_TIMEOUT_MS = '450';
+    process.env.HTTP_UPLOAD_TIMEOUT_MS = '5000';
+    configureServerTimeouts(httpServer);
+
+    // 1. Valid active multi-chunk upload lasting > HTTP_REQUEST_TIMEOUT_MS (600ms) succeeds!
+    const activeUploadRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/api/jobs/upload-video-only?fileName=active_long_upload.mp4',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/octet-stream',
+            'Transfer-Encoding': 'chunked'
+          }
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
+        }
+      );
+      req.on('error', reject);
+      let sent = 0;
+      const iv = setInterval(() => {
+        sent++;
+        req.write(Buffer.alloc(512, 0x55));
+        if (sent >= 5) {
+          clearInterval(iv);
+          req.end();
+        }
+      }, 170); // ~850ms total > 600ms standard requestTimeout, each gap < 450ms idle timeout
+    });
+    assert.strictEqual(
+      activeUploadRes.status,
+      201,
+      `Active large upload exceeding standard requestTimeout must succeed, got ${activeUploadRes.status}: ${activeUploadRes.body}`
+    );
+    cleanupPaths.push(JSON.parse(activeUploadRes.body).filePath);
+
+    // 2. Stalled/inactive upload exceeding uploadIdleTimeoutMs fails with 408 and cleans up .part file
+    const filesBeforeStall = new Set(fs.readdirSync(uploadsDir));
+    const stalledUploadStatus = await new Promise<number>((resolve) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/api/jobs/upload-video-only?fileName=stalled_upload.mp4',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '50000'
+          }
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode || 0));
+        }
+      );
+      req.on('error', () => resolve(408));
+      req.write(Buffer.alloc(1024, 0x66));
+      // Intentionally stall without sending remaining bytes
+    });
+    assert.strictEqual(stalledUploadStatus, 408, `Stalled upload must time out with 408, got ${stalledUploadStatus}`);
+    const stallDeadline = Date.now() + 1500;
+    while (
+      Date.now() < stallDeadline &&
+      (getActiveUploadCount() > 0 || fs.readdirSync(uploadsDir).some((f) => !filesBeforeStall.has(f)))
+    ) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const leftoverStall = fs.readdirSync(uploadsDir).filter((f) => !filesBeforeStall.has(f));
+    assert.strictEqual(leftoverStall.length, 0, `Timed-out stalled upload must clean up .part file, found: ${leftoverStall.join(', ')}`);
+    assert.strictEqual(getActiveUploadCount(), 0, 'Active upload count must return to 0 after upload timeout');
+
+    // 3. Standard non-upload API request retains wall-clock HTTP_REQUEST_TIMEOUT_MS protection
+    const slowNormalStatus = await new Promise<number>((resolve) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/api/jobs/find-existing-srt',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/json',
+            'Content-Length': '200'
+          }
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode || 0));
+        }
+      );
+      req.on('error', () => resolve(408));
+      req.write('{"fileName":"slow'); // incomplete body held open past 600ms requestTimeout
+    });
+    assert.strictEqual(slowNormalStatus, 408, `Slow non-upload API request must be rejected with 408, got ${slowNormalStatus}`);
+
+    delete process.env.HTTP_REQUEST_TIMEOUT_MS;
+    delete process.env.HTTP_UPLOAD_IDLE_TIMEOUT_MS;
+    delete process.env.HTTP_UPLOAD_TIMEOUT_MS;
+    configureServerTimeouts(httpServer);
+    pass('H-03 / Phase 2: Bounded timeouts allow active large uploads, drop stalled uploads with cleanup, and protect standard API routes');
 
     // =========================================================================
     // M-06: Session Revocation & Secure Cookies
@@ -182,6 +298,94 @@ async function runPhase1Tests() {
       'Session version bump must invalidate previously active sessions'
     );
     pass('M-06: Session version revocation invalidates all prior sessions');
+
+    // 5. Phase 3: Durable Session Revocation Persistence, Fail-Closed Corrupt State & Safe Logging
+    {
+      const stateFile = path.join(tempTestDir, '.session_state_persist_test.json');
+      const capturedLogs: string[] = [];
+      const origConsoleErr = console.error;
+      console.error = (...args: any[]) => {
+        capturedLogs.push(args.map((a) => String(a)).join(' '));
+      };
+
+      try {
+        // 5a. Missing initial state file starts healthy
+        delete process.env.STUDIO_PERSIST_SESSIONS;
+        process.env.STUDIO_SESSION_STATE_PATH = stateFile;
+        resetCachedAuthConfig({ reloadFromDisk: true });
+        assert.strictEqual(getSessionStateHealth().healthy, true, 'Missing initial state file must be healthy');
+
+        const s1 = createSignedSessionValue();
+        const s2 = createSignedSessionValue();
+        assert.strictEqual(verifySignedSessionValue(s1), true);
+        assert.strictEqual(verifySignedSessionValue(s2), true);
+
+        // 5b. Revoked session persists across simulated server restart while valid session remains valid
+        assert.strictEqual(revokeSessionValue(s1), true);
+        assert.ok(fs.existsSync(stateFile), 'Session revocation state file must be persisted atomically');
+
+        resetCachedAuthConfig({ reloadFromDisk: true });
+        assert.strictEqual(getSessionStateHealth().healthy, true, 'Valid persisted state file must reload cleanly');
+        assert.strictEqual(verifySignedSessionValue(s1), false, 'Revoked session MUST remain revoked after restart');
+        assert.strictEqual(verifySignedSessionValue(s2), true, 'Unrevoked valid session must continue to work after restart');
+
+        // 5c. Persistence failure must NOT silently report success (throws SessionPersistenceError & logout returns 500)
+        const blockerFile = path.join(tempTestDir, 'not_a_directory_blocker');
+        fs.writeFileSync(blockerFile, 'file-not-dir', 'utf8');
+        process.env.STUDIO_SESSION_STATE_PATH = path.join(blockerFile, 'nested', '.session_state.json');
+        resetCachedAuthConfig({ reloadFromDisk: false });
+        const s3 = createSignedSessionValue();
+        assert.throws(
+          () => revokeSessionValue(s3),
+          (err: any) => err instanceof SessionPersistenceError && err.code === 'SESSION_PERSISTENCE_FAILED',
+          'Persistence failure must throw SessionPersistenceError instead of silently succeeding'
+        );
+        // Even on persistence failure, in-memory revocation still immediately blocks the token
+        assert.strictEqual(verifySignedSessionValue(s3), false);
+
+        // HTTP /api/auth/logout must NOT silently report 200 when persistence fails (and still clears cookie)
+        const s4 = createSignedSessionValue();
+        const failedLogoutRes = await httpRequest(port, 'POST', '/api/auth/logout', {
+          Cookie: `studio_session=${encodeURIComponent(s4)}`
+        });
+        assert.strictEqual(failedLogoutRes.status, 500, 'Logout must return 500 when revocation persistence fails');
+        assert.ok(
+          (failedLogoutRes.headers['set-cookie']?.[0] || '').includes('Max-Age=0'),
+          'Logout must still clear browser cookie even when persistence fails'
+        );
+
+        // 5d. Corrupted session-state file fails CLOSED (rejects session tokens & refuses to issue unverified sessions)
+        const corruptStateFile = path.join(tempTestDir, '.session_state_corrupt.json');
+        fs.writeFileSync(corruptStateFile, '{corrupt json!!!', 'utf8');
+        process.env.STUDIO_SESSION_STATE_PATH = corruptStateFile;
+        resetCachedAuthConfig({ reloadFromDisk: true });
+        assert.strictEqual(getSessionStateHealth().healthy, false, 'Corrupt state file must be marked unhealthy');
+        assert.strictEqual(
+          verifySignedSessionValue(s2),
+          false,
+          'Corrupted session state must fail closed and reject session cookies'
+        );
+        assert.throws(
+          () => createSignedSessionValue(),
+          (err: any) => err instanceof SessionPersistenceError,
+          'Issuing new sessions must fail closed while persisted revocation state is corrupted'
+        );
+
+        // 5e. Logs must NEVER expose actual access token or session cookie values
+        const combinedLogs = capturedLogs.join('\n');
+        assert.ok(combinedLogs.length > 0, 'Failure events must emit structured error logs');
+        assert.ok(!combinedLogs.includes(TEST_TOKEN), 'Logs must NEVER expose studio access token');
+        assert.ok(!combinedLogs.includes(s1), 'Logs must NEVER expose revoked session token');
+        assert.ok(!combinedLogs.includes(s3), 'Logs must NEVER expose session cookie value');
+        assert.ok(!combinedLogs.includes(tempTestDir), 'Logs must NEVER expose host filesystem paths');
+      } finally {
+        console.error = origConsoleErr;
+        delete process.env.STUDIO_SESSION_STATE_PATH;
+        process.env.STUDIO_PERSIST_SESSIONS = 'false';
+        resetCachedAuthConfig();
+      }
+      pass('Phase 3: Session revocation persists across restart, surfaces write failures, fails closed on corruption, and never leaks tokens in logs');
+    }
 
     // =========================================================================
     // H-01: Restrict Local Filesystem Access

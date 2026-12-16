@@ -1,4 +1,14 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  InternalServerErrorException,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException
+} from '@nestjs/common';
 import {
   createSignedSessionValue,
   getStudioAuthToken,
@@ -8,6 +18,7 @@ import {
   parseCookies,
   revokeSessionValue,
   SESSION_COOKIE_NAME,
+  SessionPersistenceError,
   timingSafeEqualStr
 } from './security.config';
 
@@ -58,12 +69,6 @@ export class AuthController {
   @Post('auth/logout')
   @HttpCode(200)
   logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
-    const cookies = parseCookies(req?.headers?.cookie);
-    const currentCookie = cookies[SESSION_COOKIE_NAME];
-    if (currentCookie) {
-      revokeSessionValue(currentCookie);
-    }
-
     const isSecure = isSecureRequest(req);
     const cookieParts = [
       `${SESSION_COOKIE_NAME}=`,
@@ -76,6 +81,22 @@ export class AuthController {
       cookieParts.push('Secure');
     }
     res.setHeader('Set-Cookie', cookieParts.join('; '));
+
+    const cookies = parseCookies(req?.headers?.cookie);
+    const currentCookie = cookies[SESSION_COOKIE_NAME];
+    if (currentCookie) {
+      try {
+        revokeSessionValue(currentCookie);
+      } catch (err: any) {
+        if (err instanceof SessionPersistenceError) {
+          throw new InternalServerErrorException(
+            'Session was cleared locally, but revocation could not be persisted reliably'
+          );
+        }
+        throw err;
+      }
+    }
+
     return { ok: true, authenticated: false };
   }
 }

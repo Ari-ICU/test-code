@@ -728,13 +728,122 @@ async function mixVoiceoverWithSfx(voiceoverWavPath, sfxAudioPath, outMixedWavPa
   }
 }
 
+let cachedHasLibass = null;
+
+function hasFfmpegLibass(forceRefresh = false) {
+  if (!forceRefresh && cachedHasLibass !== null) return cachedHasLibass;
+  try {
+    const out = execFileSync('ffmpeg', ['-hide_banner', '-filters'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10000
+    });
+    cachedHasLibass = /(?:^|\n)\s*[A-Za-z.]+\s+ass\s+V->V/i.test(out);
+  } catch (_) {
+    cachedHasLibass = false;
+  }
+  return cachedHasLibass;
+}
+
+function formatAssTimestamp(msRaw) {
+  const ms = Math.max(0, Math.round(Number(msRaw) || 0));
+  const totalCs = Math.floor(ms / 10);
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const sec = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const min = totalMin % 60;
+  const hr = Math.floor(totalMin / 60);
+  return `${hr}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function escapeAssText(raw) {
+  return String(raw || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\{/g, '\\{')
+    .replace(/\}/g, '\\}')
+    .replace(/\r\n|\r|\n/g, '\\N');
+}
+
+function hexToAssColor(hex, alphaHex = '00', fallback = '&H004CFACC') {
+  const cleaned = String(hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return fallback;
+  const r = cleaned.slice(0, 2).toUpperCase();
+  const g = cleaned.slice(2, 4).toUpperCase();
+  const b = cleaned.slice(4, 6).toUpperCase();
+  return `&H${alphaHex}${b}${g}${r}`;
+}
+
+function escapeFfmpegFilterPath(filePath) {
+  return String(filePath || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'")
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+}
+
+function buildKhmerAssDocument(cues, config) {
+  const width = Math.max(320, Number(config.width) || 1280);
+  const height = Math.max(240, Number(config.height) || 720);
+  const scale = width / 1280.0;
+  const fontSize = Math.round(Math.max(24, 36 * scale));
+  const marginV = Math.max(12, Math.round(Number(config.bottomMarginPx) || Math.max(22 * scale, height * 0.032)));
+  const marginH = Math.max(20, Math.round(width * 0.06));
+  const styleId = String(config.captionStyle || 'bold').toLowerCase();
+  const primaryColor =
+    styleId === 'box'
+      ? '&H000A0A0A'
+      : styleId === 'clean' || styleId === 'subtitle' || styleId === 'editorial'
+      ? '&H00FFFFFF'
+      : hexToAssColor(config.accentColor, '00', '&H004CFACC');
+  const backColor =
+    styleId === 'box'
+      ? hexToAssColor(config.accentColor, '0D', '&H0D4CFACC')
+      : '&H50000000';
+  const borderStyle = styleId === 'clean' || styleId === 'editorial' || styleId === 'highlight' ? 1 : 3;
+  const outline = styleId === 'box' ? 0 : Math.max(2, Math.round(3 * scale));
+
+  const header = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    'WrapStyle: 0',
+    'ScaledBorderAndShadow: yes',
+    `PlayResX: ${width}`,
+    `PlayResY: ${height}`,
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: KhmerMain,Noto Sans Khmer,${fontSize},${primaryColor},&H00FFFFFF,&H00000000,${backColor},-1,0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${marginH},${marginH},${marginV},1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'
+  ];
+
+  const events = [];
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i];
+    const nextCue = cues[i + 1];
+    const s = Math.max(0, Math.round(c.startMs || 0));
+    const e = nextCue ? Math.min(c.endMs, Math.max(s + 200, nextCue.startMs)) : Math.round(c.endMs || s + 350);
+    if (e <= s) continue;
+    const main = escapeAssText(c.text);
+    const sub = c.subText ? `\\N{\\fs${Math.max(14, Math.round(fontSize * 0.6))}\\c&H00E0E0E0&}${escapeAssText(c.subText)}` : '';
+    events.push(`Dialogue: 0,${formatAssTimestamp(s)},${formatAssTimestamp(e)},KhmerMain,,0,0,0,,${main}${sub}`);
+  }
+
+  return `${header.join('\n')}\n${events.join('\n')}\n`;
+}
+
 /**
  * Burns shaped subtitles (including full Khmer Unicode glyphs & English names) into an MP4 video
- * via Apple CoreText RGBA overlays + VideoToolbox hardware encoding (or libx264 fallback).
+ * via Apple CoreText RGBA overlays on macOS, or FFmpeg libass (HarfBuzz + Fontconfig) on Linux/cross-platform,
+ * with VideoToolbox hardware encoding (macOS) or libx264 fallback.
  */
 async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options = {}) {
   const rendererBin = ensureSubRendererBinary();
-  if (!rendererBin) {
+  const useLibass = !rendererBin && hasFfmpegLibass();
+  if (!rendererBin && !useLibass) {
     throw new Error('Burnt-in Khmer subtitle rendering requires macOS CoreText or ffmpeg libass');
   }
 
@@ -817,51 +926,66 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
       finalAudioPath = sfxAudioPath;
     }
 
-    onProgress(17, `Rendering ${renderCues.length} shaped subtitle frames...`);
-    const cfgPath = path.join(tmpDir, 'render_cfg.json');
-    fs.writeFileSync(
-      cfgPath,
-      JSON.stringify({
+    let concatPath = null;
+    let assPath = null;
+    if (rendererBin) {
+      onProgress(17, `Rendering ${renderCues.length} shaped subtitle frames...`);
+      const cfgPath = path.join(tmpDir, 'render_cfg.json');
+      fs.writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          width: targetW,
+          height: bandH,
+          videoHeight: outH,
+          bottomMarginPx,
+          captionStyle: options.captionStyle || 'bold',
+          accentColor: options.accentColor || '#facc15',
+          outDir: tmpDir,
+          cues: renderCues
+        }),
+        'utf8'
+      );
+      execFileSync(rendererBin, [cfgPath], { timeout: 60000 });
+
+      // Build chronological non-overlapping ffconcat playlist matching exact cue start/end timings
+      const lines = ['ffconcat version 1.0'];
+      let cursorMs = 0;
+      for (let i = 0; i < renderCues.length; i++) {
+        const c = renderCues[i];
+        const nextCue = renderCues[i + 1];
+        let s = Math.max(cursorMs, c.startMs);
+        let e = nextCue ? Math.min(c.endMs, Math.max(s + 200, nextCue.startMs)) : c.endMs;
+        if (e <= s) continue;
+
+        const gapMs = s - cursorMs;
+        if (gapMs >= 20) {
+          lines.push("file 'blank.png'", `duration ${(gapMs / 1000).toFixed(3)}`);
+        } else {
+          s = cursorMs;
+        }
+
+        const cueFile = `cue_${String(c.index).padStart(5, '0')}.png`;
+        lines.push(`file '${cueFile}'`, `duration ${((e - s) / 1000).toFixed(3)}`);
+        cursorMs = e;
+      }
+      if (durationMs > cursorMs + 50) {
+        lines.push("file 'blank.png'", `duration ${((durationMs - cursorMs) / 1000).toFixed(3)}`);
+      }
+      lines.push("file 'blank.png'");
+      concatPath = path.join(tmpDir, 'overlay.ffconcat');
+      fs.writeFileSync(concatPath, lines.join('\n'), 'utf8');
+    } else {
+      onProgress(17, `Preparing libass subtitle track for ${renderCues.length} Khmer cues...`);
+      assPath = path.join(tmpDir, 'subtitles.ass');
+      const assContent = buildKhmerAssDocument(renderCues, {
         width: targetW,
-        height: bandH,
-        videoHeight: outH,
+        height: outH,
         bottomMarginPx,
         captionStyle: options.captionStyle || 'bold',
-        accentColor: options.accentColor || '#facc15',
-        outDir: tmpDir,
-        cues: renderCues
-      }),
-      'utf8'
-    );
-    execFileSync(rendererBin, [cfgPath], { timeout: 60000 });
-
-    // Build chronological non-overlapping ffconcat playlist matching exact cue start/end timings
-    const lines = ['ffconcat version 1.0'];
-    let cursorMs = 0;
-    for (let i = 0; i < renderCues.length; i++) {
-      const c = renderCues[i];
-      const nextCue = renderCues[i + 1];
-      let s = Math.max(cursorMs, c.startMs);
-      let e = nextCue ? Math.min(c.endMs, Math.max(s + 200, nextCue.startMs)) : c.endMs;
-      if (e <= s) continue;
-
-      const gapMs = s - cursorMs;
-      if (gapMs >= 20) {
-        lines.push("file 'blank.png'", `duration ${(gapMs / 1000).toFixed(3)}`);
-      } else {
-        s = cursorMs;
-      }
-
-      const cueFile = `cue_${String(c.index).padStart(5, '0')}.png`;
-      lines.push(`file '${cueFile}'`, `duration ${((e - s) / 1000).toFixed(3)}`);
-      cursorMs = e;
+        accentColor: options.accentColor || '#facc15'
+      });
+      fs.writeFileSync(assPath, assContent, 'utf8');
     }
-    if (durationMs > cursorMs + 50) {
-      lines.push("file 'blank.png'", `duration ${((durationMs - cursorMs) / 1000).toFixed(3)}`);
-    }
-    lines.push("file 'blank.png'");
-    const concatPath = path.join(tmpDir, 'overlay.ffconcat');
-    fs.writeFileSync(concatPath, lines.join('\n'), 'utf8');
 
     const needsScale = info.width !== targetW;
     const coverHardsubs = Boolean(options.coverHardsubs);
@@ -876,9 +1000,14 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
           ? `[0:v]scale=${targetW}:${scaledH},pad=${targetW}:${outH}:(ow-iw)/2:(oh-ih)/2:black[base]`
           : `[0:v]pad=${targetW}:${outH}:(ow-iw)/2:(oh-ih)/2:black[base]`)
       : (needsScale ? `[0:v]scale=${targetW}:-2[base]` : `[0:v]null[base]`);
-    const filterComplex = coverHardsubs
-      ? `${scaleAndPad};[base]split=2[v_main][v_sub];[v_sub]crop=${blurW}:${blurH}:${blurX}:${blurY},boxblur=${lumaR}:2:${chromaR}:1,eq=brightness=-0.16:saturation=0.85[v_blur];[v_main][v_blur]overlay=${blurX}:${blurY}[v_cov];[v_cov][1:v]overlay=(W-w)/2:H-h:eof_action=pass:shortest=1[v]`
-      : `${scaleAndPad};[base][1:v]overlay=(W-w)/2:H-h:eof_action=pass:shortest=1[v]`;
+    const assFilterExpr = assPath ? `ass=filename='${escapeFfmpegFilterPath(assPath)}'` : '';
+    const filterComplex = rendererBin
+      ? coverHardsubs
+        ? `${scaleAndPad};[base]split=2[v_main][v_sub];[v_sub]crop=${blurW}:${blurH}:${blurX}:${blurY},boxblur=${lumaR}:2:${chromaR}:1,eq=brightness=-0.16:saturation=0.85[v_blur];[v_main][v_blur]overlay=${blurX}:${blurY}[v_cov];[v_cov][1:v]overlay=(W-w)/2:H-h:eof_action=pass:shortest=1[v]`
+        : `${scaleAndPad};[base][1:v]overlay=(W-w)/2:H-h:eof_action=pass:shortest=1[v]`
+      : coverHardsubs
+      ? `${scaleAndPad};[base]split=2[v_main][v_sub];[v_sub]crop=${blurW}:${blurH}:${blurX}:${blurY},boxblur=${lumaR}:2:${chromaR}:1,eq=brightness=-0.16:saturation=0.85[v_blur];[v_main][v_blur]overlay=${blurX}:${blurY}[v_cov];[v_cov]${assFilterExpr}[v]`
+      : `${scaleAndPad};[base]${assFilterExpr}[v]`;
 
     const targetBitrateK = Math.min(9000, Math.max(3800, Math.round((info.bitRate / 1000) * 0.8)));
     const libx264Args = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p'];
@@ -898,17 +1027,18 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
 
     const tmpOutPath = `${outputVideoPath}.tmp_${process.pid}_${Date.now()}.mp4`;
     fs.mkdirSync(path.dirname(outputVideoPath), { recursive: true });
+    const audioInputIdx = rendererBin ? 2 : 1;
 
     const runEncodeAttempt = (vEncArgs) =>
       new Promise((resolve, reject) => {
         const ffArgs = [
           '-y',
           '-i', videoPath,
-          '-f', 'concat', '-safe', '0', '-i', concatPath,
+          ...(rendererBin ? ['-f', 'concat', '-safe', '0', '-i', concatPath] : []),
           ...(finalAudioPath ? ['-i', finalAudioPath] : []),
           '-filter_complex', filterComplex,
           '-map', '[v]',
-          ...(finalAudioPath ? ['-map', '2:a'] : ['-map', '0:a?']),
+          ...(finalAudioPath ? ['-map', `${audioInputIdx}:a`] : ['-map', '0:a?']),
           ...vEncArgs,
           ...audioArgs,
           '-movflags', '+faststart',
@@ -984,6 +1114,10 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
 
 module.exports = {
   burnSubtitlesIntoVideo,
+  hasFfmpegLibass,
+  formatAssTimestamp,
+  escapeAssText,
+  buildKhmerAssDocument,
   cleanSpeechForTts,
   trimPcmSilence,
   buildAtempoChain,
