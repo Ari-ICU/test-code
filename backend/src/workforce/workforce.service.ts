@@ -1759,6 +1759,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       this.employees.gemini_pro_reviewer.modelTier = 'UNKNOWN';
     }
     this.saveModelConfigToDisk();
+    this.broadcastWorkforceState();
     return { ...this.modelConfig };
   }
 

@@ -25,8 +25,10 @@ import {
 import {
   DetectionOverallStatus,
   WorkforceSnapshotData,
+  formatModelOptionLabel,
   getTierBadgeClasses,
-  getVerificationBadgeClasses
+  getVerificationBadgeClasses,
+  resolveMatchedModelValue
 } from '@/components/studio/StudioWorkforcePanel';
 import {
   AccessStatusValue,
@@ -955,61 +957,136 @@ export default function WorkforcePage() {
             </div>
 
             {/* 4. Optional Manual Override (Collapsed by default) */}
-            <div className="pt-2 border-t border-[#232732]">
-              <button
-                type="button"
-                onClick={() => setShowAdvancedOverride((v) => !v)}
-                className="w-full flex items-center justify-between text-[11px] text-zinc-400 hover:text-zinc-200"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Settings2 className="w-3.5 h-3.5" />
-                  Manual Override (Optional)
-                </span>
-                {showAdvancedOverride ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-              </button>
+            {(() => {
+              const matchedTranslatorValue = resolveMatchedModelValue(
+                snapshot?.modelConfig?.translatorModel,
+                selectableModels
+              );
+              const matchedFallbackValue = resolveMatchedModelValue(
+                snapshot?.modelConfig?.explicitFallbackModel,
+                selectableModels
+              );
+              const savedTranslatorRaw = snapshot?.modelConfig?.translatorModel || '';
+              const savedFallbackRaw = snapshot?.modelConfig?.explicitFallbackModel || '';
+              const activeFallbackModel = selectableModels.find((m) => m.value === matchedFallbackValue);
+              const hasActiveOverride = Boolean(matchedTranslatorValue || matchedFallbackValue);
 
-              {showAdvancedOverride && (
-                <div className="mt-3 space-y-2.5 text-xs">
-                  <div className="space-y-1">
-                    <label className="block text-zinc-400 text-[11px]">Translator Override</label>
-                    <select
-                      value={snapshot?.modelConfig?.translatorModel || ''}
-                      disabled={busy || selectableModels.length === 0}
-                      onChange={(e) => handleUpdateConfig({ translatorModel: e.target.value })}
-                      className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                    >
-                      <option value="">Automatic (recommended)</option>
-                      {selectableModels.map((m) => (
-                        <option key={m.value} value={m.value}>
-                          {m.name} [{m.tier || 'UNKNOWN'}]
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              return (
+                <div className="pt-2 border-t border-[#232732]">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedOverride((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 text-[11px] text-zinc-400 hover:text-zinc-200"
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Settings2 className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span className="truncate">Manual Model Override (Optional)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 flex-shrink-0">
+                      {hasActiveOverride && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[9px] font-medium">
+                          {activeFallbackModel ? activeFallbackModel.name : 'Custom'}
+                        </span>
+                      )}
+                      {showAdvancedOverride ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                  </button>
 
-                  <div className="space-y-1">
-                    <label className="block text-zinc-400 text-[11px]">Standard Review Fallback</label>
-                    <select
-                      value={snapshot?.modelConfig?.explicitFallbackModel || ''}
-                      disabled={busy || selectableModels.length === 0}
-                      onChange={(e) => handleUpdateConfig({ explicitFallbackModel: e.target.value || null })}
-                      className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                    >
-                      <option value="">Automatic (require verified advanced model)</option>
-                      {selectableModels.map((m) => (
-                        <option key={m.value} value={m.value}>
-                          STANDARD REVIEW FALLBACK: {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {showAdvancedOverride && (
+                    <div className="mt-3 space-y-3 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-zinc-400 text-[11px]">Draft Translator Model</label>
+                          {savedTranslatorRaw && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleUpdateConfig({ translatorModel: '' })}
+                              className="text-[10px] text-zinc-500 hover:text-zinc-300 disabled:opacity-40"
+                            >
+                              Reset to Auto
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          aria-label="Draft Translator Model"
+                          value={matchedTranslatorValue || (savedTranslatorRaw ? `__saved__:${savedTranslatorRaw}` : '')}
+                          disabled={busy || selectableModels.length === 0}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val.startsWith('__saved__:')) {
+                              handleUpdateConfig({ translatorModel: val });
+                            }
+                          }}
+                          className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
+                        >
+                          <option value="">Automatic (best available standard model)</option>
+                          {savedTranslatorRaw && !matchedTranslatorValue && (
+                            <option value={`__saved__:${savedTranslatorRaw}`} disabled>
+                              Saved: {savedTranslatorRaw} (not in current live list)
+                            </option>
+                          )}
+                          {selectableModels.map((m) => (
+                            <option key={m.value} value={m.value}>
+                              {formatModelOptionLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-zinc-400 text-[11px]">Pro QA Reviewer Fallback</label>
+                          {savedFallbackRaw && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleUpdateConfig({ explicitFallbackModel: null })}
+                              className="text-[10px] text-zinc-500 hover:text-zinc-300 disabled:opacity-40"
+                            >
+                              Clear Fallback
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          aria-label="Pro QA Reviewer Fallback"
+                          value={matchedFallbackValue || (savedFallbackRaw ? `__saved__:${savedFallbackRaw}` : '')}
+                          disabled={busy || selectableModels.length === 0}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val.startsWith('__saved__:')) {
+                              handleUpdateConfig({ explicitFallbackModel: val || null });
+                            }
+                          }}
+                          className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
+                        >
+                          <option value="">Automatic (require verified PRO badge)</option>
+                          {savedFallbackRaw && !matchedFallbackValue && (
+                            <option value={`__saved__:${savedFallbackRaw}`} disabled>
+                              Saved: {savedFallbackRaw} (not in current live list)
+                            </option>
+                          )}
+                          {selectableModels.map((m) => (
+                            <option key={m.value} value={m.value}>
+                              {formatModelOptionLabel(m, { suffix: 'Standard Fallback' })}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-[10px] text-zinc-500 leading-relaxed">
+                          Uses the chosen model for Pass 1 QA when Google&apos;s picker does not show an explicit{' '}
+                          <span className="text-zinc-300">PRO</span> badge (labeled as{' '}
+                          <span className="text-amber-300">Standard Review Fallback</span>).
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </div>
         </section>
       </main>

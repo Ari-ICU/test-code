@@ -368,6 +368,58 @@ export interface WorkforceSnapshotData {
  * - Red: unavailable or error
  * - Gray: idle
  */
+export function normalizeClientModelSlug(raw: string | null | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Match a saved model identifier (e.g. "4-neon" or "Neon") against discovered live model options
+ * using the same canonical normalization and short-name rules as the backend classifier.
+ */
+export function resolveMatchedModelValue(
+  savedValue: string | null | undefined,
+  options: DiscoveredModelOption[]
+): string {
+  const reqNorm = normalizeClientModelSlug(savedValue);
+  if (!reqNorm || !Array.isArray(options) || options.length === 0) return '';
+
+  const stripThinking = (s: string) => s.replace(/-(?:low|medium|high|minimal)$/, '');
+  const stripVersion = (s: string) => s.replace(/^\d+(?:\.\d+)?-/, '');
+  const hasVersion = (s: string) => /^\d+(?:\.\d+)?-/.test(s);
+  const reqBase = stripThinking(reqNorm);
+
+  const matchesCandidate = (cand: string | null | undefined): boolean => {
+    const obsNorm = normalizeClientModelSlug(cand);
+    if (!obsNorm) return false;
+    const obsBase = stripThinking(obsNorm);
+    if (obsNorm === reqNorm || obsBase === reqBase) return true;
+    if (hasVersion(reqBase) !== hasVersion(obsBase)) {
+      const rShort = stripVersion(reqBase);
+      const oShort = stripVersion(obsBase);
+      if (rShort.length >= 3 && rShort === oShort) return true;
+    }
+    return false;
+  };
+
+  const exact = options.find((m) => m.value === savedValue || normalizeClientModelSlug(m.value) === reqNorm);
+  if (exact) return exact.value;
+  const fuzzy = options.find((m) => matchesCandidate(m.value) || matchesCandidate(m.name));
+  return fuzzy ? fuzzy.value : '';
+}
+
+export function formatModelOptionLabel(
+  m: DiscoveredModelOption,
+  opts?: { suffix?: string }
+): string {
+  const desc = m.description ? ` — ${m.description}` : '';
+  const suffix = opts?.suffix ? ` (${opts.suffix})` : m.tier && m.tier !== 'UNKNOWN' ? ` (${m.tier})` : '';
+  return `${m.name}${desc}${suffix}`;
+}
+
 export function getStatusBadgeClasses(
   status: EmployeeStatus,
   opts?: {
@@ -1093,20 +1145,20 @@ export function StudioWorkforcePanel({
               {/* 1. Translator Model */}
               <div className="space-y-1">
                 <label className="block text-zinc-400 font-medium">
-                  Translator Model (Discovered Live Models)
+                  Draft Translator Model (Live Discovered)
                 </label>
                 <select
                   aria-label="Translator model"
-                  value={snapshot?.modelConfig?.translatorModel || ''}
+                  value={resolveMatchedModelValue(snapshot?.modelConfig?.translatorModel, discoveredModels)}
                   disabled={busy || discoveredModels.length === 0}
                   onChange={(e) => onUpdateConfig({ translatorModel: e.target.value })}
                   className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
                 >
-                  <option value="">Auto-select first discovered standard model</option>
+                  <option value="">Automatic (best available standard model)</option>
                   {discoveredModels.map((m) => (
                     <option key={m.value} value={m.value}>
-                      {m.name} [{m.tier || 'UNKNOWN'} · {m.verificationSource || 'UNVERIFIED'}]
-                      {m.badge ? ` (${m.badge})` : ''}
+                      {formatModelOptionLabel(m)}
+                      {m.badge ? ` · ${m.badge}` : ''}
                     </option>
                   ))}
                 </select>
@@ -1115,23 +1167,23 @@ export function StudioWorkforcePanel({
               {/* 2. Verified Pro Reviewer Model */}
               <div className="space-y-1">
                 <label className="block text-zinc-400 font-medium">
-                  Pro Reviewer Model (Verified PRO Tier Only)
+                  Pro Reviewer Model (Verified PRO Badge Only)
                 </label>
                 <select
                   aria-label="Pro reviewer model"
-                  value={snapshot?.modelConfig?.reviewerModel || ''}
+                  value={resolveMatchedModelValue(snapshot?.modelConfig?.reviewerModel, proModels)}
                   disabled={busy || proModels.length === 0}
                   onChange={(e) => onUpdateConfig({ reviewerModel: e.target.value })}
                   className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
                 >
                   {proModels.length === 0 ? (
-                    <option value="">No verified Gemini Pro model exposed in live picker</option>
+                    <option value="">No model with an explicit PRO badge in live picker</option>
                   ) : (
                     <>
-                      <option value="">Auto-select verified Pro model</option>
+                      <option value="">Automatic (first verified PRO model)</option>
                       {proModels.map((m) => (
                         <option key={m.value} value={m.value}>
-                          {m.name} [PRO · {m.verificationSource || 'LIVE'}]
+                          {formatModelOptionLabel(m, { suffix: `PRO · ${m.verificationSource || 'LIVE'}` })}
                         </option>
                       ))}
                     </>
@@ -1139,28 +1191,31 @@ export function StudioWorkforcePanel({
                 </select>
               </div>
 
-              {/* 3. Explicit Standard-Model Fallback */}
+              {/* 3. Explicit Reviewer Fallback */}
               <div className="space-y-1">
                 <label className="block text-zinc-400 font-medium">
-                  Explicit Standard-Model Fallback (Separate from Pro)
+                  Reviewer Fallback Model (Explicit Selection)
                 </label>
                 <select
                   aria-label="Explicit standard-model fallback"
-                  value={snapshot?.modelConfig?.explicitFallbackModel || ''}
+                  value={resolveMatchedModelValue(
+                    snapshot?.modelConfig?.explicitFallbackModel,
+                    nonProModels.length > 0 ? nonProModels : discoveredModels
+                  )}
                   disabled={busy || discoveredModels.length === 0}
                   onChange={(e) => onUpdateConfig({ explicitFallbackModel: e.target.value || null })}
                   className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
                 >
-                  <option value="">Disabled (require verified Gemini Pro)</option>
+                  <option value="">Automatic (require verified PRO badge)</option>
                   {(nonProModels.length > 0 ? nonProModels : discoveredModels).map((m) => (
                     <option key={m.value} value={m.value}>
-                      STANDARD FALLBACK: {m.name} [{m.tier || 'UNKNOWN'}]
+                      {formatModelOptionLabel(m, { suffix: 'Standard Fallback' })}
                     </option>
                   ))}
                 </select>
                 <p className="text-[9px] text-zinc-500">
-                  When selected, reviewer runs as <span className="text-amber-300">STANDARD FALLBACK</span> and is
-                  never labeled as verified Gemini Pro.
+                  Runs Pass 1 QA with this model as <span className="text-amber-300">STANDARD FALLBACK</span> without
+                  falsely claiming a verified PRO badge.
                 </p>
               </div>
             </div>
