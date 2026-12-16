@@ -253,6 +253,7 @@ export class GeminiAccountDetectionService {
     verifySelection?: boolean;
     accountId?: string;
     autoStandardFallback?: boolean;
+    explicitFallbackModel?: string | null;
     probeOverride?: DetectionProbe;
     publishEvent?: boolean;
   } = {}): Promise<GeminiDetectionResult> {
@@ -278,6 +279,7 @@ export class GeminiAccountDetectionService {
       refresh?: boolean;
       verifySelection?: boolean;
       autoStandardFallback?: boolean;
+      explicitFallbackModel?: string | null;
       probeOverride?: DetectionProbe;
       publishEvent?: boolean;
     }
@@ -585,9 +587,22 @@ export class GeminiAccountDetectionService {
     let reviewerMode: ReviewerMode = 'UNAVAILABLE';
     let reviewerReason: string | null = null;
 
+    const matchedExplicitFallback = options.explicitFallbackModel
+      ? verifiedSelectable.find((m) => modelsMatch(options.explicitFallbackModel, m.value, m.name)) || null
+      : null;
+
     if (proReviewerCandidates.length > 0) {
       reviewerModelObj = proReviewerCandidates[0];
       reviewerMode = 'VERIFIED_ADVANCED';
+      this.emitDiagnostic('WORKER_ASSIGNED', account.accountId, {
+        worker: 'gemini_pro_reviewer',
+        model: reviewerModelObj.value,
+        mode: reviewerMode
+      }, publish);
+    } else if (matchedExplicitFallback) {
+      reviewerModelObj = matchedExplicitFallback;
+      reviewerMode = 'STANDARD_REVIEW_FALLBACK';
+      reviewerReason = `Explicit Standard Review Fallback selected (${reviewerModelObj.name}) — not verified as an explicit PRO-badged model.`;
       this.emitDiagnostic('WORKER_ASSIGNED', account.accountId, {
         worker: 'gemini_pro_reviewer',
         model: reviewerModelObj.value,

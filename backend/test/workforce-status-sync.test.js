@@ -72,6 +72,14 @@ function createSyncHarness() {
   const wf = new WorkforceService(mockBrowser, mockWs, mockTranslation, detectionSvc);
   wf.jobsDataDir = tmpJobsDir;
   wf.rootDir = tmpJobsDir; // Isolate from host backend/data/accounts.json
+  wf.configPath = path.join(tmpJobsDir, 'workforce_config.json');
+  wf.modelConfig = {
+    translatorModel: '',
+    reviewerModel: '',
+    explicitFallbackModel: null,
+    explicitFallbackSelectedByUser: false,
+    explicitFallbackSelectedAt: null
+  };
 
   const cleanup = () => {
     wf.onModuleDestroy();
@@ -812,6 +820,70 @@ test('Live regression fix: ChatGPT healthy signed-in session without switcher la
       }).status,
       'READY'
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Manual override matching: explicit fallback matches canonical/version-prefixed model names and never substitutes unrelated Auto when absent', async () => {
+  const { wf, controllers, cleanup } = createSyncHarness();
+  try {
+    controllers.set('acc_primary', { connected: true, debugPort: 9223 });
+    wf.updateModelConfig({ explicitFallbackModel: '4-neon' });
+
+    const subProbe = async () => ({
+      accountId: 'acc_primary',
+      debugPort: 9223,
+      signedIn: true,
+      sessionExpired: false,
+      emailMasked: 'pro***@gmail.com',
+      accountKey: 'key_pro_override',
+      plan: 'GOOGLE_AI_PRO',
+      planVerified: true,
+      verificationSource: 'visible_account_subscription',
+      visibleEvidence: 'Google AI Pro',
+      lastCheckedAt: new Date().toISOString()
+    });
+
+    // Case A: Live picker exposes "4 Neon" (and "4 Hydrogen", "Auto") -> selects "4 Neon" as STANDARD_REVIEW_FALLBACK
+    const matchedRes = await wf.detectAndApply({
+      refresh: true,
+      probeOverride: {
+        getAccountSubscriptionInfo: subProbe,
+        getAvailableModels: async () => ({
+          models: [
+            { value: 'auto', name: 'Auto', label: 'Auto', selected: false },
+            { value: '4-hydrogen', name: '4 Hydrogen', label: '4 Hydrogen', selected: false },
+            { value: '4-neon', name: '4 Neon', label: '4 Neon', selected: true }
+          ],
+          currentModel: '4-neon',
+          source: 'live',
+          verifiedAt: new Date().toISOString()
+        })
+      }
+    });
+    assert.equal(matchedRes.recommended.reviewerMode, 'STANDARD_REVIEW_FALLBACK');
+    assert.equal(matchedRes.recommended.reviewerModel, '4-neon');
+    assert.equal(wf.getSnapshot().employees.gemini_pro_reviewer.actualModel, '4-neon');
+    assert.equal(wf.getSnapshot().employees.gemini_pro_reviewer.derivedStatus, 'READY');
+
+    // Case B: Live picker only exposes "Auto" -> MUST NOT silently substitute "Auto" for explicit fallback "4-neon"
+    const missingRes = await wf.detectAndApply({
+      refresh: true,
+      probeOverride: {
+        getAccountSubscriptionInfo: subProbe,
+        getAvailableModels: async () => ({
+          models: [{ value: 'auto', name: 'Auto', label: 'Auto', selected: true }],
+          currentModel: 'auto',
+          source: 'live',
+          verifiedAt: new Date().toISOString()
+        })
+      }
+    });
+    assert.equal(missingRes.recommended.reviewerMode, 'UNAVAILABLE');
+    assert.equal(missingRes.recommended.reviewerModel, null);
+    assert.equal(wf.getSnapshot().employees.gemini_pro_reviewer.actualModel, null);
+    assert.equal(wf.getSnapshot().employees.gemini_pro_reviewer.derivedStatus, 'WAITING_FOR_MODEL');
   } finally {
     cleanup();
   }

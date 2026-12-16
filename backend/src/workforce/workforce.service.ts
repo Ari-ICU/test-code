@@ -1895,10 +1895,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const detection = await this.accountDetectionService.detect({
       refresh: options.refresh !== false,
       verifySelection: Boolean(options.verifySelection),
-      autoStandardFallback:
-        options.autoStandardFallback !== undefined
-          ? options.autoStandardFallback
-          : Boolean(this.modelConfig.explicitFallbackModel),
+      autoStandardFallback: options.autoStandardFallback === true,
+      explicitFallbackModel: this.modelConfig.explicitFallbackModel,
       probeOverride: options.probeOverride,
       publishEvent: true
     });
