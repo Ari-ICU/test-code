@@ -87,5 +87,30 @@ export const jobsService = {
       method: 'POST',
       body
     });
+  },
+
+  async synthesizeTts(body: {
+    text: string;
+    lang?: string;
+    jobId?: string;
+    cueIndex?: number;
+    gender?: 'male' | 'female';
+    engine?: 'edge' | 'voxcpm';
+  }): Promise<Blob> {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      let msg = `TTS request failed (${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.error || errBody?.message) msg = String(errBody.error || errBody.message);
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    return res.blob();
   }
 };
