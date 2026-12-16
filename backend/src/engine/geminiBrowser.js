@@ -1596,6 +1596,29 @@ class GeminiBrowserController extends EventEmitter {
       });
 
       if (models.length === 0 && allModels.length === 0) {
+        const activeLabel = String(pickerInfo.currentText || '').trim();
+        const activeSlug = normalizeModelSlug(activeLabel);
+        if (activeLabel && activeSlug) {
+          const verifiedAt = new Date().toISOString();
+          const activeModel = {
+            value: activeSlug,
+            name: activeLabel,
+            label: activeLabel,
+            selected: true,
+            visibleBadge: undefined,
+            availability: 'AVAILABLE',
+            locked: false,
+            selectionVerified: true
+          };
+          return {
+            models: [activeModel],
+            allModels: [activeModel],
+            currentModel: activeSlug,
+            currentModelLabel: activeLabel,
+            source: 'live',
+            verifiedAt
+          };
+        }
         return {
           models: [],
           allModels: [],

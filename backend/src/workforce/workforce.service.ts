@@ -396,16 +396,27 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const subVerified = Boolean(sub.planVerified && subType !== 'UNKNOWN');
     const selectedModel = sub.selectedModel || null;
     const modelVerified = Boolean(sub.modelVerified && selectedModel);
-    const modelDetectionStatus =
-      sub.modelDetectionStatus ||
-      (modelVerified ? 'VERIFIED' : sub.selectedModelLabel ? 'WEB_SESSION_DEFAULT' : 'UNKNOWN');
+    const isHealthySignedInSession =
+      sub.signedIn &&
+      sub.sessionHealth !== 'challenge_required' &&
+      sub.sessionHealth !== 'rate_limited' &&
+      sub.sessionHealth !== 'login_required' &&
+      sub.sessionHealth !== 'disconnected';
 
-    // A connected, signed-in ChatGPT session only marks modelAvailability AVAILABLE when
-    // either a specific model is verified OR the live web session explicitly confirmed WEB_SESSION_DEFAULT.
-    // Never mark AVAILABLE when detection status is still UNKNOWN or session is challenged/rate-limited.
+    const modelDetectionStatus =
+      sub.modelDetectionStatus && sub.modelDetectionStatus !== 'UNKNOWN'
+        ? sub.modelDetectionStatus
+        : modelVerified
+        ? 'VERIFIED'
+        : isHealthySignedInSession
+        ? 'WEB_SESSION_DEFAULT'
+        : 'UNKNOWN';
+
+    // A connected, signed-in ChatGPT Web session with a healthy composer is usable via the
+    // web session default model (honestly keeping modelVerified=false unless a specific model name is visible).
     const modelAvailability: ModelAvailabilityState = !sub.signedIn
       ? 'UNKNOWN'
-      : sub.sessionHealth === 'challenge_required' || sub.sessionHealth === 'rate_limited'
+      : !isHealthySignedInSession
       ? 'UNAVAILABLE'
       : modelVerified || modelDetectionStatus === 'WEB_SESSION_DEFAULT'
       ? 'AVAILABLE'
@@ -593,6 +604,35 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         if (sub.signedIn && typeof this.browserService.getAvailableModelsForAccount === 'function') {
           const modelsRes = await this.browserService.getAvailableModelsForAccount(accountId, true);
           modelNames = (modelsRes?.models || []).map((m) => String(m.name || m.value));
+        }
+        // If background tab picker didn't expose dropdown items while signed in, check active selected label
+        // or preserve previously verified models (e.g. Auto on Gemini Free) so we never falsely flip to UNAVAILABLE.
+        if (sub.signedIn && modelNames.length === 0) {
+          if (typeof this.browserService.getSelectedModel === 'function') {
+            const sel = await this.browserService.getSelectedModel(accountId).catch(() => null);
+            if (sel?.found && (sel.rawText || sel.normalizedValue)) {
+              modelNames = [String(sel.rawText || sel.normalizedValue)];
+            }
+          }
+          if (modelNames.length === 0) {
+            const prevRuntime = this.accountStatuses.get(accountId);
+            if (prevRuntime && prevRuntime.availableModels.length > 0) {
+              modelNames = [...prevRuntime.availableModels];
+            } else {
+              try {
+                const accountsPath = path.join(this.rootDir, 'backend', 'data', 'accounts.json');
+                if (fs.existsSync(accountsPath)) {
+                  const list = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
+                  const match = Array.isArray(list) ? list.find((a: any) => a && a.id === accountId) : null;
+                  if (Array.isArray(match?.availableModels) && match.availableModels.length > 0) {
+                    modelNames = match.availableModels.map(String);
+                  } else if (match?.model && match.model !== 'Unavailable' && match.model !== 'Detecting...') {
+                    modelNames = [String(match.model)];
+                  }
+                }
+              } catch (_) {}
+            }
+          }
         }
         this.applyGeminiSubscriptionToStore(accountId, sub, modelNames);
         this.applyDerivedDimensionsToEmployees();

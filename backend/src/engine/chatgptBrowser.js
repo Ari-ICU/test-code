@@ -81,13 +81,17 @@ function classifyChatGptDomSignals(signals) {
     bodyLower.includes("you're using the free version of chatgpt") ||
     bodyLower.includes('free plan') ||
     upgradeText.includes('upgrade plan') ||
+    upgradeText.includes('upgrade your plan') ||
     upgradeText.includes('upgrade to plus') ||
-    upgradeText.includes('get plus')
+    upgradeText.includes('upgrade to go') ||
+    upgradeText.includes('get plus') ||
+    /^upgrade$/i.test(upgradeText.trim()) ||
+    /^free$/i.test(planBadgeLower)
   ) {
     plan = 'FREE';
     planLabel = 'ChatGPT Free';
     planVerified = true;
-    visibleEvidence = upgradeText || "Visible 'free version of ChatGPT' banner";
+    visibleEvidence = upgradeText || planBadge || "Visible 'free version of ChatGPT' indicator";
   }
 
   // A generic "ChatGPT" label is NOT proof of a specific model.
@@ -486,24 +490,35 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 
         const modelBtn =
           document.querySelector('button[data-testid="model-switcher-dropdown-button"]') ||
-          document.querySelector('button[aria-label*="Model selector" i]');
+          document.querySelector('button[data-testid*="model-switcher"]') ||
+          document.querySelector('button[aria-label*="Model selector" i]') ||
+          Array.from(document.querySelectorAll('header button, main button')).find((b) => {
+            if (b.offsetParent === null) return false;
+            const txt = (b.innerText || '').replace(/\s+/g, ' ').trim();
+            return txt.length > 0 && txt.length <= 36 && /^(chatgpt|gpt|o[134])\b/i.test(txt);
+          });
         const modelButtonText = modelBtn ? (modelBtn.innerText || '').replace(/\s+/g, ' ').trim() : '';
 
         const upgradeEl = Array.from(document.querySelectorAll('button, a, div')).find((el) => {
           if (el.offsetParent === null) return false;
-          const t = (el.innerText || '').trim().toLowerCase();
+          const t = (el.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
           return (
             t.length > 0 &&
-            t.length <= 40 &&
-            (t.includes('upgrade plan') || t.includes('upgrade to plus') || t === 'get plus')
+            t.length <= 44 &&
+            (t.includes('upgrade plan') ||
+              t.includes('upgrade your plan') ||
+              t.includes('upgrade to plus') ||
+              t.includes('upgrade to go') ||
+              t === 'get plus' ||
+              t === 'upgrade')
           );
         });
-        const upgradeText = upgradeEl ? (upgradeEl.innerText || '').trim() : '';
+        const upgradeText = upgradeEl ? (upgradeEl.innerText || '').replace(/\s+/g, ' ').trim() : '';
 
         const badgeEl = Array.from(document.querySelectorAll('span, div')).find((el) => {
           if (el.offsetParent === null) return false;
           const t = (el.innerText || '').trim();
-          return /^(Plus|Pro|Team|Enterprise)$/i.test(t);
+          return /^(Free|Plus|Pro|Team|Enterprise)$/i.test(t);
         });
         const planBadge = badgeEl ? (badgeEl.innerText || '').trim() : '';
 
