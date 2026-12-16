@@ -1059,6 +1059,10 @@ class ChatGPTBrowserController extends GeminiBrowserController {
         this.submittedInCurrentChat.add(promptHash);
         if (options?.idempotencyKey) {
           this.completedIdempotencyKeys.add(dedupKey);
+          if (this.completedIdempotencyKeys.size > 500) {
+            const oldest = this.completedIdempotencyKeys.values().next().value;
+            if (oldest !== undefined) this.completedIdempotencyKeys.delete(oldest);
+          }
         }
 
         return initCount;

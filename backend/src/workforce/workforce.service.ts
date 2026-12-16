@@ -3436,6 +3436,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     const reviewerModel = reviewerInfo.model;
+    const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
       (b) => b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking'
     );
@@ -3610,7 +3611,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         // Safe retry: ONLY retry pre-submission transient errors; NEVER duplicate an already-submitted prompt.
         let rawReview = '';
         let lastReviewErr: any = null;
-        const proIdempotencyKey = `${job.id}:gemini_pro:batch:${batch.batchIndex}`;
+        const proIdempotencyKey = `${job.id}:${reviewRunId}:gemini_pro:batch:${batch.batchIndex}`;
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
             rawReview = await exec.enqueuePrompt(reviewPrompt, {
@@ -3958,7 +3959,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
               let rawFinalReview = '';
               let lastAttemptErr: any = null;
-              const batchIdempotencyKey = `${job.id}:chatgpt:batch:${batchSnapshotIndex}`;
+              const batchIdempotencyKey = `${job.id}:${reviewRunId}:chatgpt:batch:${batchSnapshotIndex}`;
               for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 try {
                   rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
