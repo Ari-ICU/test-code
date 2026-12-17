@@ -1,3 +1,4 @@
+import { atomicWrite } from '../jobs/checkpoints';
 import {
   BadRequestException,
   ConflictException,
@@ -144,6 +145,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   private activityLog: WorkforceActivityEntry[] = [];
   private inFlightBatches = new Set<string>();
   private cancelledJobs = new Set<string>();
+  private reviewQueue = Promise.resolve();
+  private readonly reviewSignals = new Map<string, AbortController>();
   private activeJobRuns = new Set<string>();
 
   constructor(
@@ -160,6 +163,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     };
     this.syncTranslatorPoolFromAccounts();
     this.loadPersistedJobStatesFromDisk();
+    this.translationService.reviewing = id => this.activeJobRuns.has(id);
+    this.translationService.onStop = id => {
+      if (this.activeJobRuns.has(id)) this.cancelJobWorkforce(id);
+    };
     this.translationService.onJobProgressListeners.push((job: any) => this.syncFromTranslationJob(job));
     this.translationService.onJobsClearedListeners.push(() => this.clearAllJobStates());
     if (this.translationService && typeof this.translationService === 'object') {
@@ -790,6 +797,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   public onModuleDestroy() {
+    for (const id of this.activeJobRuns) this.cancelJobWorkforce(id);
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
       this.startupTimer = null;
@@ -1086,7 +1094,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (job.status === 'cancelled') {
+    if (job.status === 'cancelled' || job.status === 'paused') {
       const nowIso = new Date().toISOString();
       for (const w of this.translatorWorkers) {
         if (w.status === 'WORKING') {
@@ -1203,12 +1211,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
   private persistJobState(state: JobWorkforceState) {
     state.updatedAt = new Date().toISOString();
+    state.cuesVersion = this.translationService.getJob(state.jobId)?.cuesVersion;
+    atomicWrite(this.getJobStatePath(state.jobId), JSON.stringify(state));
     this.jobStates.set(state.jobId, state);
-    try {
-      const p = this.getJobStatePath(state.jobId);
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, JSON.stringify(state, null, 2), 'utf8');
-    } catch (_) {}
   }
 
   private loadPersistedJobStatesFromDisk() {
@@ -1220,7 +1225,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         if (!fs.existsSync(p)) continue;
         try {
           const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as JobWorkforceState;
-          if (parsed && parsed.jobId) {
+          if (parsed?.jobId === entry.name && Array.isArray(parsed.batches)) {
+            const job = this.translationService.getJob(parsed.jobId);
+            if (fs.existsSync(path.join(this.jobsDataDir, entry.name, 'job.json')) && !job) continue;
+            if (parsed.approvalStatus === 'in_progress') {
+              parsed.approvalStatus = 'pending';
+              parsed.workflowStage = 'PARTIAL';
+              parsed.warnings = [...(parsed.warnings || []), 'Interrupted. Retry to resume incomplete reviews.'];
+            }
             this.jobStates.set(parsed.jobId, parsed);
           }
         } catch (_) {}
@@ -2736,6 +2748,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   public cancelJobWorkforce(jobId: string) {
+    this.reviewSignals.get(jobId)?.abort();
     this.cancelledJobs.add(jobId);
     const st = this.jobStates.get(jobId);
     if (st) {
@@ -2968,15 +2981,24 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.activeJobRuns.add(jobId);
     this.cancelledJobs.delete(jobId);
-    this.activeJobId = jobId;
-
+    const previous = this.reviewQueue;
+    let release: () => void;
+    this.reviewQueue = new Promise<void>(done => { release = done; });
+    const controller = new AbortController();
+    this.reviewSignals.set(jobId, controller);
     const exec = options.executorOverride || this.getDefaultExecutor();
     const useLiveChatGpt =
       options.enableChatGptQa !== undefined ? Boolean(options.enableChatGptQa) : !options.executorOverride;
     const allowGeminiOnlyCompletion = options.allowGeminiOnlyCompletion !== false;
 
     try {
+      // A shared reviewer tab can only serve one job at a time. Within the
+      // job each free translator and the two review rooms still run in parallel.
+      await previous;
+      controller.signal.throwIfAborted();
+      this.activeJobId = jobId;
       const verification = await this.verifyModels(true, options.executorOverride);
+      controller.signal.throwIfAborted();
       if (!verification.translator.available || !verification.translator.model) {
         throw new BadRequestException(verification.translator.reason || 'Gemini Translator is not connected');
       }
@@ -2986,7 +3008,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         ensureStableCueIdentity(job.cues[ci], ci + 1);
       }
 
-      const existingState = this.jobStates.get(jobId);
+      const prior = this.jobStates.get(jobId);
+      const existingState = prior?.cuesVersion === job.cuesVersion ? prior : undefined;
       const batches =
         options.retryOnlyFailed && existingState && existingState.batches.length > 0
           ? existingState.batches
@@ -2995,6 +3018,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const state: JobWorkforceState = {
         jobId,
         fileName: job.fileName || jobId,
+        startedAt: new Date().toISOString(),
         approvalStatus: 'in_progress',
         workflowStage: 'RUNNING',
         stageStates: this.createInitialStageStates(),
@@ -3067,7 +3091,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       ) => {
         if (this.cancelledJobs.has(jobId)) return;
 
-        if (options.retryOnlyFailed && batch.stage === 'approved') {
+        if (options.retryOnlyFailed && batch.stage === 'approved' && (!useLiveChatGpt || batch.reviewedByChatGpt)) {
           totalTranslated += batch.translatedCount;
           completedBatchesCount++;
           return;
@@ -3080,7 +3104,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         try {
           const slice = job.cues.slice(batch.startCueIndex, batch.endCueIndex + 1);
           const allAlreadyTranslated =
-            options.skipTranslationIfPresent && slice.every((c: any) => Boolean((c.translatedText || '').trim()));
+            (options.skipTranslationIfPresent || options.retryOnlyFailed || slice.every(c => c.humanApproved || c.locked)) && slice.every((c: any) => Boolean((c.translatedText || '').trim()));
 
           batch.stage = 'translating';
           batch.lastError = null;
@@ -3125,22 +3149,30 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               `Return ONLY numbered lines [1]..[${slice.length}] in clean Khmer Unicode.`;
 
             const rawReply = await exec.enqueuePrompt(prompt, {
+              signal: controller.signal,
+              newChat: true,
               model: batchModel,
               ...(assignedWorker ? { accountId: assignedWorker.accountId } : {}),
               statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
             });
-            const parsedMap = parseBatchTranslationResponse(rawReply, slice.length);
+            controller.signal.throwIfAborted();
+            const parsedMap = parseBatchTranslationResponse(rawReply, slice, { strict: true });
+            if (Object.keys(parsedMap).length !== slice.length || slice.some((_,i) => !parsedMap[i+1])) {
+              throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
+            }
 
             let batchOk = 0;
             for (let i = 0; i < slice.length; i++) {
               const translated = cleanTranslatedSubtitleText(parsedMap[i + 1] || '', 'km');
-              if (translated) {
+              if (slice[i].humanApproved || slice[i].locked) {
+                batchOk++;
+              } else if (translated) {
                 job.cues[batch.startCueIndex + i].translatedText = translated;
                 batchOk++;
               }
             }
-            if (batchOk === 0) {
-              throw new Error(`Translator returned 0 valid Khmer lines for batch #${batch.batchIndex + 1}`);
+            if (batchOk !== slice.length) {
+              throw new Error(`Translator returned incomplete Khmer lines for batch #${batch.batchIndex + 1}`);
             }
             batch.translatedCount = batchOk;
             totalTranslated += batchOk;
@@ -3403,7 +3435,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       }
       return state;
     } finally {
+      controller.abort();
+      this.reviewSignals.delete(jobId);
       this.activeJobRuns.delete(jobId);
+      release();
     }
   }
 
@@ -3615,6 +3650,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
             rawReview = await exec.enqueuePrompt(reviewPrompt, {
+              signal: this.reviewSignals.get(job.id)?.signal,
               model: reviewerModel,
               accountId: 'acc_primary',
               newChat: true,
@@ -3651,6 +3687,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             await new Promise((r) => setTimeout(r, 2000));
           }
         }
+        if (this.cancelledJobs.has(job.id)) break;
         if (lastReviewErr) throw lastReviewErr;
 
         const expectedIds = batchPayload.map((x: any) => x.id);
@@ -3963,6 +4000,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 try {
                   rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
+                    signal: this.reviewSignals.get(job.id)?.signal,
                     ...(observedChatGptModel ? { model: observedChatGptModel } : {}),
                     accountId: chatGptWorker.id,
                     newChat: true,
@@ -4034,6 +4072,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   throw attemptErr;
                 }
               }
+              if (this.cancelledJobs.has(job.id)) return;
               if (lastAttemptErr) throw lastAttemptErr;
               this.activeChatGptAccountId = null;
 
@@ -4217,6 +4256,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 }
               }
 
+              batch.reviewedByChatGpt = cgBatchMissing === 0;
               cgCompletedBatches++;
               cgApprovedTotal += cgBatchApproved;
               cgRejectedTotal += cgBatchRejected;
@@ -4454,6 +4494,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(check.error || 'Timestamp proposal failed deterministic validation');
     }
 
+    if (cue.locked || cue.humanApproved || cue.startMs !== prop.originalStartMs || cue.endMs !== prop.originalEndMs)
+      throw new ConflictException('Protected cue or outdated timing proposal.');
     cue.startMs = prop.proposedStartMs;
     cue.endMs = prop.proposedEndMs;
     cue.startTime = formatMsToSrtTime(prop.proposedStartMs);

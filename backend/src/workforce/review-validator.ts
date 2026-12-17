@@ -647,7 +647,7 @@ export function recordAgentSuggestion(
     timestamp: nowIso
   });
 
-  if (cue.humanApproved) {
+  if (cue.humanApproved || cue.locked) {
     return { applied: false, blockedByHumanApproval: true };
   }
 

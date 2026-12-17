@@ -897,6 +897,7 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 
     this.inFlightPromptHashes.add(promptHash);
     this.inFlightPromptHashes.add(dedupKey);
+    options.signal?.throwIfAborted();
     let promptSubmitted = false;
 
     try {

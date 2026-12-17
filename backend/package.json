@@ -7,7 +7,7 @@
     "dev": "ts-node -T src/main.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node test/test_parser.js && node --test test/workforce-chatgpt.test.js && node --test test/workforce-status-sync.test.js && ts-node -T test/test_security_and_qa.ts && ts-node -T test/test_phase1_security.ts && ts-node -T test/test_phase2_cue_validation.ts && ts-node -T test/test_phase4_router_ws_chatgpt.ts && ts-node -T test/test_phase6_low_priority.ts && ts-node -T test/test_workforce.ts && ts-node -T test/test_account_detection.ts",
+    "test": "node test/isolated-suite.js",
     "test:parser": "node test/test_parser.js",
     "test:chatgpt": "node --test test/workforce-chatgpt.test.js",
     "test:status-sync": "node --test test/workforce-status-sync.test.js",
@@ -18,7 +18,8 @@
     "test:phase6": "ts-node -T test/test_phase6_low_priority.ts",
     "test:workforce": "ts-node -T test/test_workforce.ts",
     "test:detection": "ts-node -T test/test_account_detection.ts",
-    "setup:voxcpm": "python3.13 -m venv .venv-voxcpm && .venv-voxcpm/bin/python -m pip install -U pip && .venv-voxcpm/bin/python -m pip install mlx-audio soundfile && HF_HUB_DISABLE_XET=1 .venv-voxcpm/bin/hf download mlx-community/VoxCPM2-8bit"
+    "setup:voxcpm": "python3.13 -m venv .venv-voxcpm && .venv-voxcpm/bin/python -m pip install -U pip && .venv-voxcpm/bin/python -m pip install mlx-audio soundfile && HF_HUB_DISABLE_XET=1 .venv-voxcpm/bin/hf download mlx-community/VoxCPM2-8bit",
+    "test:local": "ts-node -T test/test_studio_v2.ts && node test/test_parser.js && node --test test/workforce-chatgpt.test.js && node --test test/workforce-status-sync.test.js && ts-node -T test/test_security_and_qa.ts && ts-node -T test/test_phase1_security.ts && ts-node -T test/test_phase2_cue_validation.ts && ts-node -T test/test_phase4_router_ws_chatgpt.ts && ts-node -T test/test_phase6_low_priority.ts && ts-node -T test/test_workforce.ts && ts-node -T test/test_account_detection.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",
@@ -33,4 +34,3 @@
     "typescript": "^5.7.2"
   }
 }
-

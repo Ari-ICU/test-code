@@ -154,6 +154,7 @@ export interface BatchRecord {
   endCueIndex: number;
   cueIds: number[];
   stage: BatchStage;
+  reviewedByChatGpt?: boolean;
   translatedCount: number;
   approvedCount: number;
   rejectedCount: number;
@@ -208,6 +209,8 @@ export interface TranslationQaFinding {
   subtitleId?: number;
   severity: 'error' | 'warning';
   category: string;
+  errorCategory?: string;
+  confidence?: number | null;
   agent?: 'gemini_pro_reviewer' | 'chatgpt_reviewer' | 'deterministic_qa' | 'human';
   message: string;
   originalChinese: string;
@@ -272,6 +275,8 @@ export interface MissingReviewSummary {
 export interface JobWorkforceState {
   jobId: string;
   fileName: string;
+  cuesVersion?: number;
+  startedAt?: string;
   approvalStatus: 'pending' | 'in_progress' | 'changes_requested' | 'approved' | 'failed' | 'cancelled';
   workflowStage?: WorkflowStageStatus;
   stageStates?: WorkflowStageStates;

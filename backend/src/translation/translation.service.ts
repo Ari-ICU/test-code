@@ -1,3 +1,4 @@
+import { Checkpoints, sourceVersion, atomicWrite } from '../jobs/checkpoints';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -84,15 +85,10 @@ export class TranslationService {
   private readonly muxInFlight = new Map<string, Promise<any>>();
   private readonly sfxInFlight = new Map<string, Promise<string | null>>();
 
-  private clearDirectoryContents(dirPath: string, predicate?: (name: string) => boolean) {
-    if (!fs.existsSync(dirPath)) return;
-    for (const entry of fs.readdirSync(dirPath)) {
-      if (predicate && !predicate(entry)) continue;
-      try {
-        fs.rmSync(path.join(dirPath, entry), { recursive: true, force: true });
-      } catch (_) {}
-    }
-  }
+  readonly checkpoints = new Checkpoints(this.rootDir);
+  private readonly running = new Set<string>();
+  onStop?: (id: string) => void;
+  reviewing?: (id: string) => boolean;
 
   constructor(
     private readonly browserService: BrowserService,
@@ -101,6 +97,9 @@ export class TranslationService {
     fs.mkdirSync(this.uploadsDir, { recursive: true });
     fs.mkdirSync(this.outputsDir, { recursive: true });
     fs.mkdirSync(this.ttsCacheDir, { recursive: true });
+    for (const job of this.checkpoints.load(msg => this.wsHub.addLog('system', 'warn', msg))) {
+      this.activeJobs.set(job.id, job);
+    }
   }
 
   getLanguages() {
@@ -133,7 +132,9 @@ export class TranslationService {
     const safeFileName = validateSimpleFileName(path.basename(fileName));
     const baseName = path.basename(safeFileName, path.extname(safeFileName));
     const lang = ((targetLanguage || 'km').trim() || 'km').replace(/[^a-zA-Z0-9_-]/g, '');
-    const srtFileName = `${baseName}.${lang}.srt`;
+    const latest = [...this.activeJobs.values()].reverse().find(j =>
+      j.fileName === safeFileName && j.targetLanguage === lang && j.status === 'completed' && j.outputs?.srtPath);
+    const srtFileName = latest ? path.basename(latest.outputs.srtPath) : `${baseName}.${lang}.srt`;
     const srtPath = assertSafePath(path.join(this.outputsDir, srtFileName), [this.outputsDir], {
       label: 'subtitle file'
     });
@@ -169,6 +170,7 @@ export class TranslationService {
     translationStyle?: string;
   }) {
     const targetLang = params.targetLanguage || 'km';
+    if (!/^[a-zA-Z_-]{1,20}$/.test(targetLang)) throw new BadRequestException('Invalid language');
     let rawSrt = params.srtContent ? String(params.srtContent) : '';
     let safeSrtPath: string | undefined;
     if (!rawSrt) {
@@ -219,6 +221,9 @@ export class TranslationService {
         throw new ConflictException('Stop the active translation before loading an SRT.');
       }
       const prevCues = Array.isArray(job.cues) ? job.cues : [];
+      if (this.reviewing?.(job.id) || prevCues.some(c => c.humanApproved || c.locked)) {
+        throw new ConflictException('Open the SRT as a new job to preserve reviewed cues.');
+      }
       const preserveSourceText = prevCues.length === normalizedCues.length;
       job.cues = normalizedCues.map((c: any, i: number) => ({
         ...c,
@@ -234,24 +239,10 @@ export class TranslationService {
       const baseName = path.basename(job.fileName, path.extname(job.fileName));
       const srtFileName = `${baseName}.${job.targetLanguage || targetLang}.srt`;
       const srtOutputPath = job.outputs?.srtPath || path.join(this.outputsDir, srtFileName);
-      // Automatic pre-export Quality Control & deterministic cleanup (preserving stable IDs)
-      const repaired = autoRepairCuesForExport(job.cues, {
-        targetLanguage: job.targetLanguage || 'km',
-        protectedIds: this.collectProtectedCueIds(job.id)
-      });
-      job.cues = repaired.cues;
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
         episodeGlossary: job.episodeGlossary || ''
       });
-      if (repaired.fixesApplied.length > 0) {
-        this.wsHub.addLog(
-          'system',
-          'info',
-          `Auto-QC applied ${repaired.fixesApplied.length} timing/dedup fix(es); QC score: ${job.qualityReport.score}/100`
-        );
-      }
-
       fs.writeFileSync(
         srtOutputPath,
         formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
@@ -295,7 +286,8 @@ export class TranslationService {
     const fileName = params.fileName || path.basename(params.filePath);
     const baseName = path.basename(fileName, path.extname(fileName));
     const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-    const srtFileName = `${baseName}.${targetLang}.srt`;
+    const id = 'job_' + crypto.randomUUID();
+    const srtFileName = `${baseName}.${id}.${targetLang}.srt`;
     const srtOutputPath = path.join(this.outputsDir, srtFileName);
 
     if (params.srtContent || !params.srtPath || path.resolve(params.srtPath) !== path.resolve(srtOutputPath)) {
@@ -322,7 +314,7 @@ export class TranslationService {
 
     const inputType = this.isVideoExtension(params.filePath) ? 'video' : 'subtitle';
     const job: any = {
-      id: `job_${Date.now()}`,
+      id, workDir: path.join(this.checkpoints.folder(id), 'media'),
       fileName,
       filePath: params.filePath,
       inputType,
@@ -402,29 +394,12 @@ export class TranslationService {
     forceAudioMode?: boolean;
     audioChunkDurationSec?: number;
   }) {
-    // 1. Cancel and abort ANY currently active running jobs so they do not collide on Chrome CDP
-    for (const [, existingJob] of this.activeJobs.entries()) {
-      if (existingJob.status === 'running' || existingJob.status === 'starting') {
-        try {
-          existingJob.abortController?.abort();
-          existingJob.status = 'cancelled';
-          existingJob.phase = 'cancelled';
-          existingJob.message = 'Superseded by new translation job';
-          this.wsHub.addLog('system', 'warn', `Stopped previous job ${existingJob.fileName} to start new job`);
-          this.broadcastJob(existingJob);
-        } catch (_) {}
-      }
-    }
-
-    // 2. Clear browser queue across all accounts
-    const poolRouter = this.browserService.getPoolRouter();
-    if (poolRouter?.clearQueue) {
-      poolRouter.clearQueue('Superseded by new job');
-    }
-
+    const id = 'job_' + crypto.randomUUID();
+    if (!/^[a-zA-Z_-]{1,20}$/.test(params.targetLanguage || 'km')) throw new BadRequestException('Invalid language');
     const inputType = this.isVideoExtension(params.fileName) ? 'video' : 'subtitle';
     const job: any = {
-      id: `job_${Date.now()}`,
+      id, workDir: path.join(this.checkpoints.folder(id), 'media'),
+      sourceVersion: sourceVersion(params.filePath),
       fileName: params.fileName,
       filePath: params.filePath,
       inputType,
@@ -432,7 +407,7 @@ export class TranslationService {
       translationStyle: params.translationStyle || 'modern',
       movieContext: params.movieContext || '',
       model: params.model || 'gemini-2.5-flash',
-      batchSize: Number(params.batchSize) || 25,
+      batchSize: Math.max(1, Math.min(100, Math.floor(Number(params.batchSize) || 25))),
       videoMode: params.videoMode || (params.forceAudioMode ? 'audio' : 'auto'),
       forceAudioMode: Boolean(params.forceAudioMode),
       audioChunkDurationSec: Number(params.audioChunkDurationSec) || 150,
@@ -449,14 +424,39 @@ export class TranslationService {
       'info',
       `Starting translation job for ${params.fileName} (${inputType}, target: ${params.targetLanguage || 'km'})`
     );
-    this.runTranslationJob(job);
+    this.startRun(job);
     return job;
   }
 
-  private async runTranslationJob(job: any) {
+  private startRun(job: any) {
+    this.checkpoints.save(job);
     this.activeJobs.set(job.id, job);
-    this.broadcastJob(job);
+    this.running.add(job.id);
+    void this.runTranslationJob(job).catch(() => {
+      job.status = 'error';
+      job.message = 'Failed to save translation progress. Check disk space and permissions.';
+      this.wsHub.addLog('system', 'error', job.message);
+    }).finally(() => this.running.delete(job.id));
+  }
 
+  resumeJob(id: string) {
+    const job = this.getJob(id);
+    if (!job || !['paused', 'error', 'cancelled'].includes(job.status) || this.running.has(id) || this.reviewing?.(id))
+      throw new ConflictException('Wait for this job to stop before resuming.');
+    if (!job.sourceVersion || !fs.existsSync(job.filePath) || sourceVersion(job.filePath) !== job.sourceVersion)
+      throw new ConflictException('Source missing or changed. Start a separate job.');
+    if (job.cues.some(c => c.humanApproved || c.locked))
+      throw new ConflictException('Resume review instead to preserve protected subtitles.');
+    job.abortController = new AbortController();
+    job.status = 'running';
+    job.message = 'Resuming saved work';
+    this.startRun(job);
+    return {jobId:id, status:job.status};
+  }
+
+  private async runTranslationJob(job: any) {
+    this.broadcastJob(job);
+    const signal = job.abortController.signal;
     try {
       if (this.browserService.getStatus().status === 'disconnected') {
         this.wsHub.addLog('browser', 'info', 'Browser is not open, auto-launching Chrome...');
@@ -464,7 +464,7 @@ export class TranslationService {
       }
 
       const baseName = path.basename(job.fileName, path.extname(job.fileName));
-      const srtFileName = `${baseName}.${job.targetLanguage}.srt`;
+      const srtFileName = `${baseName}.${job.id}.${job.targetLanguage}.srt`;
       const srtOutputPath = path.join(this.outputsDir, srtFileName);
 
       job.cuesVersion = job.cuesVersion || 0;
@@ -489,7 +489,9 @@ export class TranslationService {
             videoMode: job.videoMode,
             forceAudioMode: job.forceAudioMode,
             audioChunkDurationSec: job.audioChunkDurationSec,
-            clearChunkCache: true,
+            workDir: job.workDir,
+            resumeCues: job.cues,
+            clearChunkCache: false,
             startFreshChat: true,
             signal: job.abortController.signal,
             onIntermediateSave: (currentCues: any[]) => {
@@ -502,6 +504,7 @@ export class TranslationService {
               } catch (_) {}
             },
             onProgress: (prog: any) => {
+              signal.throwIfAborted();
               job.phase = prog.phase;
               job.percent = prog.percent ?? job.percent;
               job.message = prog.message || job.message;
@@ -521,12 +524,13 @@ export class TranslationService {
           }
         );
 
+        signal.throwIfAborted();
         job.cues = result.cues;
         job.modeUsed = result.mode;
         job.workDir = result.workDir;
       } else {
         const rawContent = fs.readFileSync(job.filePath, 'utf8');
-        const cues = parseSubtitles(rawContent);
+        const cues = job.cues?.length ? job.cues : parseSubtitles(rawContent);
         if (cues.length === 0) {
           throw new Error('No valid subtitle lines found in the file.');
         }
@@ -534,6 +538,7 @@ export class TranslationService {
         this.wsHub.addLog('system', 'info', `Parsed ${cues.length} subtitle cues from ${job.fileName}`);
 
         await translateSubtitleCuesViaBrowser(cues, poolRouter, {
+          workDir: job.workDir,
           targetLanguage: job.targetLanguage,
           translationStyle: job.translationStyle || 'modern',
           movieContext: job.movieContext,
@@ -542,6 +547,7 @@ export class TranslationService {
           startFreshChat: true,
           signal: job.abortController.signal,
           onProgress: (prog: any) => {
+            signal.throwIfAborted();
             job.phase = prog.phase;
             job.percent = prog.percent ?? job.percent;
             job.message = prog.message || job.message;
@@ -554,24 +560,11 @@ export class TranslationService {
         });
       }
 
-      // Automatic pre-export Quality Control & deterministic cleanup (preserving stable IDs)
-      const repaired = autoRepairCuesForExport(job.cues, {
-        targetLanguage: job.targetLanguage || 'km',
-        protectedIds: this.collectProtectedCueIds(job.id)
-      });
-      job.cues = repaired.cues;
+      signal.throwIfAborted();
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
         episodeGlossary: job.episodeGlossary || ''
       });
-      if (repaired.fixesApplied.length > 0) {
-        this.wsHub.addLog(
-          'system',
-          'info',
-          `Auto-QC applied ${repaired.fixesApplied.length} timing/dedup fix(es); QC score: ${job.qualityReport.score}/100`
-        );
-      }
-
       fs.writeFileSync(
         srtOutputPath,
         formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
@@ -592,14 +585,7 @@ export class TranslationService {
       this.wsHub.addLog('system', 'success', `Job finished: ${job.cues.length} subtitles saved to ${srtFileName}`);
       this.broadcastJob(job);
     } catch (err: any) {
-      if (job.abortController?.signal?.aborted) {
-        job.status = 'cancelled';
-        job.phase = 'cancelled';
-        job.message = 'Job was cancelled.';
-        this.wsHub.addLog('system', 'warn', `Job ${job.fileName} cancelled.`);
-        this.broadcastJob(job);
-        return;
-      }
+      if (signal.aborted) return;
       try {
         job.abortController?.abort();
       } catch (_) {}
@@ -612,9 +598,12 @@ export class TranslationService {
   }
 
   broadcastJob(job: any) {
+    if (job.archived) return;
+    if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
     const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
       id: safe.id,
+      cuesVersion: job.cuesVersion,
       status: safe.status,
       phase: safe.phase,
       percent: safe.percent,
@@ -635,46 +624,36 @@ export class TranslationService {
     }
   }
 
-  cancelJob(jobId: string) {
+  cancelJob(jobId: string, pause = false) {
     const job = this.activeJobs.get(jobId);
     if (!job) return null;
-    try {
-      job.abortController?.abort();
-    } catch (_) {}
-    job.status = 'cancelled';
-    job.phase = 'cancelled';
-    job.message = 'Job cancelled by user.';
-    const router = this.browserService.getPoolRouter();
-    if (router?.clearQueue) {
-      router.clearQueue('Job cancelled by user');
-    }
-    this.wsHub.addLog('system', 'warn', `Job ${job.fileName} cancelled by user`);
+    this.onStop?.(jobId);
+    if (job.status === 'completed') return job;
+    job.abortController?.abort();
+    job.status = job.phase = pause ? 'paused' : 'cancelled';
+    job.message = pause ? 'Paused by user' : 'Cancelled by user';
     this.broadcastJob(job);
     return job;
   }
 
+  onModuleDestroy() {
+    for (const job of this.activeJobs.values()) {
+      if (job.status === 'running') this.cancelJob(job.id, true);
+    }
+  }
+
   clearJobs() {
-    for (const [, job] of this.activeJobs.entries()) {
-      try {
-        job.abortController?.abort();
-      } catch (_) {}
+    for (const job of this.activeJobs.values()) {
+      job.abortController?.abort();
+      this.onStop?.(job.id);
+      this.checkpoints.save({...job, archived: true});
+      job.archived = true;
     }
     this.activeJobs.clear();
     this.ttsMemCache.clear();
     this.muxInFlight.clear();
     this.sfxInFlight.clear();
 
-    // Remove temporary per-job working artifacts while keeping finalized outputs intact
-    this.clearDirectoryContents(this.uploadsDir);
-    this.clearDirectoryContents(this.ttsCacheDir);
-    this.clearDirectoryContents(path.join(this.rootDir, 'backend', 'data', 'jobs'));
-    this.clearDirectoryContents(path.join(this.rootDir, 'data', 'jobs'));
-    this.clearDirectoryContents(this.outputsDir, (name) => /\.tmp_/i.test(name));
-
-    const router = this.browserService.getPoolRouter();
-    if (router?.clearQueue) {
-      router.clearQueue('Cleared all jobs');
-    }
     for (const listener of this.onJobsClearedListeners) {
       try {
         listener();
@@ -735,6 +714,13 @@ export class TranslationService {
     job.cues = cues.map((c: any, idx: number) => {
       const stableId = validatedIds[idx];
       const existing = existingById.get(stableId);
+      if (existing?.locked || existing?.humanApproved) {
+        if ((c.translatedText !== undefined && c.translatedText !== (existing.approvedCorrection ?? existing.translatedText))
+            || c.startMs !== existing.startMs || c.endMs !== existing.endMs || c.text !== existing.text) {
+          throw new ConflictException('Protected subtitle #' + stableId + ' cannot be changed.');
+        }
+        return existing;
+      }
       const cleanedTranslated =
         typeof c.translatedText === 'string' && c.translatedText.length > 0
           ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
@@ -830,7 +816,7 @@ export class TranslationService {
       job.lastClientRevision = options.revision;
     }
     job.cuesVersion = (job.cuesVersion || 0) + 1;
-    job.exportState = undefined;
+    this.invalidateOutputs(job);
     if (job.outputs?.srtPath) {
       fs.writeFileSync(
         job.outputs.srtPath,
@@ -842,6 +828,14 @@ export class TranslationService {
     this.wsHub.addLog('system', 'info', `Updated ${cues.length} subtitle cues inline`);
     this.broadcastJob(job);
     return job;
+  }
+
+  invalidateOutputs(job: any) {
+    job.exportState = job.muxedFiles = job.qualityReport = job.sfxPath = undefined;
+    if (job.outputs) {
+      const {srtPath, srtUrl} = job.outputs;
+      job.outputs = {srtPath, srtUrl, srtStage:'draft'};
+    }
   }
 
   async alignJobWithVoice(jobId: string, force = false) {
@@ -987,11 +981,12 @@ export class TranslationService {
     const suffix = bilingual ? `${targetLang}.bilingual` : targetLang;
     const fileName = mode === 'final' ? `${baseName}.${suffix}.final.srt` : `${baseName}.${suffix}.srt`;
     fs.mkdirSync(this.outputsDir, { recursive: true });
-    const srtPath = assertSafePath(path.join(this.outputsDir, fileName), [this.outputsDir], {
+    const diskName = job.id + '.' + fileName;
+    const srtPath = assertSafePath(path.join(this.outputsDir, diskName), [this.outputsDir], {
       label: 'SRT export file'
     });
-    fs.writeFileSync(srtPath, content, 'utf8');
-    const srtUrl = `/outputs/${encodeURIComponent(fileName)}`;
+    atomicWrite(srtPath, content);
+    const srtUrl = `/outputs/${encodeURIComponent(diskName)}`;
 
     job.outputs = {
       ...(job.outputs || {}),
@@ -1004,6 +999,7 @@ export class TranslationService {
           })
     };
 
+    this.checkpoints.save(job);
     return {
       ok: true,
       mode,
@@ -1559,7 +1555,7 @@ export class TranslationService {
     const targetLang = job.targetLanguage || 'km';
     const ext = format === 'mp4' ? '.mp4' : '.mkv';
     const suffix = burn ? (bilingual ? `${targetLang}.bilingual.subtitled` : `${targetLang}.subtitled`) : `${targetLang}.softsub`;
-    const outVideoName = `${baseName}.${suffix}${ext}`;
+    const outVideoName = `${baseName}.${job.id}.${job.cuesVersion || 0}.${suffix}${ext}`;
     const outVideoPath = path.join(this.outputsDir, outVideoName);
     const cacheKey = `${format}_${burn ? (coverHardsubs ? 'burn_cover' : 'burn') : 'soft'}${bilingual ? '_bi' : ''}${voiceover ? '_vo_cloned_sfx' : ''}`;
     const videoUrl = `/outputs/${encodeURIComponent(outVideoName)}`;
@@ -1655,14 +1651,6 @@ export class TranslationService {
               broadcastProgress('processing', 2, 'Removing original speaker voice & saving sound effects...');
               sfxAudioPath = await this.ensureSfxTrack(jobId).catch(() => null);
             }
-            // Pre-export automated Quality Control & deterministic timing/dedup repair (preserving stable IDs)
-            const qcRepair = autoRepairCuesForExport(job.cues, {
-              targetLanguage: targetLang,
-              protectedIds: this.collectProtectedCueIds(jobId)
-            });
-            if (qcRepair.fixesApplied.length > 0) {
-              job.cues = qcRepair.cues;
-            }
             job.qualityReport = runFullQualityControl(job.cues, {
               targetLanguage: targetLang,
               episodeGlossary: job.episodeGlossary || ''
@@ -1695,6 +1683,7 @@ export class TranslationService {
             this.wsHub.addLog('ffmpeg', 'success', `Video muxing complete: ${outVideoName}`);
           }
 
+          if (currentCuesVersion !== (job.cuesVersion || 0)) throw new ConflictException('Subtitles changed during export.');
           job.muxedFiles = job.muxedFiles || {};
           job.muxedFiles[cacheKey] = {
             filePath: outVideoPath,

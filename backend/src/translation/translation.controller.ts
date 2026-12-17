@@ -268,6 +268,18 @@ export class TranslationController {
     return { status: 'cancelled' };
   }
 
+  @Post(':jobId/pause')
+  pause(@Param('jobId') id: string) {
+    const job = this.translationService.cancelJob(validateJobId(id), true);
+    if (!job) throw new NotFoundException('Job not found');
+    return {status:job.status};
+  }
+
+  @Post(':jobId/resume')
+  resume(@Param('jobId') id: string) {
+    return this.translationService.resumeJob(validateJobId(id));
+  }
+
   @Post(':jobId/restart')
   restartJob(@Param('jobId') jobId: string, @Body() body?: any) {
     const safeId = validateJobId(jobId);

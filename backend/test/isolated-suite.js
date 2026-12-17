@@ -1,0 +1,21 @@
+// Integration fixtures resolve paths relative to __dirname. Give them a fresh
+// data tree, with no access through those paths to real jobs or Chrome profiles.
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'studio-suite-'));
+const backend = path.join(root, 'backend');
+const source = path.resolve(__dirname, '..');
+try {
+  fs.mkdirSync(backend); fs.cpSync(path.join(source, '..', 'examples'), path.join(root, 'examples'), {recursive:true});
+  for (const item of ['src', 'test', 'package.json', 'tsconfig.json', 'scripts']) {
+    fs.cpSync(path.join(source, item), path.join(backend, item), {recursive: true});
+  }
+  fs.symlinkSync(path.join(source, 'node_modules'), path.join(backend, 'node_modules'), 'dir');
+  const run = spawnSync('npm', ['run', 'test:local'], {
+    cwd: backend, stdio: 'inherit', env: {...process.env, STUDIO_DISABLE_AUTO_MONITOR: 'true'}
+  });
+  process.exitCode = run.status ?? 1;
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

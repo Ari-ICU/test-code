@@ -905,6 +905,10 @@ function selectTranslatorWorkers(geminiBrowser) {
 /**
  * Helper to retry a browser prompt up to maxAttempts times on transient failure
  */
+function requiresManualRetry(error) {
+  return !!error?.promptSubmitted || /captcha|challenge|verification|sign[ -]?in|login|quota|cooldown|rate.?limit|too many requests|timed? ?out|session expired|duplicate prompt/i.test(error?.message);
+}
+
 async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxAttempts = 3) {
   let lastErr;
   const workers = selectTranslatorWorkers(geminiBrowser);
@@ -927,6 +931,7 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
       }
       return await geminiBrowser.enqueuePrompt(prompt, currentOptions);
     } catch (err) {
+      if (requiresManualRetry(err)) throw err;
       lastErr = err;
       if (promptOptions.signal?.aborted) {
         throw new Error('Translation job cancelled by user');
@@ -962,6 +967,10 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
       const b = nextBatchIndex++;
       const startIdx = b * batchSize;
       const batchCues = cues.slice(startIdx, startIdx + batchSize);
+      if (options.phaseName === 'translating_subtitles' && batchCues.every(c => c.batchVerified && c.translatedText)) {
+        completedBatches++;
+        continue;
+      }
       const previousCues = cues.slice(Math.max(0, startIdx - 4), startIdx);
       const nextCues = cues.slice(startIdx + batchSize, startIdx + batchSize + 3);
 
@@ -991,6 +1000,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
         newChat: b === 0 ? Boolean(options.startFreshChat ?? true) : true,
         signal: options.signal,
         onStreamUpdate: (partialText) => {
+          if (options.signal?.aborted) return;
           const partialMap = parseBatchTranslationResponse(partialText, batchCues);
           let updated = false;
           for (const cue of batchCues) {
@@ -1017,10 +1027,15 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
         }
       });
 
-      const translatedMap = parseBatchTranslationResponse(responseText, batchCues);
+      options.signal?.throwIfAborted();
+      const translatedMap = parseBatchTranslationResponse(responseText, batchCues, {strict: true});
+      if (Object.keys(translatedMap).length !== batchCues.length || batchCues.some(c => !translatedMap[c.index]?.trim())) {
+        throw new Error('Batch ' + (b + 1) + ' has missing or unexpected subtitle IDs. Resume to retry.');
+      }
       for (const cue of batchCues) {
         if (translatedMap[cue.index]) {
           cue.translatedText = cleanTranslatedSubtitleText(translatedMap[cue.index], targetLang);
+          cue.batchVerified = !!cue.translatedText;
         }
       }
 
@@ -1062,7 +1077,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
     const bad = [];
     for (let i = 0; i < cues.length; i++) {
       const cue = cues[i];
-      cue.index = i + 1;
+      cue.index ??= i + 1;
       cue.translatedText = cleanTranslatedSubtitleText(cue.translatedText || '', targetLang);
       const chk = detectTranslationIssues(cue.text, cue.translatedText, targetLang);
       if (!chk.ok && !isLikelyOcrNoiseSegment(cue.text)) {
@@ -1136,7 +1151,9 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
             cues[c.index - 1].translatedText = cleanTranslatedSubtitleText(parsedMap[c.index], targetLang);
           }
         }
-      } catch (_) {}
+      } catch (err) {
+        if (options.signal?.aborted || requiresManualRetry(err)) throw err;
+      }
     }
 
     faultyIndices = collectFaultyIndices();
@@ -1144,12 +1161,11 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
 
   // Final deterministic fallback cleanup: never leave empty translatedText, missing timestamps, or leaked prefixes
   for (let i = 0; i < cues.length; i++) {
-    cues[i].index = i + 1;
+    cues[i].index ??= i + 1;
     if (typeof cues[i].startMs === 'number') {
       cues[i].startTime = formatMsToSrtTime(cues[i].startMs);
     }
     if (typeof cues[i].endMs === 'number') {
-      cues[i].endMs = Math.max((cues[i].startMs ?? 0) + 250, cues[i].endMs);
       cues[i].endTime = formatMsToSrtTime(cues[i].endMs);
     }
     const cleaned = cleanTranslatedSubtitleText(cues[i].translatedText || '', targetLang);
@@ -1380,10 +1396,12 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     });
 
     for (let s = 0; s < probe.subtitleStreams.length; s++) {
+      let started = false;
       try {
         const streamInfo = probe.subtitleStreams[s];
         const extractedSrtPath = path.join(workDir, `extracted_track_${s}.srt`);
-        const rawSrt = await extractEmbeddedSubtitle(videoPath, extractedSrtPath, s);
+        const rawSrt = fs.existsSync(extractedSrtPath) && fs.statSync(extractedSrtPath).size
+          ? fs.readFileSync(extractedSrtPath, 'utf8') : await extractEmbeddedSubtitle(videoPath, extractedSrtPath, s);
         const cues = parseSubtitles(rawSrt);
 
         if (cues.length > 0) {
@@ -1393,6 +1411,11 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             message: `Extracted ${cues.length} subtitle lines from embedded track #${s + 1} (${streamInfo.language} / ${streamInfo.title}). Auto-translating via Gemini...`
           });
 
+          started = true;
+          if (options.resumeCues?.length === cues.length && cues.every((c,i) =>
+            c.index === options.resumeCues[i].index && c.text === options.resumeCues[i].text)) {
+            cues.splice(0, cues.length, ...options.resumeCues);
+          }
           await translateSubtitleCuesViaBrowser(cues, geminiBrowser, {
             ...options,
             workDir,
@@ -1403,7 +1426,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           // Never blindly trust embedded subtitle timestamps: analyze actual speech (Whisper + Silero VAD)
           // and independently re-synchronize translated dialogue to spoken boundaries.
           let finalEmbeddedCues = cues;
-          if (options.alignToVoice !== false) {
+          if (options.alignToVoice === true) {
             try {
               onProgress({
                 phase: 'aligning_to_speech',
@@ -1427,7 +1450,9 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             workDir
           };
         }
-      } catch (_) {}
+      } catch (err) {
+        if (started || options.signal?.aborted) throw err;
+      }
     }
   }
 
@@ -1764,7 +1789,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           chunkCues = parseAnchorLockedChunkResponse(responseText, masterAnchors, targetLang);
           mediaLockedOk = chunkCues.length > 0;
         } catch (mediaErr) {
-          if (options.signal?.aborted) throw mediaErr;
+          if (options.signal?.aborted || requiresManualRetry(mediaErr)) throw mediaErr;
           // Fall back to text-only anchor translation if we already have OCR/Whisper anchor text
           const textAnchors = masterAnchors.filter((a) => a.text && a.text.trim());
           if (textAnchors.length > 0) {
@@ -1952,6 +1977,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         if (options.signal?.aborted) {
           throw new Error('Translation job cancelled by user');
         }
+        if (requiresManualRetry(err)) throw err;
         failedChunkMap.set(i, err);
         onProgress({
           phase: 'transcribing_media_chunk',
@@ -1992,6 +2018,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         if (options.signal?.aborted) {
           throw new Error('Translation job cancelled by user');
         }
+        if (requiresManualRetry(err)) throw err;
         failedChunkMap.set(chunkIdx, err);
       }
     }
