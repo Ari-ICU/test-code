@@ -2,6 +2,75 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { Transform } = require('stream');
+
+const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+const DEFAULT_MAX_CONCURRENT_UPLOADS = 2;
+const DEFAULT_MIN_FREE_DISK_BYTES = 512 * 1024 * 1024; // 512 MB
+
+let activeUploadCount = 0;
+
+class UploadError extends Error {
+  constructor(statusCode, message, code = 'UPLOAD_ERROR') {
+    super(message);
+    this.name = 'UploadError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+function parsePositiveIntEnv(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+function getUploadConfig(overrides = {}) {
+  const maxUploadBytes =
+    overrides.maxUploadBytes !== undefined
+      ? Number(overrides.maxUploadBytes)
+      : parsePositiveIntEnv(process.env.MAX_UPLOAD_BYTES, DEFAULT_MAX_UPLOAD_BYTES);
+  const maxConcurrentUploads =
+    overrides.maxConcurrentUploads !== undefined
+      ? Number(overrides.maxConcurrentUploads)
+      : Math.max(1, parsePositiveIntEnv(process.env.MAX_CONCURRENT_UPLOADS, DEFAULT_MAX_CONCURRENT_UPLOADS));
+  const minFreeDiskBytes =
+    overrides.minFreeDiskBytes !== undefined
+      ? Number(overrides.minFreeDiskBytes)
+      : parsePositiveIntEnv(process.env.MIN_FREE_DISK_BYTES, DEFAULT_MIN_FREE_DISK_BYTES);
+  return {
+    maxUploadBytes: Number.isFinite(maxUploadBytes) && maxUploadBytes > 0 ? maxUploadBytes : DEFAULT_MAX_UPLOAD_BYTES,
+    maxConcurrentUploads: Number.isFinite(maxConcurrentUploads) && maxConcurrentUploads >= 1 ? maxConcurrentUploads : DEFAULT_MAX_CONCURRENT_UPLOADS,
+    minFreeDiskBytes: Number.isFinite(minFreeDiskBytes) && minFreeDiskBytes >= 0 ? minFreeDiskBytes : DEFAULT_MIN_FREE_DISK_BYTES
+  };
+}
+
+function getActiveUploadCount() {
+  return activeUploadCount;
+}
+
+function resetUploadLimiterForTest() {
+  activeUploadCount = 0;
+}
+
+function checkAvailableDiskSpace(targetDir, requiredBytes) {
+  if (!requiredBytes || requiredBytes <= 0) return;
+  if (typeof fs.statfsSync !== 'function') return;
+  let statfs;
+  try {
+    statfs = fs.statfsSync(targetDir);
+  } catch (_) {
+    return;
+  }
+  const availableBytes = Number(statfs.bavail) * Number(statfs.bsize);
+  if (Number.isFinite(availableBytes) && availableBytes < requiredBytes) {
+    throw new UploadError(
+      507,
+      'Insufficient disk space available to accept this upload',
+      'INSUFFICIENT_DISK_SPACE'
+    );
+  }
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -43,46 +112,233 @@ function readJsonBody(req) {
 }
 
 /**
- * Stream raw file upload directly to disk via fs.createWriteStream.
- * Supports unlimited file sizes (4GB, 10GB, 50GB+) with near-zero RAM usage!
+ * Stream raw file upload directly to disk with configurable size limits,
+ * concurrency throttling, disk-space protection, collision-free temp files,
+ * atomic rename on completion, and guaranteed cleanup on abort or error.
  */
-function streamUploadToDisk(req, uploadsDir, originalName) {
+function streamUploadToDisk(req, uploadsDir, originalName, options = {}) {
   return new Promise((resolve, reject) => {
-    const safeName = (originalName || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const savedPath = path.join(uploadsDir, `${Date.now()}_${safeName}`);
-    const writeStream = fs.createWriteStream(savedPath);
+    const config = getUploadConfig(options);
+
+    // 1. Concurrency guard
+    if (activeUploadCount >= config.maxConcurrentUploads) {
+      return reject(
+        new UploadError(
+          429,
+          `Too many concurrent uploads (limit: ${config.maxConcurrentUploads}). Please wait and try again.`,
+          'TOO_MANY_CONCURRENT_UPLOADS'
+        )
+      );
+    }
+
+    // 2. Validate Content-Length header when provided
+    const rawContentLength = req?.headers?.['content-length'];
+    let declaredLength = null;
+    if (rawContentLength !== undefined && rawContentLength !== '') {
+      const parsedLen = Number(rawContentLength);
+      if (!Number.isFinite(parsedLen) || parsedLen < 0) {
+        return reject(new UploadError(400, 'Invalid Content-Length header', 'INVALID_CONTENT_LENGTH'));
+      }
+      declaredLength = Math.floor(parsedLen);
+      if (declaredLength > config.maxUploadBytes) {
+        return reject(
+          new UploadError(
+            413,
+            `Upload exceeds maximum allowed size (${config.maxUploadBytes} bytes)`,
+            'PAYLOAD_TOO_LARGE'
+          )
+        );
+      }
+    }
+
+    // 3. Ensure target directory exists and verify available disk space
+    try {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      const requiredBytes = config.minFreeDiskBytes + (declaredLength || 0);
+      checkAvailableDiskSpace(uploadsDir, requiredBytes);
+    } catch (err) {
+      return reject(err);
+    }
+
+    // 4. Collision-free temporary and final filenames
+    const baseOriginal = path.basename(String(originalName || 'video.mp4'));
+    const safeName = (baseOriginal.replace(/[^a-zA-Z0-9._-]/g, '_') || 'video.mp4').slice(0, 140);
+    const uniqueSuffix = `${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
+    const tempPath = path.join(uploadsDir, `.tmp_${uniqueSuffix}_${safeName}.part`);
+    const finalPath = path.join(uploadsDir, `${uniqueSuffix}_${safeName}`);
+
+    activeUploadCount += 1;
+    let settled = false;
+    let reqEnded = false;
     let bytesWritten = 0;
 
-    req.on('data', (chunk) => {
-      bytesWritten += chunk.length;
+    const cleanupTempFile = () => {
+      try {
+        if (fs.existsSync(tempPath)) {
+          fs.unlinkSync(tempPath);
+        }
+      } catch (_) {}
+    };
+
+    let fd;
+    try {
+      fd = fs.openSync(tempPath, 'wx', 0o600);
+    } catch (err) {
+      activeUploadCount = Math.max(0, activeUploadCount - 1);
+      return reject(err);
+    }
+    const writeStream = fs.createWriteStream(tempPath, { fd, autoClose: true });
+
+    const cleanupListeners = () => {
+      try { req.off?.('end', onReqEnd); } catch (_) {}
+      try { req.off?.('aborted', onReqAborted); } catch (_) {}
+      try { req.off?.('close', onReqClose); } catch (_) {}
+      try { req.off?.('timeout', onTimeout); } catch (_) {}
+      try { req.off?.('error', onReqError); } catch (_) {}
+      try { req.socket?.off?.('close', onSocketClose); } catch (_) {}
+      try { req.socket?.off?.('timeout', onTimeout); } catch (_) {}
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      activeUploadCount = Math.max(0, activeUploadCount - 1);
+      cleanupListeners();
+      try {
+        req.unpipe(byteLimiter);
+      } catch (_) {}
+      try {
+        byteLimiter.unpipe(writeStream);
+      } catch (_) {}
+      try {
+        byteLimiter.destroy();
+      } catch (_) {}
+      writeStream.once('close', cleanupTempFile);
+      try {
+        writeStream.destroy();
+      } catch (_) {}
+      cleanupTempFile();
+      reject(err);
+    };
+
+    const byteLimiter = new Transform({
+      transform(chunk, _encoding, callback) {
+        if (settled) return callback();
+        bytesWritten += chunk.length;
+        if (bytesWritten > config.maxUploadBytes) {
+          const limitErr = new UploadError(
+            413,
+            `Upload exceeded maximum allowed size (${config.maxUploadBytes} bytes)`,
+            'PAYLOAD_TOO_LARGE'
+          );
+          fail(limitErr);
+          return callback();
+        }
+        callback(null, chunk);
+      }
     });
 
-    req.pipe(writeStream);
+    const onReqEnd = () => {
+      if (!req.aborted && req.complete !== false) {
+        reqEnded = true;
+      }
+    };
+
+    const onReqAborted = () => {
+      fail(new UploadError(499, 'Upload aborted by client', 'UPLOAD_ABORTED'));
+    };
+
+    const onReqClose = () => {
+      if (!settled && (!reqEnded || req.aborted || req.complete === false)) {
+        fail(new UploadError(499, 'Client disconnected before upload completed', 'UPLOAD_ABORTED'));
+      }
+    };
+
+    const onSocketClose = () => {
+      if (!settled && (!reqEnded || req.aborted || req.complete === false)) {
+        fail(new UploadError(499, 'Socket closed before upload completed', 'UPLOAD_ABORTED'));
+      }
+    };
+
+    const onTimeout = () => {
+      if (!settled) {
+        fail(
+          new UploadError(
+            408,
+            'Upload timed out due to inactivity or exceeding maximum duration',
+            'UPLOAD_TIMEOUT'
+          )
+        );
+      }
+    };
+
+    const onReqError = (err) => {
+      fail(err instanceof UploadError ? err : new UploadError(400, err?.message || 'Upload stream error', 'UPLOAD_STREAM_ERROR'));
+    };
+
+    req.on('end', onReqEnd);
+    req.on('aborted', onReqAborted);
+    req.on('close', onReqClose);
+    req.on('timeout', onTimeout);
+    req.on('error', onReqError);
+
+    if (req.socket) {
+      req.socket.once('close', onSocketClose);
+      req.socket.once('timeout', onTimeout);
+    }
+
+    byteLimiter.on('error', (err) => {
+      fail(err);
+    });
+
+    writeStream.on('error', (err) => {
+      fail(err);
+    });
 
     writeStream.on('finish', () => {
+      if (settled) {
+        cleanupTempFile();
+        return;
+      }
+      if (
+        !reqEnded ||
+        req.aborted ||
+        req.complete === false ||
+        (declaredLength !== null && bytesWritten !== declaredLength)
+      ) {
+        fail(new UploadError(499, 'Upload did not complete cleanly', 'UPLOAD_INCOMPLETE'));
+        return;
+      }
+      try {
+        if (config.minFreeDiskBytes > 0) {
+          checkAvailableDiskSpace(uploadsDir, config.minFreeDiskBytes);
+        }
+        fs.renameSync(tempPath, finalPath);
+      } catch (err) {
+        fail(err);
+        return;
+      }
+      settled = true;
+      cleanupListeners();
+      activeUploadCount = Math.max(0, activeUploadCount - 1);
       resolve({
-        originalname: originalName,
-        path: savedPath,
+        originalname: baseOriginal,
+        fileName: baseOriginal,
+        savedName: path.basename(finalPath),
+        path: finalPath,
         size: bytesWritten
       });
     });
 
-    writeStream.on('error', (err) => {
-      reject(err);
-    });
-
-    req.on('error', (err) => {
-      writeStream.destroy();
-      reject(err);
-    });
+    req.pipe(byteLimiter).pipe(writeStream);
   });
 }
 
 /**
- * Search common local Mac directories (Downloads, Desktop, Movies, Documents)
- * for a file matching the exact fileName and fileSize so multi-GB movies don't even need to be copied!
+ * Search explicitly approved local directories for a file matching the exact
+ * fileName and fileSize. Strictly rejects symlinks escaping approved roots.
  */
-function findMatchingLocalFile(fileName, fileSize) {
+function findMatchingLocalFile(fileName, fileSize, allowedRoots) {
   if (!fileName || typeof fileName !== 'string') return null;
   if (
     fileName.includes('\0') ||
@@ -94,13 +350,15 @@ function findMatchingLocalFile(fileName, fileSize) {
     return null;
   }
   const home = os.homedir();
-  const searchRoots = [
-    path.join(home, 'Downloads'),
-    path.join(home, 'Desktop'),
-    path.join(home, 'Movies'),
-    path.join(home, 'Documents'),
-    process.cwd()
-  ];
+  const searchRoots =
+    Array.isArray(allowedRoots) && allowedRoots.length > 0
+      ? allowedRoots
+      : [
+          path.join(home, 'Downloads'),
+          path.join(home, 'Desktop'),
+          path.join(home, 'Movies'),
+          path.join(home, 'Documents')
+        ];
 
   const isInsideRoot = (candidate, root) => {
     try {
@@ -126,7 +384,7 @@ function findMatchingLocalFile(fileName, fileSize) {
     } catch (_) {}
   }
 
-  function scanDir(dir, depth = 0) {
+  function scanDir(dir, root, depth = 0) {
     if (depth > 2) return null;
     let entries;
     try {
@@ -135,28 +393,32 @@ function findMatchingLocalFile(fileName, fileSize) {
       return null;
     }
 
-    // Check direct file match first
+    // Check direct file match first (never follow symlinks outside approved root)
     for (const entry of entries) {
-      if (entry.isFile() && entry.name === fileName) {
+      if (entry.name === fileName && (entry.isFile() || entry.isSymbolicLink())) {
         const fullPath = path.join(dir, entry.name);
         try {
+          if (!isInsideRoot(fullPath, root)) continue;
           const stat = fs.statSync(fullPath);
-          if (!fileSize || stat.size === Number(fileSize)) {
-            return fullPath;
+          if (stat.isFile() && (!fileSize || stat.size === Number(fileSize))) {
+            return fs.realpathSync(fullPath);
           }
         } catch (_) {}
       }
     }
 
-    // Check subdirectories (up to depth 2)
+    // Check real subdirectories (never traverse symlinked directories)
     for (const entry of entries) {
       if (
         entry.isDirectory() &&
+        !entry.isSymbolicLink() &&
         !entry.name.startsWith('.') &&
         entry.name !== 'node_modules' &&
         entry.name !== 'Library'
       ) {
-        const found = scanDir(path.join(dir, entry.name), depth + 1);
+        const subDir = path.join(dir, entry.name);
+        if (!isInsideRoot(subDir, root)) continue;
+        const found = scanDir(subDir, root, depth + 1);
         if (found) return found;
       }
     }
@@ -167,7 +429,7 @@ function findMatchingLocalFile(fileName, fileSize) {
   for (const root of searchRoots) {
     try {
       if (fs.existsSync(root)) {
-        const match = scanDir(root, 0);
+        const match = scanDir(root, root, 0);
         if (match) return match;
       }
     } catch (_) {}
@@ -327,5 +589,9 @@ module.exports = {
   streamUploadToDisk,
   findMatchingLocalFile,
   serveStaticFile,
-  NativeWebSocketHub
+  NativeWebSocketHub,
+  UploadError,
+  getUploadConfig,
+  getActiveUploadCount,
+  resetUploadLimiterForTest
 };

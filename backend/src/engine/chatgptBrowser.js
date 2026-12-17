@@ -6,6 +6,73 @@ const { CdpPageSession, GeminiBrowserController, withChromePortLock, maskEmailAd
 const CHATGPT_URL = 'https://chatgpt.com/';
 
 /**
+ * Explicit alias table mapping normalized ChatGPT model slugs to canonical model IDs.
+ * Prevents unsafe substring matching (e.g. "gpt-4o" NEVER matches "gpt-4o-mini").
+ */
+const CHATGPT_MODEL_ALIASES = Object.freeze({
+  'gpt-4': 'gpt-4',
+  'chatgpt-4': 'gpt-4',
+  'gpt-4-turbo': 'gpt-4-turbo',
+  'gpt-4o': 'gpt-4o',
+  '4o': 'gpt-4o',
+  'chatgpt-4o': 'gpt-4o',
+  'gpt-4o-latest': 'gpt-4o',
+  'chatgpt-4o-latest': 'gpt-4o',
+  'gpt-4o-mini': 'gpt-4o-mini',
+  '4o-mini': 'gpt-4o-mini',
+  'chatgpt-4o-mini': 'gpt-4o-mini',
+  'gpt-4.1': 'gpt-4.1',
+  '4.1': 'gpt-4.1',
+  'chatgpt-4.1': 'gpt-4.1',
+  'gpt-4.1-mini': 'gpt-4.1-mini',
+  '4.1-mini': 'gpt-4.1-mini',
+  'chatgpt-4.1-mini': 'gpt-4.1-mini',
+  'gpt-4.1-nano': 'gpt-4.1-nano',
+  '4.1-nano': 'gpt-4.1-nano',
+  'gpt-4.5': 'gpt-4.5',
+  '4.5': 'gpt-4.5',
+  'chatgpt-4.5': 'gpt-4.5',
+  'gpt-5': 'gpt-5',
+  '5': 'gpt-5',
+  'chatgpt-5': 'gpt-5',
+  'gpt-5-mini': 'gpt-5-mini',
+  '5-mini': 'gpt-5-mini',
+  'chatgpt-5-mini': 'gpt-5-mini',
+  'gpt-5-instant': 'gpt-5-instant',
+  '5-instant': 'gpt-5-instant',
+  'chatgpt-5-instant': 'gpt-5-instant',
+  'gpt-5-thinking': 'gpt-5-thinking',
+  '5-thinking': 'gpt-5-thinking',
+  'chatgpt-5-thinking': 'gpt-5-thinking',
+  'gpt-5-thinking-mini': 'gpt-5-thinking-mini',
+  '5-thinking-mini': 'gpt-5-thinking-mini',
+  'gpt-5-pro': 'gpt-5-pro',
+  '5-pro': 'gpt-5-pro',
+  'chatgpt-5-pro': 'gpt-5-pro',
+  o1: 'o1',
+  'openai-o1': 'o1',
+  'o1-mini': 'o1-mini',
+  'openai-o1-mini': 'o1-mini',
+  'o1-pro': 'o1-pro',
+  'openai-o1-pro': 'o1-pro',
+  o3: 'o3',
+  'openai-o3': 'o3',
+  'o3-mini': 'o3-mini',
+  'openai-o3-mini': 'o3-mini',
+  'o3-mini-high': 'o3-mini-high',
+  'openai-o3-mini-high': 'o3-mini-high',
+  'o3-pro': 'o3-pro',
+  'openai-o3-pro': 'o3-pro',
+  'o4-mini': 'o4-mini',
+  'openai-o4-mini': 'o4-mini',
+  'o4-mini-high': 'o4-mini-high',
+  'openai-o4-mini-high': 'o4-mini-high'
+});
+
+const GENERIC_CHATGPT_LABELS_RE =
+  /^(chatgpt|chatgpt\s+web|auto|default|web\s+session\s+default|web-session-default|model|unknown|choose\s+a?\s*model|select\s+a?\s*model)$/i;
+
+/**
  * Returns true only when a visible ChatGPT model label names a specific model
  * (e.g. "GPT-4o", "4o mini", "o3-mini", "GPT-5", "ChatGPT 4.1") rather than
  * a generic brand/menu label like "ChatGPT" or "Model".
@@ -13,12 +80,53 @@ const CHATGPT_URL = 'https://chatgpt.com/';
 function isSpecificChatGptModelLabel(label) {
   const text = String(label || '').replace(/\s+/g, ' ').trim();
   if (!text) return false;
-  if (/^(chatgpt|chatgpt\s+web|auto|default|model|choose\s+a?\s*model|select\s+a?\s*model)$/i.test(text)) {
+  if (GENERIC_CHATGPT_LABELS_RE.test(text)) {
     return false;
   }
   return /\b(gpt[\s-]?\d[\w.-]*|4o[\w-]*|4\.1[\w-]*|4\.5[\w-]*|5(?:\.\d+)?[\w-]*|o1[\w-]*|o3[\w-]*|o4[\w-]*|mini|thinking|instant|turbo)\b/i.test(
     text
   );
+}
+
+/**
+ * Normalize a ChatGPT model name/label into a canonical model ID using explicit aliases.
+ * Returns null if the input is empty, generic ("ChatGPT", "Auto", "Unknown"), or unidentifiable.
+ */
+function normalizeChatGptModelId(raw) {
+  const text = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!text || GENERIC_CHATGPT_LABELS_RE.test(text)) {
+    return null;
+  }
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!slug) return null;
+  if (Object.prototype.hasOwnProperty.call(CHATGPT_MODEL_ALIASES, slug)) {
+    return CHATGPT_MODEL_ALIASES[slug];
+  }
+  // Strip optional leading "chatgpt-" brand prefix if followed by a known alias (e.g. "ChatGPT o3-mini")
+  if (slug.startsWith('chatgpt-')) {
+    const withoutBrand = slug.slice('chatgpt-'.length);
+    if (Object.prototype.hasOwnProperty.call(CHATGPT_MODEL_ALIASES, withoutBrand)) {
+      return CHATGPT_MODEL_ALIASES[withoutBrand];
+    }
+  }
+  if (!isSpecificChatGptModelLabel(text)) {
+    return null;
+  }
+  return slug;
+}
+
+/**
+ * Strict canonical ChatGPT model match (with explicit alias normalization).
+ * Never uses substring matching: "gpt-4o" != "gpt-4o-mini", "o3" != "o3-mini", etc.
+ */
+function chatGptModelsMatch(requested, observed) {
+  const reqCanonical = normalizeChatGptModelId(requested);
+  const obsCanonical = normalizeChatGptModelId(observed);
+  if (!reqCanonical || !obsCanonical) return false;
+  return reqCanonical === obsCanonical;
 }
 
 /**
@@ -606,24 +714,35 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       return {
         models: [],
         currentModel: null,
+        subscriptionPlan: classified.plan,
         verified: false
       };
     }
-    const slug = classified.selectedModel
-      .toLowerCase()
-      .replace(/[^a-z0-9.]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+    const canonicalId = normalizeChatGptModelId(classified.selectedModel);
+    if (!canonicalId) {
+      return {
+        models: [],
+        currentModel: null,
+        subscriptionPlan: classified.plan,
+        verified: false
+      };
+    }
+    // Keep subscription plan (FREE/PLUS/PRO/WORKSPACE) strictly separate from model capability tier
     return {
       models: [
         {
-          value: slug || 'chatgpt-web',
+          value: canonicalId,
+          canonicalId,
           name: classified.selectedModel,
           label: `${classified.selectedModel} (Live Chrome)`,
           selected: true,
-          tier: classified.plan === 'PRO' || classified.plan === 'PLUS' ? 'PRO' : 'STANDARD'
+          tier: 'UNKNOWN',
+          subscriptionPlan: classified.plan,
+          capabilities: { ...this.capabilities }
         }
       ],
-      currentModel: slug || 'chatgpt-web',
+      currentModel: canonicalId,
+      subscriptionPlan: classified.plan,
       verified: true
     };
   }
@@ -635,26 +754,100 @@ class ChatGPTBrowserController extends GeminiBrowserController {
       return {
         success: false,
         verified: false,
+        verificationStatus: 'SESSION_NOT_READY',
         model: null,
         requestedModel: requestedModel || null,
         observedModel: null,
+        observedCanonicalModel: null,
         observedLabel: classified.selectedModelLabel,
+        subscriptionPlan: classified.plan,
         modelDetectionStatus: classified.modelDetectionStatus,
         error: `ChatGPT browser session is not ready (${classified.sessionHealth})`
       };
     }
-    const requestedMatchesObserved =
-      Boolean(classified.modelVerified && classified.selectedModel) &&
-      (!requestedModel ||
-        classified.selectedModel.toLowerCase().includes(String(requestedModel).toLowerCase()));
+
+    const reqText = String(requestedModel || '').trim();
+    const isDefaultRequest = !reqText || GENERIC_CHATGPT_LABELS_RE.test(reqText);
+    const observedCanonical = normalizeChatGptModelId(classified.selectedModel);
+    const requestedCanonical = isDefaultRequest ? null : normalizeChatGptModelId(reqText);
+
+    if (isDefaultRequest) {
+      const verified = Boolean(classified.modelVerified && observedCanonical);
+      return {
+        success: true,
+        verified,
+        verificationStatus: verified ? 'VERIFIED' : 'UNKNOWN',
+        model: observedCanonical || classified.selectedModel || classified.modelDetectionStatus,
+        requestedModel: reqText || observedCanonical || classified.modelDetectionStatus,
+        observedModel: classified.selectedModel,
+        observedCanonicalModel: observedCanonical,
+        observedLabel: classified.selectedModelLabel,
+        subscriptionPlan: classified.plan,
+        modelDetectionStatus: classified.modelDetectionStatus,
+        error: null
+      };
+    }
+
+    if (!requestedCanonical) {
+      return {
+        success: false,
+        verified: false,
+        verificationStatus: 'UNKNOWN',
+        model: null,
+        requestedModel: reqText,
+        observedModel: classified.selectedModel,
+        observedCanonicalModel: observedCanonical,
+        observedLabel: classified.selectedModelLabel,
+        subscriptionPlan: classified.plan,
+        modelDetectionStatus: 'UNKNOWN',
+        error: `Requested ChatGPT model "${reqText}" is not a recognized canonical model ID`
+      };
+    }
+
+    if (!classified.modelVerified || !observedCanonical) {
+      return {
+        success: false,
+        verified: false,
+        verificationStatus: 'UNKNOWN',
+        model: null,
+        requestedModel: requestedCanonical,
+        observedModel: classified.selectedModel,
+        observedCanonicalModel: null,
+        observedLabel: classified.selectedModelLabel,
+        subscriptionPlan: classified.plan,
+        modelDetectionStatus: 'UNKNOWN',
+        error: `Cannot verify requested ChatGPT model "${requestedCanonical}" (DOM model indicator is unavailable or generic)`
+      };
+    }
+
+    const exactMatch = chatGptModelsMatch(requestedCanonical, observedCanonical);
+    if (!exactMatch) {
+      return {
+        success: false,
+        verified: false,
+        verificationStatus: 'VERIFICATION_FAILED',
+        model: observedCanonical,
+        requestedModel: requestedCanonical,
+        observedModel: classified.selectedModel,
+        observedCanonicalModel: observedCanonical,
+        observedLabel: classified.selectedModelLabel,
+        subscriptionPlan: classified.plan,
+        modelDetectionStatus: 'VERIFICATION_FAILED',
+        error: `ChatGPT model verification failed: requested "${requestedCanonical}", observed "${observedCanonical}" (${classified.selectedModel})`
+      };
+    }
+
     return {
       success: true,
-      verified: requestedMatchesObserved,
-      model: classified.selectedModel || classified.modelDetectionStatus,
-      requestedModel: requestedModel || classified.selectedModel || classified.modelDetectionStatus,
+      verified: true,
+      verificationStatus: 'VERIFIED',
+      model: observedCanonical,
+      requestedModel: requestedCanonical,
       observedModel: classified.selectedModel,
+      observedCanonicalModel: observedCanonical,
       observedLabel: classified.selectedModelLabel,
-      modelDetectionStatus: classified.modelDetectionStatus,
+      subscriptionPlan: classified.plan,
+      modelDetectionStatus: 'VERIFIED',
       error: null
     };
   }
@@ -866,6 +1059,10 @@ class ChatGPTBrowserController extends GeminiBrowserController {
         this.submittedInCurrentChat.add(promptHash);
         if (options?.idempotencyKey) {
           this.completedIdempotencyKeys.add(dedupKey);
+          if (this.completedIdempotencyKeys.size > 500) {
+            const oldest = this.completedIdempotencyKeys.values().next().value;
+            if (oldest !== undefined) this.completedIdempotencyKeys.delete(oldest);
+          }
         }
 
         return initCount;
@@ -1046,5 +1243,9 @@ class ChatGPTBrowserController extends GeminiBrowserController {
 module.exports = {
   ChatGPTBrowserController,
   classifyChatGptDomSignals,
+  isSpecificChatGptModelLabel,
+  normalizeChatGptModelId,
+  chatGptModelsMatch,
+  CHATGPT_MODEL_ALIASES,
   CHATGPT_URL
 };

@@ -1,10 +1,24 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  InternalServerErrorException,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException
+} from '@nestjs/common';
 import {
   createSignedSessionValue,
   getStudioAuthToken,
   isLocalAuthBypassAllowed,
   isRequestAuthenticated,
+  isSecureRequest,
+  parseCookies,
+  revokeSessionValue,
   SESSION_COOKIE_NAME,
+  SessionPersistenceError,
   timingSafeEqualStr
 } from './security.config';
 
@@ -36,10 +50,7 @@ export class AuthController {
     }
 
     const sessionVal = createSignedSessionValue();
-    const isSecure =
-      req?.secure ||
-      String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https' ||
-      String(req?.headers?.['cf-visitor'] || '').includes('https');
+    const isSecure = isSecureRequest(req);
 
     const cookieParts = [
       `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionVal)}`,
@@ -57,11 +68,35 @@ export class AuthController {
 
   @Post('auth/logout')
   @HttpCode(200)
-  logout(@Res({ passthrough: true }) res: any) {
-    res.setHeader(
-      'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
-    );
+  logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    const isSecure = isSecureRequest(req);
+    const cookieParts = [
+      `${SESSION_COOKIE_NAME}=`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      'Max-Age=0'
+    ];
+    if (isSecure) {
+      cookieParts.push('Secure');
+    }
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+
+    const cookies = parseCookies(req?.headers?.cookie);
+    const currentCookie = cookies[SESSION_COOKIE_NAME];
+    if (currentCookie) {
+      try {
+        revokeSessionValue(currentCookie);
+      } catch (err: any) {
+        if (err instanceof SessionPersistenceError) {
+          throw new InternalServerErrorException(
+            'Session was cleared locally, but revocation could not be persisted reliably'
+          );
+        }
+        throw err;
+      }
+    }
+
     return { ok: true, authenticated: false };
   }
 }

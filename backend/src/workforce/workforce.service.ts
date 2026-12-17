@@ -3168,7 +3168,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             assignedWorker.lastActivity = new Date().toISOString();
           }
 
-          this.translationService.updateCues(jobId, job.cues);
+          this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
           this.persistJobState(state);
 
           this.emitEvent('employee_progress', 'gemini_translator', {
@@ -3436,6 +3436,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     const reviewerModel = reviewerInfo.model;
+    const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
       (b) => b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking'
     );
@@ -3610,7 +3611,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         // Safe retry: ONLY retry pre-submission transient errors; NEVER duplicate an already-submitted prompt.
         let rawReview = '';
         let lastReviewErr: any = null;
-        const proIdempotencyKey = `${job.id}:gemini_pro:batch:${batch.batchIndex}`;
+        const proIdempotencyKey = `${job.id}:${reviewRunId}:gemini_pro:batch:${batch.batchIndex}`;
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
             rawReview = await exec.enqueuePrompt(reviewPrompt, {
@@ -3868,7 +3869,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         this.employees.gemini_pro_reviewer.timestampIssuesFound = tsIssuesTotal;
 
         if (bCorrected > 0) {
-          this.translationService.updateCues(job.id, job.cues);
+          this.translationService.updateCues(job.id, job.cues, { actor: 'system' });
         }
         this.persistJobState(state);
 
@@ -3958,7 +3959,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
               let rawFinalReview = '';
               let lastAttemptErr: any = null;
-              const batchIdempotencyKey = `${job.id}:chatgpt:batch:${batchSnapshotIndex}`;
+              const batchIdempotencyKey = `${job.id}:${reviewRunId}:chatgpt:batch:${batchSnapshotIndex}`;
               for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 try {
                   rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
@@ -4222,7 +4223,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const cgPct = Math.round((cgCompletedBatches / Math.max(1, reviewableBatches.length)) * 100);
 
               if (cgApplied > 0) {
-                this.translationService.updateCues(job.id, job.cues);
+                this.translationService.updateCues(job.id, job.cues, { actor: 'system' });
               }
               this.persistJobState(state);
 
@@ -4457,7 +4458,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     cue.endMs = prop.proposedEndMs;
     cue.startTime = formatMsToSrtTime(prop.proposedStartMs);
     cue.endTime = formatMsToSrtTime(prop.proposedEndMs);
-    this.translationService.updateCues(jobId, job.cues);
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system', allowTimestampChanges: true });
 
     prop.status = 'accepted';
     prop.decidedAt = new Date().toISOString();
@@ -4526,7 +4527,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
-    this.translationService.updateCues(jobId, job.cues);
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,
@@ -4569,7 +4570,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
-    this.translationService.updateCues(jobId, job.cues);
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,

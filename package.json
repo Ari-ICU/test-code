@@ -9,6 +9,8 @@
     "frontend": "cd frontend && npm run dev",
     "translate": "node backend/src/cli.js",
     "reel": "node scripts/export-reel.js",
-    "test": "npm --prefix backend test"
+    "test": "npm --prefix backend test && npm --prefix frontend test",
+    "test:backend": "npm --prefix backend test",
+    "test:frontend": "npm --prefix frontend test"
   }
 }

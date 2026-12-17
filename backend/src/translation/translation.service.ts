@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -11,10 +11,13 @@ import {
   ExportSafetyEvaluation,
   getStableCueId
 } from '../workforce/review-validator';
+import { assertValidSubtitleCuesUpdate } from './cue-validator';
 import {
   assertSafePath,
   getApprovedMediaRoots,
   getApprovedOutputRoots,
+  resolveOutputRef,
+  resolveUploadRef,
   sanitizeJobForClient,
   validateSimpleFileName
 } from '../security/path-safety';
@@ -122,7 +125,7 @@ export class TranslationService {
 
   findLocalFile(fileName: string, fileSize?: number): string | null {
     const safeName = validateSimpleFileName(fileName);
-    return findMatchingLocalFile(safeName, fileSize);
+    return findMatchingLocalFile(safeName, fileSize, getApprovedMediaRoots(this.rootDir));
   }
 
   findExistingOutputSrt(fileName: string, targetLanguage = 'km') {
@@ -172,10 +175,13 @@ export class TranslationService {
       if (!params.srtPath) {
         throw new Error('Subtitle file path is required');
       }
-      safeSrtPath = assertSafePath(params.srtPath, getApprovedMediaRoots(this.rootDir), {
-        allowTilde: true,
-        label: 'subtitle file'
-      });
+      safeSrtPath =
+        resolveOutputRef(params.srtPath, this.outputsDir) ||
+        resolveUploadRef(params.srtPath, this.uploadsDir) ||
+        assertSafePath(params.srtPath, getApprovedMediaRoots(this.rootDir), {
+          allowTilde: true,
+          label: 'subtitle file'
+        });
       if (!fs.existsSync(safeSrtPath) || !fs.statSync(safeSrtPath).isFile()) {
         throw new Error('Subtitle file not found on disk');
       }
@@ -260,13 +266,14 @@ export class TranslationService {
 
       this.wsHub.addLog('system', 'success', job.message);
       this.broadcastJob(job);
+      const safeJob = sanitizeJobForClient(job);
       return {
         jobId: job.id,
         inputType: job.inputType,
         fileName: job.fileName,
         status: job.status,
         cues: job.cues,
-        outputs: job.outputs,
+        outputs: safeJob.outputs,
         episodeGlossary: job.episodeGlossary
       };
     }
@@ -274,10 +281,12 @@ export class TranslationService {
     if (!params.filePath) {
       throw new Error('Video file path is required');
     }
-    const safeVideoPath = assertSafePath(params.filePath, getApprovedMediaRoots(this.rootDir), {
-      allowTilde: true,
-      label: 'video file'
-    });
+    const safeVideoPath =
+      resolveUploadRef(params.filePath, this.uploadsDir) ||
+      assertSafePath(params.filePath, getApprovedMediaRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'video file'
+      });
     if (!fs.existsSync(safeVideoPath) || !fs.statSync(safeVideoPath).isFile()) {
       throw new Error('Video file not found on disk');
     }
@@ -343,6 +352,7 @@ export class TranslationService {
     this.activeJobs.set(job.id, job);
     this.wsHub.addLog('system', 'success', job.message);
     this.broadcastJob(job);
+    const safeJob = sanitizeJobForClient(job);
 
     return {
       jobId: job.id,
@@ -350,7 +360,7 @@ export class TranslationService {
       fileName: job.fileName,
       status: job.status,
       cues: job.cues,
-      outputs: job.outputs,
+      outputs: safeJob.outputs,
       episodeGlossary: job.episodeGlossary
     };
   }
@@ -675,23 +685,150 @@ export class TranslationService {
     return { ok: true };
   }
 
-  updateCues(jobId: string, cues: any[]) {
+  updateCues(
+    jobId: string,
+    cues: any[],
+    options: {
+      revision?: number;
+      actor?: 'human' | 'reviewer' | 'system';
+      allowTimestampChanges?: boolean;
+      allowIdChanges?: boolean;
+    } = {}
+  ) {
     const job = this.activeJobs.get(jobId);
     if (!job) return null;
-    const targetLang = job.targetLanguage || 'km';
-    job.cues = (cues || []).map((c: any, idx: number) => {
-      const stableId = getStableCueId(c, idx + 1);
-      return {
-        ...c,
-        index: stableId,
-        subtitleId: stableId,
-        originalId: stableId,
-        displayOrder: idx + 1,
-        translatedText: c.translatedText
-          ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
-          : c.translatedText
-      };
+
+    if (options.revision !== undefined) {
+      if (
+        typeof options.revision !== 'number' ||
+        !Number.isFinite(options.revision) ||
+        !Number.isInteger(options.revision) ||
+        options.revision <= 0
+      ) {
+        throw new BadRequestException('revision must be a positive integer');
+      }
+      if (job.lastClientRevision && options.revision < job.lastClientRevision) {
+        return {
+          ...job,
+          _staleUpdateIgnored: true
+        };
+      }
+    }
+
+    const actor = options.actor || 'human';
+    const existingCues = Array.isArray(job.cues) ? job.cues : [];
+    const validatedIds = assertValidSubtitleCuesUpdate(cues, {
+      existingCues,
+      actor,
+      allowTimestampChanges: options.allowTimestampChanges,
+      allowIdChanges: options.allowIdChanges
     });
+
+    const existingById = new Map<number, any>();
+    for (let i = 0; i < existingCues.length; i++) {
+      const ex = existingCues[i];
+      if (!ex || typeof ex !== 'object') continue;
+      existingById.set(getStableCueId(ex, i + 1), ex);
+    }
+
+    const targetLang = job.targetLanguage || 'km';
+    job.cues = cues.map((c: any, idx: number) => {
+      const stableId = validatedIds[idx];
+      const existing = existingById.get(stableId);
+      const cleanedTranslated =
+        typeof c.translatedText === 'string' && c.translatedText.length > 0
+          ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
+          : c.translatedText;
+
+      if (actor === 'system') {
+        const preservedMeta: Record<string, any> = {};
+        if (existing) {
+          for (const key of [
+            'originalChinese',
+            'originalTranslation',
+            'geminiSuggestion',
+            'chatgptSuggestion',
+            'approvedCorrection',
+            'humanApproved',
+            'revisionHistory',
+            'mergedFromIds'
+          ]) {
+            if (c[key] === undefined && existing[key] !== undefined) {
+              preservedMeta[key] = existing[key];
+            }
+          }
+        }
+        const merged = {
+          ...preservedMeta,
+          ...c,
+          index: stableId,
+          subtitleId: stableId,
+          originalId: stableId,
+          displayOrder: idx + 1,
+          translatedText: cleanedTranslated
+        };
+        if (typeof cleanedTranslated === 'string' && merged.finalTranslation !== undefined) {
+          merged.finalTranslation = cleanedTranslated;
+        }
+        return merged;
+      }
+
+      // For untrusted client ('human') or AI reviewer ('reviewer') payloads:
+      // NEVER spread raw client objects over server-controlled approval/audit metadata.
+      // Start from the authoritative existing cue and apply ONLY explicitly whitelisted editable fields.
+      const baseCue: Record<string, any> = existing ? { ...existing } : {};
+      if (existing && Array.isArray(existing.revisionHistory)) {
+        baseCue.revisionHistory = existing.revisionHistory.map((entry: any) =>
+          entry && typeof entry === 'object' ? { ...entry } : entry
+        );
+      }
+
+      const allowTs = actor === 'human' ? options.allowTimestampChanges !== false : options.allowTimestampChanges === true;
+
+      if (actor === 'human') {
+        baseCue.text = c.text;
+        if (cleanedTranslated !== undefined) {
+          baseCue.translatedText = cleanedTranslated;
+        }
+        if (allowTs) {
+          baseCue.startMs = c.startMs;
+          baseCue.endMs = c.endMs;
+          if (typeof c.startTime === 'string') baseCue.startTime = c.startTime;
+          if (typeof c.endTime === 'string') baseCue.endTime = c.endTime;
+        }
+      } else {
+        // actor === 'reviewer': only permitted to update non-approved translatedText (and authorized timestamps)
+        if (cleanedTranslated !== undefined && existing?.humanApproved !== true) {
+          baseCue.translatedText = cleanedTranslated;
+        }
+        if (allowTs) {
+          baseCue.startMs = c.startMs;
+          baseCue.endMs = c.endMs;
+          if (typeof c.startTime === 'string') baseCue.startTime = c.startTime;
+          if (typeof c.endTime === 'string') baseCue.endTime = c.endTime;
+        }
+      }
+
+      // Always preserve canonical stable IDs and display ordering
+      baseCue.index = stableId;
+      baseCue.subtitleId = stableId;
+      baseCue.originalId = stableId;
+      baseCue.displayOrder = idx + 1;
+
+      if (
+        typeof cleanedTranslated === 'string' &&
+        baseCue.finalTranslation !== undefined &&
+        baseCue.humanApproved !== true
+      ) {
+        baseCue.finalTranslation = cleanedTranslated;
+      }
+
+      return baseCue;
+    });
+
+    if (options.revision !== undefined) {
+      job.lastClientRevision = options.revision;
+    }
     job.cuesVersion = (job.cuesVersion || 0) + 1;
     job.exportState = undefined;
     if (job.outputs?.srtPath) {
@@ -728,7 +865,7 @@ export class TranslationService {
     if (!aligned.matched) {
       throw new Error('Could not detect speech anchors for this video');
     }
-    this.updateCues(jobId, aligned.cues);
+    this.updateCues(jobId, aligned.cues, { actor: 'system', allowTimestampChanges: true });
     this.wsHub.addLog('system', 'success', `Aligned timing for ${aligned.cues.length} subtitle cues!`);
     return {
       ok: true,
@@ -745,7 +882,7 @@ export class TranslationService {
     const workDir = findJobWorkDir(this.rootDir, job.filePath, job.workDir);
     this.wsHub.addLog('ffmpeg', 'info', `Extracting character vocal profiles from ${job.fileName}...`);
     await extractCueVoiceProfiles(job.filePath, job.cues || [], workDir);
-    this.updateCues(jobId, job.cues || []);
+    this.updateCues(jobId, job.cues || [], { actor: 'system' });
     this.wsHub.addLog('ffmpeg', 'success', `Cloned speaker voice profiles for ${job.cues?.length || 0} lines`);
     return {
       ok: true,
@@ -911,7 +1048,11 @@ export class TranslationService {
       });
       fixesApplied = repaired.fixesApplied;
       if (fixesApplied.length > 0) {
-        this.updateCues(jobId, repaired.cues);
+        this.updateCues(jobId, repaired.cues, {
+          actor: 'system',
+          allowTimestampChanges: true,
+          allowIdChanges: true
+        });
       }
     }
     let voiceTimeline: any = null;
@@ -1280,7 +1421,7 @@ export class TranslationService {
       job.phase = 'completed';
       job.percent = 100;
       job.message = `Modernized ${finalCues.length} subtitle lines to natural Khmer!`;
-      this.updateCues(job.id, finalCues);
+      this.updateCues(job.id, finalCues, { actor: 'system' });
       this.wsHub.addLog('system', 'success', job.message);
     } catch (err: any) {
       job.status = 'completed';
@@ -2055,7 +2196,16 @@ export class TranslationService {
       ? `\nVIEWER QUESTION TO ANSWER AT THE START (CRITICAL — answer this question directly in Part 1):\n"${params.viewerQuestion.trim()}"\n`
       : `\nVIEWER QUESTION OPENING STYLE:\n- Generate a realistic, engaging Cambodian viewer comment question in "questionCard" about this exact episode/chapter (like "តើ... អាចប្រយុទ្ធឈ្នះ... ទេ?"), and open Part 1 of narrationScript by greeting viewers and answering that exact question smoothly!\n`;
 
-    const hasPreviewVideo = Boolean(params.previewPath && fs.existsSync(params.previewPath));
+    let resolvedPreviewPath: string | undefined;
+    if (params.previewPath) {
+      resolvedPreviewPath =
+        resolveUploadRef(params.previewPath, this.uploadsDir) ||
+        assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
+          allowTilde: true,
+          label: 'preview video'
+        });
+    }
+    const hasPreviewVideo = Boolean(resolvedPreviewPath && fs.existsSync(resolvedPreviewPath));
     const previewVideoNote = hasPreviewVideo
       ? `\nATTACHED DONGHUA PREVIEW VIDEO (CRITICAL SCENE-FIRST VERIFICATION):\n- Watch and listen carefully to the attached Donghua Preview video clip FIRST from 00:00 all the way to the very last second!\n- Cover EVERY visual scene & timestamp in the preview video without skipping any second (note each scene's "previewTimestamp" like "00:00–00:10", "00:10–00:22", etc. sequentially across narrationScript).\n- Match those EXACT preview scenes to the corresponding Web Novel chapter range (verify it matches the arc/chapters in the references above—do NOT summarize earlier or much later unrelated chapters!).\n- Write the complete Khmer សម្រាយរឿង from the novel explaining the buildup and exact moments shown across every timestamp of this preview video.\n`
       : '';
@@ -2097,7 +2247,7 @@ export class TranslationService {
     this.wsHub.addLog('gemini', 'info', `Generating Khmer novel recap: ${params.novelTitle} (${params.chapter || 'Episode'}, ${contentType})...`);
 
     const raw = await poolRouter.enqueuePrompt(prompt, {
-      filePath: hasPreviewVideo ? params.previewPath : undefined,
+      filePath: hasPreviewVideo ? resolvedPreviewPath : undefined,
       model: params.model,
       statusLabel: hasPreviewVideo
         ? `Watching Preview video & writing Khmer សម្រាយរឿង (${params.novelTitle})...`
@@ -2185,10 +2335,12 @@ export class TranslationService {
     if (!params.previewPath) {
       throw new Error('Uploaded preview video file was not found on disk');
     }
-    const safePreviewPath = assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
-      allowTilde: true,
-      label: 'preview video'
-    });
+    const safePreviewPath =
+      resolveUploadRef(params.previewPath, this.uploadsDir) ||
+      assertSafePath(params.previewPath, getApprovedMediaRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'preview video'
+      });
     if (!fs.existsSync(safePreviewPath) || !fs.statSync(safePreviewPath).isFile()) {
       throw new Error('Uploaded preview video file was not found on disk');
     }

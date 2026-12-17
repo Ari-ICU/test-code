@@ -2539,3 +2539,70 @@ test('Export & QA compatibility: draft SRT export is not blocked while final SRT
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Regression: re-running QA on same jobId generates a fresh reviewRunId so ChatGPT does not false-block valid rechecks', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [
+      { text: '前辈小心', translatedText: 'ព្រឹទ្ធាចារ្យប្រយ័ត្ន!' }
+    ]
+  });
+
+  const realCtrl = new ChatGPTBrowserController({ debugPort: 9994 });
+  const seenKeys = [];
+  realCtrl.refreshAuthStatus = async () => true;
+  realCtrl._executePromptInternal = async (_prompt, opts) => {
+    const dedupKey = `key:${opts.idempotencyKey}`;
+    if (realCtrl.completedIdempotencyKeys.has(dedupKey) && !opts.allowRetry) {
+      throw new Error('Duplicate ChatGPT prompt submission blocked (prompt already submitted for this batch)');
+    }
+    realCtrl.completedIdempotencyKeys.add(dedupKey);
+    seenKeys.push(opts.idempotencyKey);
+    // Run 1 rejects (putting batch into changes_requested); Run 2 approves cleanly
+    if (seenKeys.length === 1) {
+      return JSON.stringify({
+        reviews: [{ id: 1, approved: false, reason: 'Needs slight tone tweak' }]
+      });
+    }
+    return JSON.stringify({
+      reviews: [{ id: 1, approved: true }]
+    });
+  };
+
+  try {
+    const { executor } = createThreeStageExecutor({
+      proReply: async () => JSON.stringify({ reviews: [{ id: 1, approved: true }] }),
+      chatgptHandler: async (prompt, opts) => realCtrl.enqueuePrompt(prompt, opts)
+    });
+
+    // Run 1: batch enters changes_requested
+    const state1 = await svc.runWorkforcePipeline(jobId, {
+      batchSize: 1,
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+    assert.equal(state1.stageStates.chatgpt_reviewer.status, 'COMPLETED');
+    assert.equal(state1.batches[0].stage, 'changes_requested');
+    assert.equal(seenKeys.length, 1);
+
+    // Run 2 (recheck on SAME jobId & batchIndex 0): MUST NOT hit "Duplicate ChatGPT prompt submission blocked"
+    const state2 = await svc.runWorkforcePipeline(jobId, {
+      batchSize: 1,
+      skipTranslationIfPresent: true,
+      enableChatGptQa: true,
+      executorOverride: executor
+    });
+    assert.equal(state2.stageStates.chatgpt_reviewer.status, 'COMPLETED');
+    assert.equal(seenKeys.length, 2);
+    assert.notEqual(seenKeys[0], seenKeys[1], 'Each review run must use a distinct reviewRunId');
+    assert.ok(seenKeys[0].endsWith(':batch:0') && seenKeys[1].endsWith(':batch:0'));
+
+    // Re-submitting an identical key from Run 1 directly STILL blocks duplicate submission
+    await assert.rejects(
+      () => realCtrl.enqueuePrompt('same batch prompt', { idempotencyKey: seenKeys[0] }),
+      /Duplicate ChatGPT prompt submission blocked/i
+    );
+  } finally {
+    cleanup();
+  }
+});

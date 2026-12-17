@@ -1,35 +1,170 @@
-const { spawn, execSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const path = require('path');
+const readline = require('readline');
 
 const rootDir = path.resolve(__dirname, '..');
 const backendDir = path.join(rootDir, 'backend');
 const frontendDir = path.join(rootDir, 'frontend');
 
-// Free stale processes holding dev ports 3456 / 3000 so `npm run dev` never hits EADDRINUSE
-function freeDevPort(port) {
+const DEV_PORTS = [
+  { port: 3456, service: 'Backend (NestJS)' },
+  { port: 3000, service: 'Frontend (Next.js)' }
+];
+
+function inspectPortListeners(port) {
+  const results = [];
   try {
-    const pids = execSync(`lsof -ti :${port} -sTCP:LISTEN 2>/dev/null || true`, { encoding: 'utf8' })
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+    const raw = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    const pids = Array.from(
+      new Set(
+        raw
+          .split(/\s+/)
+          .map((s) => Number(s))
+          .filter((n) => Number.isInteger(n) && n > 0 && n !== process.pid)
+      )
+    );
+
     for (const pid of pids) {
-      if (Number(pid) && Number(pid) !== process.pid) {
-        try {
-          process.kill(Number(pid), 'SIGKILL');
-        } catch (_) {}
-      }
+      let command = '';
+      let args = '';
+      let cwd = '';
+      try {
+        command = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+        args = execFileSync('ps', ['-p', String(pid), '-o', 'args='], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+      } catch (_) {}
+      try {
+        const lsofCwd = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        });
+        const match = lsofCwd.match(/^n(.+)$/m);
+        if (match) cwd = match[1].trim();
+      } catch (_) {}
+
+      results.push({ pid, port, command, args, cwd });
     }
   } catch (_) {}
+  return results;
 }
 
-freeDevPort(3456);
-freeDevPort(3000);
+/**
+ * Identify whether a listening process clearly belongs to THIS repository's dev stack.
+ * Unrelated applications on port 3000/3456 must NEVER be killed automatically.
+ */
+function isProjectDevProcess(procInfo, repoRoot = rootDir) {
+  if (!procInfo || typeof procInfo !== 'object') return false;
+  const resolvedRoot = path.resolve(repoRoot);
+  const cwd = String(procInfo.cwd || '');
+  const args = String(procInfo.args || '');
+  const command = String(procInfo.command || '').toLowerCase();
 
-console.log('\n=============================================================');
-console.log('🚀 Starting Gemini Router (NestJS Backend + Next.js Frontend)');
-console.log('📡 Backend API & WebSocket: http://localhost:3456');
-console.log('🌐 Frontend Web Studio    : http://localhost:3000');
-console.log('=============================================================\n');
+  const isNodeRuntime =
+    command.includes('node') ||
+    command.includes('ts-node') ||
+    command.includes('next') ||
+    /\b(node|ts-node|next)\b/i.test(args);
+  if (!isNodeRuntime) return false;
+
+  const cwdInRepo =
+    Boolean(cwd) &&
+    (path.resolve(cwd) === resolvedRoot ||
+      path.resolve(cwd).startsWith(`${resolvedRoot}${path.sep}`));
+  const argsInRepo = args.includes(resolvedRoot);
+  const looksLikeRepoServer =
+    /src\/main\.ts|next\s+dev|next-server|gemini-router/i.test(args);
+
+  return (cwdInRepo && looksLikeRepoServer) || (argsInRepo && looksLikeRepoServer);
+}
+
+function askConfirmation(question) {
+  return new Promise((resolve) => {
+    if (!process.stdin.isTTY) {
+      return resolve(false);
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (answer) => {
+      rl.close();
+      const norm = String(answer || '').trim().toLowerCase();
+      resolve(norm === 'y' || norm === 'yes');
+    });
+  });
+}
+
+async function stopProcessGracefully(pid, timeoutMs = 2500) {
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch (err) {
+    if (err && err.code === 'ESRCH') return true;
+    return false;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err && err.code === 'ESRCH') return true;
+    }
+  }
+  return false;
+}
+
+async function ensureDevPortsReady(options = {}) {
+  const allowStopOwn = Boolean(options.stopOwnPorts);
+
+  for (const { port, service } of DEV_PORTS) {
+    const listeners = inspectPortListeners(port);
+    if (listeners.length === 0) continue;
+
+    for (const proc of listeners) {
+      const ownedByProject = isProjectDevProcess(proc, rootDir);
+      const summary = `PID ${proc.pid} (${proc.command || 'unknown'}): ${proc.args || '(no args)'}${
+        proc.cwd ? ` [cwd: ${proc.cwd}]` : ''
+      }`;
+
+      if (!ownedByProject) {
+        console.error(`\n⚠️  Port ${port} (${service}) is in use by an UNRELATED process:`);
+        console.error(`    ${summary}`);
+        console.error(
+          `    Refusing to kill unrelated applications automatically. Stop it manually or choose a different PORT.\n`
+        );
+        return false;
+      }
+
+      let approved = allowStopOwn;
+      if (!approved) {
+        console.log(`\n⚠️  Port ${port} (${service}) is held by an existing Donghua Studio dev process:`);
+        console.log(`    ${summary}`);
+        approved = await askConfirmation(`Stop this Donghua Studio process (PID ${proc.pid})? [y/N] `);
+      }
+
+      if (!approved) {
+        console.error(
+          `    Left PID ${proc.pid} running. Re-run with --restart-ports (or stop PID ${proc.pid} manually) to continue.\n`
+        );
+        return false;
+      }
+
+      console.log(`🛑 Sending SIGTERM to stale Donghua Studio process PID ${proc.pid} on port ${port}...`);
+      const exited = await stopProcessGracefully(proc.pid);
+      if (!exited) {
+        console.error(`    PID ${proc.pid} did not exit cleanly after SIGTERM. Please stop it manually.\n`);
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
 
 function runService(name, command, args, cwd, color) {
   const proc = spawn(command, args, {
@@ -63,26 +198,55 @@ function runService(name, command, args, cwd, color) {
   return proc;
 }
 
-// Blue for Backend, Cyan for Frontend
-const backendProc = runService('Backend', 'npm', ['run', 'dev'], backendDir, '\x1b[34m');
-const frontendProc = runService('Frontend', 'npm', ['run', 'dev'], frontendDir, '\x1b[36m');
+async function main() {
+  const cliArgs = new Set(process.argv.slice(2));
+  const stopOwnPorts = cliArgs.has('--restart-ports') || cliArgs.has('--kill-own-ports');
 
-function cleanup() {
-  console.log('\n🛑 Shutting down backend and frontend...');
-  for (const p of [backendProc, frontendProc]) {
-    try {
-      if (p?.pid && process.platform !== 'win32') {
-        process.kill(-p.pid, 'SIGTERM');
-      } else {
-        p?.kill('SIGINT');
-      }
-    } catch (_) {}
+  const portsReady = await ensureDevPortsReady({ stopOwnPorts });
+  if (!portsReady) {
+    process.exit(1);
   }
-  freeDevPort(3456);
-  freeDevPort(3000);
-  process.exit(0);
+
+  console.log('\n=============================================================');
+  console.log('🚀 Starting Gemini Router (NestJS Backend + Next.js Frontend)');
+  console.log('📡 Backend API & WebSocket: http://localhost:3456');
+  console.log('🌐 Frontend Web Studio    : http://localhost:3000');
+  console.log('=============================================================\n');
+
+  // Blue for Backend, Cyan for Frontend
+  const backendProc = runService('Backend', 'npm', ['run', 'dev'], backendDir, '\x1b[34m');
+  const frontendProc = runService('Frontend', 'npm', ['run', 'dev'], frontendDir, '\x1b[36m');
+
+  let shuttingDown = false;
+  function cleanup() {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log('\n🛑 Shutting down backend and frontend...');
+    for (const p of [backendProc, frontendProc]) {
+      try {
+        if (p?.pid && process.platform !== 'win32') {
+          process.kill(-p.pid, 'SIGTERM');
+        } else {
+          p?.kill('SIGINT');
+        }
+      } catch (_) {}
+    }
+    process.exit(0);
+  }
+
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
 }
 
-process.on('SIGINT', cleanup);
-process.on('SIGTERM', cleanup);
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
 
+module.exports = {
+  inspectPortListeners,
+  isProjectDevProcess,
+  ensureDevPortsReady
+};
