@@ -253,11 +253,7 @@ export class TranslationService {
         targetLanguage: job.targetLanguage || 'km',
         episodeGlossary: job.episodeGlossary || ''
       });
-      fs.writeFileSync(
-        srtOutputPath,
-        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(srtOutputPath, formatCuesToSrt(job.cues, { useTranslated: true, stableIds: true }));
       job.outputs = {
         ...(job.outputs || {}),
         srtUrl: job.outputs?.srtUrl || `/outputs/${encodeURIComponent(srtFileName)}`,
@@ -301,11 +297,7 @@ export class TranslationService {
     const srtOutputPath = path.join(this.outputsDir, srtFileName);
 
     if (params.srtContent || !params.srtPath || path.resolve(params.srtPath) !== path.resolve(srtOutputPath)) {
-      fs.writeFileSync(
-        srtOutputPath,
-        formatCuesToSrt(normalizedCues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(srtOutputPath, formatCuesToSrt(normalizedCues, { useTranslated: true, stableIds: true }));
     }
 
     let episodeGlossary: string | undefined;
@@ -380,7 +372,7 @@ export class TranslationService {
 
   getAllJobs() {
     return Array.from(this.activeJobs.values()).reverse().map((j) => ({
-      id: j.id, seriesId:j.seriesId, episodeId:j.episodeId, glossaryVersion:j.glossaryVersion,
+      id: j.id, seriesId:j.seriesId, episodeId:j.episodeId, glossaryVersion:j.glossaryVersion, seriesRevision:j.seriesRevision,
       cuesVersion:j.cuesVersion, lastClientRevision:j.lastClientRevision, episodeGlossary:j.episodeGlossary,
       fileName: j.fileName,
       inputType: j.inputType,
@@ -554,13 +546,12 @@ export class TranslationService {
             startFreshChat: true,
             signal: job.abortController.signal,
             onIntermediateSave: (currentCues: any[]) => {
+              if (signal.aborted) return;
               try {
-                fs.writeFileSync(
-                  srtOutputPath,
-                  formatCuesToSrt(currentCues, { useTranslated: true, bilingual: false }),
-                  'utf8'
-                );
-              } catch (_) {}
+                atomicWrite(srtOutputPath, formatCuesToSrt(currentCues, { useTranslated: true, stableIds: true }));
+              } catch (err) {
+                this.wsHub.addLog('system','warn','Could not save intermediate subtitles. '+sanitizeErrorMessage(err));
+              }
             },
             onProgress: (prog: any) => {
               signal.throwIfAborted();
@@ -627,11 +618,7 @@ export class TranslationService {
         targetLanguage: job.targetLanguage || 'km',
         episodeGlossary: job.episodeGlossary || ''
       });
-      fs.writeFileSync(
-        srtOutputPath,
-        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(srtOutputPath, formatCuesToSrt(job.cues, { useTranslated: true, stableIds: true }));
 
       job.cuesVersion = (job.cuesVersion || 0) + 1;
       job.status = 'completed';
@@ -694,6 +681,13 @@ export class TranslationService {
     if (!job) return null;
     this.onStop?.(jobId);
     if (job.status === 'completed') return job;
+    if (job.phase === 'polishing_khmer') {
+      job.abortController?.abort();
+      job.status = job.phase = 'completed';
+      job.message = 'Polishing stopped. Draft retained.';
+      this.broadcastJob(job);
+      return job;
+    }
     job.abortController?.abort();
     job.status = job.phase = pause ? 'paused' : 'cancelled';
     job.message = pause ? 'Paused by user' : 'Cancelled by user';
@@ -1448,6 +1442,8 @@ export class TranslationService {
     }
 
     if (this.reviewing?.(jobId)) throw new ConflictException('Review in progress');
+    if (job.status !== 'running' && (job.status !== 'completed' || this.running.has(jobId)))
+      throw new ConflictException('Finish translation before polishing.');
     if (job.status === 'running') {
       if (job.phase === 'polishing_khmer') {
         return { ok: true, started: true, alreadyRunning: true, jobId: job.id };
@@ -1462,7 +1458,10 @@ export class TranslationService {
     job.abortController = new AbortController();
     this.broadcastJob(job);
 
-    void this.runPolishJob(job, translationStyle, model);
+    this.running.add(jobId);
+    void this.runPolishJob(job, translationStyle, model).catch(err=>{
+      this.wsHub.addLog('system','error','Could not save polish progress. '+sanitizeErrorMessage(err));
+    }).finally(()=>this.running.delete(jobId));
 
     return {
       ok: true,
@@ -1491,7 +1490,7 @@ export class TranslationService {
       const polishedCues = await polishSubtitlesViaBrowser(workingCues, poolRouter, {
         targetLanguage: targetLang,
         translationStyle,
-        movieContext: job.movieContext,
+        movieContext: this.localizationContext(job,workingCues),
         model: model || job.model,
         batchSize: 35,
         startFreshChat: true,
