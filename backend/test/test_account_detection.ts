@@ -1,3 +1,4 @@
+import './assert-isolated';
 import 'reflect-metadata';
 import * as assert from 'assert';
 import { WsHubService } from '../src/events/ws-hub.service';

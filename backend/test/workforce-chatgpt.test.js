@@ -1,3 +1,4 @@
+require('./assert-isolated');
 const fs = require('fs');
 const os = require('os');
 const test = require('node:test');
