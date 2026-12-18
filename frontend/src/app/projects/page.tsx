@@ -16,38 +16,36 @@ const stages = {
   approved: 'Approved'
 };
 
+function draftKey(project: string, segment: string) {
+  return 'studio:project-draft:' + project + ':' + segment;
+}
+
 function Editor({ p, s, save, perform, select }) {
-  const [target, setTarget] = useState(s.target);
+  const key = draftKey(p.id, s.id);
+  const [draft] = useState(() => {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(key) || 'null');
+      return value?.revision === p.revision && typeof value.target === 'string' &&
+        typeof value.answer === 'string' ? value : null;
+    } catch { return null; }
+  });
+  const [target, setTarget] = useState(draft?.target ?? s.target);
   const [preview, setPreview] = useState<any>();
-  const [answer, setAnswer] = useState('');
+  const [answer, setAnswer] = useState(draft?.answer ?? '');
+  const [storageError, setStorageError] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const qa = p.qa.find((x) => x.id === s.id);
   const approved = s.stage === 'approved';
   const running = p.task?.state === 'running';
   const dirty = target !== s.target;
   useEffect(() => {
-    if (!dirty && !answer.trim()) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = true;
-    };
-    const guard = (e: Event) => {
-      const el = e.target as HTMLElement;
-      if (el.closest('fieldset') || !(e.type === 'change' ? el.matches('select') : el.closest('a,button')))
-        return;
-      if (!window.confirm('Discard unsaved translation or response?')) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-    window.addEventListener('beforeunload', warn);
-    document.addEventListener('click', guard, true);
-    document.addEventListener('change', guard, true);
-    return () => {
-      window.removeEventListener('beforeunload', warn);
-      document.removeEventListener('click', guard, true);
-      document.removeEventListener('change', guard, true);
-    };
-  }, [dirty, answer]);
+    try {
+      if (dirty || answer) sessionStorage.setItem(key, JSON.stringify({revision:p.revision, target, answer}));
+      else sessionStorage.removeItem(key);
+      setStorageError(false);
+    } catch { setStorageError(true); }
+  }, [key, p.revision, dirty, target, answer]);
   function next() {
     const i = p.segments.indexOf(s);
     const item =
@@ -108,12 +106,7 @@ function Editor({ p, s, save, perform, select }) {
         {['102', '103', 'recheck'].includes(s.stage) && (
           <button
             disabled={dirty || !!answer || running || qa.errors.length > 0}
-            onClick={() => {
-              const reviewer = window.prompt(
-                'Enter your name to confirm you checked the saved Khmer against all available Chinese evidence, reviewed the language and rejected any pending alternative.'
-              );
-              if (reviewer?.trim()) save({ action: 'review', reviewer });
-            }}
+            onClick={() => setReviewing(true)}
           >
             Record human review
           </button>
@@ -127,20 +120,18 @@ function Editor({ p, s, save, perform, select }) {
             Approve and lock
           </button>
         )}
-        {approved && (
-          <button
-            onClick={() =>
-              confirm('Reopen this approved translation for revision?') &&
-              save({ action: 'reopen', confirm: true })
-            }
-          >
-            Reopen
-          </button>
+        {approved && !reopening && <button onClick={() => setReopening(true)}>Reopen</button>}
+        {approved && reopening && (
+          <div className="row">
+            <span>Remove approval and unlock this translation for editing?</span>
+            <button onClick={() => setReopening(false)}>Cancel</button>
+            <button onClick={() => save({ action: 'reopen', confirm: true })}>Unlock for revision</button>
+          </div>
         )}
         {!running && !approved && s.stage !== 'human' && (
           <button
             className="primary"
-            disabled={dirty || !!answer}
+            disabled={dirty || (!!answer && !!preview)}
             onClick={() =>
               perform(async () => {
                 const data = await apiRequest(base + '/' + p.id + '/prompt/' + s.id);
@@ -153,6 +144,27 @@ function Editor({ p, s, save, perform, select }) {
           </button>
         )}
       </div>
+      {(dirty || answer) && (
+        <div className="row">
+          <span>{storageError ? 'Draft storage unavailable. Save before leaving.' : 'Unsaved draft in this tab for this revision.'}</span>
+          <button onClick={() => {setTarget(s.target); setAnswer('')}}>Discard draft</button>
+        </div>
+      )}
+      {answer && !preview && <p>Preview this batch again to check your saved response.</p>}
+      {reviewing && (
+        <form className="card" onSubmit={e => {
+          e.preventDefault();
+          const reviewer = String(new FormData(e.currentTarget).get('reviewer') || '').trim();
+          if (reviewer) save({action:'review',reviewer});
+        }}>
+          <p>By signing, you confirm you checked the saved Khmer against the available Chinese evidence, reviewed the language and rejected any pending alternative.</p>
+          <label>Reviewer name<input name="reviewer" required maxLength={120} pattern=".*\S.*" autoFocus /></label>
+          <div className="row">
+            <button type="button" onClick={()=>setReviewing(false)}>Cancel</button>
+            <button className="primary" disabled={dirty || !!answer || running || qa.errors.length>0}>Sign review</button>
+          </div>
+        </form>
+      )}
       {preview && (!dirty || !!answer) && !running && (
         <div className="card">
           <h3>
@@ -338,6 +350,9 @@ export default function Projects() {
         method: 'POST',
         body: { ...command, id, revision: p.revision }
       });
+      if (command.action === 'edit' || command.action === 'reply') {
+        try { sessionStorage.removeItem(draftKey(p.id,id)); } catch {}
+      }
       if (updated.archived) {
         set(null);
         await refresh();

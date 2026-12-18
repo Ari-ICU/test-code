@@ -279,46 +279,45 @@ export default function DashboardPage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showActiveAdvanced, setShowActiveAdvanced] = useState(false);
 
-  // In-app Popup Modal & Toast Notifications (replaces native browser alert())
-  const [popupNotice, setPopupNotice] = useState<{
-    title: string;
+  type Tone = 'info' | 'success' | 'warning' | 'error';
+  type StatusLine = {
+    id: number;
     message: string;
-    variant: 'info' | 'warning' | 'error' | 'success';
+    variant: Tone;
+    action?: { label: string; onClick: () => void };
+  };
+  const [messages, setMessages] = useState<StatusLine[]>([]);
+  const messageId = useRef(0);
+  const dismiss = (id: number) => setMessages(lines => lines.filter(line => line.id !== id));
+  const reportStatus = (message: string, variant: Tone = 'info', action?: StatusLine['action']) => {
+    const id = ++messageId.current;
+    setMessages(lines => [...lines.slice(-3), {id, message, variant, action}]);
+    if (!action && (variant === 'success' || variant === 'info')) {
+      setTimeout(() => dismiss(id), 5000);
+    }
+  };
+  const reportResult = (title: string, message: string, variant: Tone = 'info') =>
+    reportStatus([title, message].filter(Boolean).join(' · '), variant);
+
+  const [timingReview, setTimingReview] = useState<{
+    jobId: string; changes: string[]; resolve: (apply: boolean) => void;
   } | null>(null);
-  const [toasts, setToasts] = useState<
-    Array<{
-      id: number;
-      message: string;
-      variant: 'info' | 'success' | 'warning' | 'error';
-      action?: { label: string; onClick: () => void };
-    }>
-  >([]);
-  const toastIdRef = useRef(0);
-
-  const showPopup = (
-    title: string,
-    message: string,
-    variant: 'info' | 'warning' | 'error' | 'success' = 'info'
-  ) => {
-    setPopupNotice({ title, message, variant });
-  };
-
-  const showToast = (
-    message: string,
-    variant: 'info' | 'success' | 'warning' | 'error' = 'info',
-    action?: { label: string; onClick: () => void }
-  ) => {
-    const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev.slice(-3), { id, message, variant, action }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, action ? 5500 : 3600);
-  };
+  const reviewTiming = (jobId: string, changes: string[]) =>
+    new Promise<boolean>(resolve => setTimingReview({jobId, changes, resolve}));
+  useEffect(() => {
+    if (!timingReview) return;
+    if (currentJob?.id !== timingReview.jobId) {
+      timingReview.resolve(false);
+      setTimingReview(null);
+    }
+    return () => timingReview.resolve(false);
+  }, [currentJob?.id, timingReview]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPopupNotice(null);
+        setShowClearConfirm(false);
+        setTimingReview(null);
         setScreenshotModalOpen(false);
       }
     };
@@ -646,7 +645,7 @@ export default function DashboardPage() {
               if (payload?.status === 'ready') {
                 setIsExportingVideo(false);
                 setExportProgress(null);
-                showToast('MP4 video with Khmer subtitles is ready!', 'success');
+                reportStatus('MP4 video with Khmer subtitles is ready!', 'success');
                 if (pendingAutoDownloadRef.current && payload?.downloadUrl) {
                   pendingAutoDownloadRef.current = false;
                   triggerVideoAttachmentDownload(
@@ -659,7 +658,7 @@ export default function DashboardPage() {
                 setExportProgress(null);
                 if (pendingAutoDownloadRef.current) {
                   pendingAutoDownloadRef.current = false;
-                  showPopup('Export MP4 Failed', payload?.message || 'Export failed', 'error');
+                  reportResult('Export MP4 Failed', payload?.message || 'Export failed', 'error');
                 }
               } else {
                 setIsExportingVideo(true);
@@ -817,9 +816,9 @@ export default function DashboardPage() {
     try {
       const data = await browserService.launch();
       setBrowserStatus(data);
-      showToast('Connected to Gemini Chrome', 'success');
+      reportStatus('Connected to Gemini Chrome', 'success');
     } catch (err: any) {
-      showPopup('Browser Launch Failed', err.message || 'Could not launch Google Chrome.', 'error');
+      reportResult('Browser Launch Failed', err.message || 'Could not launch Google Chrome.', 'error');
     }
   };
 
@@ -828,9 +827,9 @@ export default function DashboardPage() {
     try {
       const data = await browserService.newChat();
       setBrowserStatus(data);
-      showToast('Started a fresh Gemini chat', 'success');
+      reportStatus('Started a fresh Gemini chat', 'success');
     } catch (err: any) {
-      showPopup('Reset Chat Failed', err.message || 'Could not reset Gemini chat.', 'error');
+      reportResult('Reset Chat Failed', err.message || 'Could not reset Gemini chat.', 'error');
     }
   };
 
@@ -860,9 +859,9 @@ export default function DashboardPage() {
       if (Array.isArray(modelsData?.models) && modelsData.models.length > 0) {
         setModelOptions(modelsData.models);
       }
-      showToast('Synced latest subtitles from server', 'info');
+      reportStatus('Synced latest subtitles from server', 'info');
     } catch (_) {
-      showToast('Could not sync with server', 'error');
+      reportStatus('Could not sync with server', 'error');
     }
   };
 
@@ -872,7 +871,7 @@ export default function DashboardPage() {
       await autosaveRef.current?.flush();
       await jobsService.clearAllJobs();
     } catch (error:any) {
-      showPopup('Could not archive jobs',error.message,'error');
+      reportResult('Could not archive jobs',error.message,'error');
       return;
     }
     cuesRef.current = [];
@@ -890,7 +889,7 @@ export default function DashboardPage() {
     pendingAutoDownloadRef.current = false;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
-    showToast('Archived all jobs', 'success');
+    reportStatus('Archived all jobs', 'success');
   };
 
   // Live Screenshot Peek
@@ -901,14 +900,14 @@ export default function DashboardPage() {
         setScreenshotSrc(data.image);
         setScreenshotModalOpen(true);
       } else {
-        showPopup(
+        reportResult(
           'Browser Not Ready',
           'Gemini Chrome is not open yet. Click Connect Gemini in the top bar first.',
           'warning'
         );
       }
     } catch (err: any) {
-      showPopup('Screenshot Failed', err.message || 'Could not capture Gemini browser tab.', 'error');
+      reportResult('Screenshot Failed', err.message || 'Could not capture Gemini browser tab.', 'error');
     }
   };
 
@@ -979,7 +978,7 @@ export default function DashboardPage() {
     try {
       await autosaveRef.current?.flush();
     } catch (flushErr: any) {
-      showPopup(
+      reportResult(
         'Unsaved Subtitle Changes',
         flushErr?.message || 'Previous subtitle edits could not be saved. Click Retry before switching jobs.',
         'error'
@@ -1010,12 +1009,12 @@ export default function DashboardPage() {
       });
       setActiveCueIndex(null);
       setIsTranslating(false);
-      showToast(
+      reportStatus(
         `Loaded ${data.cues?.length || 0} subtitles from ${opts.label || 'SRT'} — ready to export!`,
         'success'
       );
     } catch (err: any) {
-      showPopup('Load SRT Failed', err.message || 'Could not load SRT onto this video.', 'error');
+      reportResult('Load SRT Failed', err.message || 'Could not load SRT onto this video.', 'error');
     } finally {
       setIsLoadingSrt(false);
     }
@@ -1029,7 +1028,7 @@ export default function DashboardPage() {
       const srtContent = await file.text();
       await handleLoadSrt({ srtContent, label: file.name });
     } catch (err: any) {
-      showPopup('Read SRT Failed', err.message || 'Could not read the selected SRT file.', 'error');
+      reportResult('Read SRT Failed', err.message || 'Could not read the selected SRT file.', 'error');
     }
   };
 
@@ -1038,7 +1037,7 @@ export default function DashboardPage() {
     try {
       await autosaveRef.current?.flush();
     } catch (flushErr: any) {
-      showPopup(
+      reportResult(
         'Unsaved Subtitle Changes',
         flushErr?.message || 'Previous subtitle edits could not be saved. Click Retry before starting a new job.',
         'error'
@@ -1054,7 +1053,7 @@ export default function DashboardPage() {
           if (currentJob?.id) {
             data = await restartExistingJobOrLocalFallback(currentJob);
           } else {
-            showPopup('No File Selected', 'Please select or drop a movie or subtitle file first.', 'warning');
+            reportResult('No File Selected', 'Please select or drop a movie or subtitle file first.', 'warning');
             setIsTranslating(false);
             return;
           }
@@ -1101,7 +1100,7 @@ export default function DashboardPage() {
           if (currentJob?.id) {
             data = await restartExistingJobOrLocalFallback(currentJob);
           } else {
-            showPopup('Path Required', 'Please enter the full file path on your Mac.', 'warning');
+            reportResult('Path Required', 'Please enter the full file path on your Mac.', 'warning');
             setIsTranslating(false);
             return;
           }
@@ -1132,9 +1131,9 @@ export default function DashboardPage() {
       const started = await jobsService.getJob(data.jobId);
       setCurrentJob(started);
       setIsTranslating(started.status==='running');
-      showToast('Translation job started', 'success');
+      reportStatus('Translation job started', 'success');
     } catch (err: any) {
-      showPopup('Translation Error', err.message || 'Could not start translation job.', 'error');
+      reportResult('Translation Error', err.message || 'Could not start translation job.', 'error');
       setIsTranslating(false);
     }
   };
@@ -1224,7 +1223,7 @@ export default function DashboardPage() {
               pendingAutoDownloadRef.current = false;
               setIsExportingVideo(false);
               setExportProgress(null);
-              showPopup('Export MP4 Failed', st.message || 'Export failed', 'error');
+              reportResult('Export MP4 Failed', st.message || 'Export failed', 'error');
             }
           }
         } catch (_) {}
@@ -1233,7 +1232,7 @@ export default function DashboardPage() {
       pendingAutoDownloadRef.current = false;
       setIsExportingVideo(false);
       setExportProgress(null);
-      showPopup('Export MP4 Failed', err.message || String(err), 'error');
+      reportResult('Export MP4 Failed', err.message || String(err), 'error');
     }
   };
 
@@ -1435,7 +1434,7 @@ export default function DashboardPage() {
       const res = await fetch(`${backendDirect}/api/jobs/pick-folder`, { method: 'POST', credentials: 'include' });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        showPopup(
+        reportResult(
           'Restart Backend Needed',
           res.status === 404
             ? 'Please restart npm run dev once so the new Finder folder picker route is active.'
@@ -1449,7 +1448,7 @@ export default function DashboardPage() {
         try { localStorage.setItem('studio_reel_output_dir', data.folderPath); } catch (_) {}
       }
     } catch (err: any) {
-      showPopup('Folder Picker Unavailable', err?.message || 'You can also type or paste any folder path directly.', 'warning');
+      reportResult('Folder Picker Unavailable', err?.message || 'You can also type or paste any folder path directly.', 'warning');
     } finally {
       setIsPickingFolder(false);
     }
@@ -1489,7 +1488,7 @@ export default function DashboardPage() {
       if (dlUrl && !reelOutputDir.trim()) {
         triggerVideoAttachmentDownload(dlUrl, data.fileName || 'reel_9x16.mp4');
       }
-      showPopup(
+      reportResult(
         '9:16 Reel Ready',
         data.outputPath
           ? `Saved to: ${data.outputPath}`
@@ -1497,7 +1496,7 @@ export default function DashboardPage() {
         'success'
       );
     } catch (err: any) {
-      showPopup('Export 9:16 Reel Failed', err?.message || String(err), 'error');
+      reportResult('Export 9:16 Reel Failed', err?.message || String(err), 'error');
     } finally {
       setIsExportingReel(false);
       setExportProgress(null);
@@ -1543,9 +1542,9 @@ export default function DashboardPage() {
         exportedCount++;
         await new Promise((r) => setTimeout(r, 600));
       }
-      showPopup('All Reels Ready', `Exported & downloaded ${exportedCount} vertical 9:16 Reels!`, 'success');
+      reportResult('All Reels Ready', `Exported & downloaded ${exportedCount} vertical 9:16 Reels!`, 'success');
     } catch (err: any) {
-      showPopup('Batch Reel Export Failed', err?.message || String(err), 'error');
+      reportResult('Batch Reel Export Failed', err?.message || String(err), 'error');
     } finally {
       setReelBatchStatus(null);
       setIsExportingReel(false);
@@ -1595,13 +1594,13 @@ export default function DashboardPage() {
         }
       }
       const listSummary = parts.map((p) => `• Part ${p.partIndex}/${p.totalParts} (${Math.round(p.durationSec)}s): ${p.fileName}`).join('\n');
-      showPopup(
+      reportResult(
         `Split EP into ${parts.length} Parts Ready!`,
         `${data.outputDir ? `Saved to: ${data.outputDir}\n` : ''}${listSummary}`,
         'success'
       );
     } catch (err: any) {
-      showPopup('Episode Split Failed', err?.message || String(err), 'error');
+      reportResult('Episode Split Failed', err?.message || String(err), 'error');
     } finally {
       setReelBatchStatus(null);
       setIsExportingReel(false);
@@ -1677,7 +1676,7 @@ export default function DashboardPage() {
       await workforceService.verifyModels({ refresh: true });
       await fetchWorkforceState();
     } catch (err: any) {
-      showPopup('Model Verification Failed', err?.message || 'Could not verify models', 'error');
+      reportResult('Model Verification Failed', err?.message || 'Could not verify models', 'error');
     } finally {
       setWorkforceBusy(false);
     }
@@ -1689,7 +1688,7 @@ export default function DashboardPage() {
       await workforceService.updateConfig(cfg);
       await handleWorkforceVerify();
     } catch (err: any) {
-      showPopup('Config Update Failed', err?.message || 'Could not update model config', 'error');
+      reportResult('Config Update Failed', err?.message || 'Could not update model config', 'error');
     } finally {
       setWorkforceBusy(false);
     }
@@ -1704,7 +1703,7 @@ export default function DashboardPage() {
       await fetchWorkforceState();
       await handleSyncJobs();
     } catch (err: any) {
-      showPopup('AI Workforce Error', err?.message || 'Workforce request failed', 'error');
+      reportResult('AI Workforce Error', err?.message || 'Workforce request failed', 'error');
     } finally {
       setWorkforceBusy(false);
     }
@@ -1728,7 +1727,7 @@ export default function DashboardPage() {
     try {
       await apiRequest('/api/jobs/'+currentJob.id+'/'+action,{method:'POST'});
       await openSaved(currentJob.id);
-    } catch(e:any) {showPopup('Job control',e.message,'error')}
+    } catch(e:any) {reportResult('Job control',e.message,'error')}
   };
 
   const reviewCue = async (cue:StudioCue,action:string,details:Record<string,unknown>={}) => {
@@ -1743,7 +1742,7 @@ export default function DashboardPage() {
         method:'POST',body:{version:saved.cuesVersion,action,...details}
       });
       setCurrentJob(prev=>prev?.id===next.id?next:prev);
-    } catch(e:any) {showPopup('Subtitle review',e.message,'error')}
+    } catch(e:any) {reportResult('Subtitle review',e.message,'error')}
   };
 
   const downloadRelease = async (format:string) => {
@@ -1759,7 +1758,7 @@ export default function DashboardPage() {
       anchor.download=currentJob.fileName+'.km.'+format;
       anchor.click();
       setTimeout(()=>URL.revokeObjectURL(href),1000);
-    } catch(e:any){showPopup('Export blocked',e.message,'error')}
+    } catch(e:any){reportResult('Export blocked',e.message,'error')}
   };
 
   const handleRepairTiming = async () => {
@@ -1769,13 +1768,14 @@ export default function DashboardPage() {
       await autosaveRef.current?.flush();
       let data = await jobsService.runQualityCheck<any>(currentJob.id);
       if(data.proposedFixes?.length) {
-        if(!confirm(data.proposedFixes.map((f:any)=>f.message).join('\n')+'\nApply these timing changes?')) return;
+        if (!await reviewTiming(currentJob.id, data.proposedFixes.map((f:any) => f.message))) return;
+        await autosaveRef.current?.flush();
         data=await jobsService.runQualityCheck<any>(currentJob.id,{autoFix:true,version:data.cuesVersion});
       }
       await handleSyncJobs();
       const score = data?.report?.score ?? 100;
       const fixes = data?.fixesApplied?.length ?? 0;
-      showPopup(
+      reportResult(
         'Timing & QC Complete',
         fixes > 0
           ? `Applied ${fixes} timing/subtitle repair(s). Automated score: ${score}/100.`
@@ -1783,7 +1783,7 @@ export default function DashboardPage() {
         data.report?.passed ? 'success' : 'warning'
       );
     } catch (err: any) {
-      showPopup('Repair Timing Failed', err?.message || 'Could not run quality check', 'error');
+      reportResult('Repair Timing Failed', err?.message || 'Could not run quality check', 'error');
     } finally {
       setRepairingTiming(false);
     }
@@ -1803,13 +1803,13 @@ export default function DashboardPage() {
     });
   };
 
-  // Delete a single subtitle cue inline (with instant persistence and Undo toast)
+  // Delete a single subtitle cue inline (with instant persistence and inline Undo)
   const handleDeleteCue = async (index: number) => {
     if (!currentJob || !currentJob.cues || index < 0 || index >= currentJob.cues.length) return;
     try {
       await autosaveRef.current?.flush();
     } catch (flushErr: any) {
-      showToast(flushErr?.message || 'Retry saving pending edits before deleting a cue.', 'error');
+      reportStatus(flushErr?.message || 'Retry saving pending edits before deleting a cue.', 'error');
       return;
     }
     const jobId = currentJob.id;
@@ -1845,19 +1845,19 @@ export default function DashboardPage() {
           await jobsService.updateCues(jobId, base);
           setSaveState('saved');
           setExistingSrtInfo((prev) => (prev ? { ...prev, cueCount: base.length } : null));
-          showToast(`Restored subtitle #${insertAt + 1}`, 'success');
+          reportStatus(`Restored subtitle #${insertAt + 1}`, 'success');
         } catch (err: any) {
           setSaveState('error');
           setSaveError(err?.message || 'Failed to restore subtitle line');
-          showToast('Failed to restore subtitle line', 'error');
+          reportStatus('Failed to restore subtitle line', 'error');
         }
       } else {
-        showToast(`Restored subtitle #${insertAt + 1}`, 'success');
+        reportStatus(`Restored subtitle #${insertAt + 1}`, 'success');
       }
     };
 
     if (!jobId) {
-      showToast(`Deleted subtitle #${index + 1}`, 'info', {
+      reportStatus(`Deleted subtitle #${index + 1}`, 'info', {
         label: 'Undo',
         onClick: handleUndoDelete
       });
@@ -1870,7 +1870,7 @@ export default function DashboardPage() {
       await jobsService.updateCues(jobId, updated);
       setSaveState('saved');
       setExistingSrtInfo((prev) => (prev ? { ...prev, cueCount: updated.length } : null));
-      showToast(`Deleted subtitle #${index + 1}`, 'info', {
+      reportStatus(`Deleted subtitle #${index + 1}`, 'info', {
         label: 'Undo',
         onClick: handleUndoDelete
       });
@@ -1885,7 +1885,7 @@ export default function DashboardPage() {
       syncTick();
       setSaveState('error');
       setSaveError(err?.message || 'Failed to delete subtitle line');
-      showToast('Failed to delete subtitle line', 'error');
+      reportStatus('Failed to delete subtitle line', 'error');
     }
   };
 
@@ -1915,17 +1915,18 @@ export default function DashboardPage() {
           return old && (old.startMs!==c.startMs || old.endMs!==c.endMs) ?
             ['#'+c.index+'   '+old.startTime+' – '+old.endTime+' → '+c.startTime+' – '+c.endTime] : [];
         });
-        if(!differences.length) {showToast('No timing changes proposed','info');return}
-        if(!confirm(differences.join('\n')+'\nApply these alignment changes?')) return;
+        if(!differences.length) {reportStatus('No timing changes proposed','info');return}
+        if (!await reviewTiming(currentJob.id, differences)) return;
+        await autosaveRef.current?.flush();
         await apiRequest('/api/jobs/'+currentJob.id+'/update-cues',{method:'POST',body:{cues:data.cues,version:data.version}});
         cuesRef.current = data.cues;
-        setCurrentJob((prev) => (prev ? { ...prev, cues: data.cues } : null));
+        setCurrentJob((prev) => (prev?.id === currentJob.id ? { ...prev, cues: data.cues } : prev));
         setTimingOffsetMs(0);
         syncTick();
-        showToast(`Synchronized ${data.cues.length} subtitle lines!`, 'success');
+        reportStatus(`Synchronized ${data.cues.length} subtitle lines!`, 'success');
       }
     } catch (err: any) {
-      showPopup('Sync Timing Failed', err.message || 'Could not synchronize subtitle timing.', 'error');
+      reportResult('Sync Timing Failed', err.message || 'Could not synchronize subtitle timing.', 'error');
     } finally {
       setAligningVoice(false);
     }
@@ -1972,14 +1973,14 @@ export default function DashboardPage() {
         }
       );
       if (Array.isArray(data.cues) && data.cues.length > 0) {
-        setCurrentJob((prev) => (prev ? { ...prev, cues: data.cues } : null));
-        showToast('Khmer subtitles modernized!', 'success');
+        setCurrentJob((prev) => (prev?.id === currentJob.id ? { ...prev, cues: data.cues } : prev));
+        reportStatus('Khmer subtitles modernized!', 'success');
       } else if (data.started) {
         setCurrentJob((prev) => (prev ? { ...prev, status: 'running', phase: 'polishing_khmer', percent: 0 } : null));
-        showToast('Modernizing Khmer subtitles in background…', 'info');
+        reportStatus('Modernizing Khmer subtitles in background…', 'info');
       }
     } catch (err: any) {
-      showPopup('Modernize Failed', err.message || 'Failed to modernize Khmer translation.', 'error');
+      reportResult('Modernize Failed', err.message || 'Failed to modernize Khmer translation.', 'error');
     } finally {
       setPolishingTranslation(false);
     }
@@ -2032,10 +2033,10 @@ export default function DashboardPage() {
       const data = await parseJsonSafely<{ translatedText?: string }>(res, 'Re-translation failed');
       if (data?.translatedText) {
         handleCueChange(index, data.translatedText);
-        showToast('Updated subtitle line', 'success');
+        reportStatus('Updated subtitle line', 'success');
       }
     } catch (err: any) {
-      showPopup('Re-translation Failed', err.message || 'Could not refine this subtitle line.', 'error');
+      reportResult('Re-translation Failed', err.message || 'Could not refine this subtitle line.', 'error');
     } finally {
       setRetranslatingIndex(null);
     }
@@ -2243,6 +2244,44 @@ export default function DashboardPage() {
           </div>
         </div>
       </header>
+      {showClearConfirm && (
+        <section className="studio-decision">
+          <p>Archive all jobs and stop active work? Files stay on disk. Restore jobs from Library → Archives.</p>
+          <button onClick={() => setShowClearConfirm(false)}>Cancel</button>
+          <button className="text-red-300" onClick={() => {
+            setShowClearConfirm(false);
+            void handleClearAllJobs();
+          }}>Archive all jobs</button>
+        </section>
+      )}
+      {timingReview && (
+        <section className="studio-decision">
+          <div className="flex-1 min-w-0">
+            <strong>Review timing changes ({timingReview.changes.length})</strong>
+            <ul className="max-h-24 overflow-y-auto font-mono text-zinc-300">
+              {timingReview.changes.map((change,i) => <li key={i}>{change}</li>)}
+            </ul>
+          </div>
+          <button onClick={() => { timingReview.resolve(false); setTimingReview(null); }}>Cancel</button>
+          <button className="text-teal-300" onClick={() => {
+            timingReview.resolve(true);
+            setTimingReview(null);
+          }}>Apply changes</button>
+        </section>
+      )}
+      <div role="status" className="studio-log">
+        {messages.map(line => (
+          <div key={line.id} data-tone={line.variant}>
+            <span>{line.message}</span>
+            {line.action && <button onClick={() => {
+              dismiss(line.id);
+              line.action.onClick();
+            }}>{line.action.label}</button>}
+            <button aria-label="Dismiss message" onClick={() => dismiss(line.id)}><X size={14}/></button>
+          </div>
+        ))}
+      </div>
+
 
       <input
         ref={srtFileInputRef}
@@ -3019,47 +3058,6 @@ export default function DashboardPage() {
         </main>
       )}
 
-      {/* Confirm archiving all jobs */}
-      {showClearConfirm && (
-        <div
-          onClick={() => setShowClearConfirm(false)}
-          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-lg border border-[#2a2e37] bg-[#181a1f] p-5 shadow-2xl space-y-4"
-          >
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-zinc-100">Archive all jobs?</h3>
-              <p className="text-xs text-zinc-400">
-                This stops all active jobs and hides every job from the Library. Restore a job from Library → Archives. Your files, checkpoints and series records stay on disk.
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setShowClearConfirm(false)}
-                className="h-8 text-xs bg-[#1f2229] border-[#2a2e37] text-zinc-200 hover:bg-[#262a33]"
-              >
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => {
-                  setShowClearConfirm(false);
-                  handleClearAllJobs();
-                }}
-                className="h-8 text-xs"
-              >
-                Archive all jobs
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Keyboard Shortcuts & Workspace Help Modal */}
       {showHelpModal && (
         <div
@@ -3109,124 +3107,6 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
-
-      {/* Clean In-App Popup Modal (replaces browser alert) */}
-      <AnimatePresence>
-        {popupNotice && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setPopupNotice(null)}
-            className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0, y: 6 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.95, opacity: 0, y: 6 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#121316] p-5 shadow-2xl space-y-4"
-            >
-              <div className="flex items-start gap-3">
-                <div
-                  className={`w-10 h-10 rounded-xl border flex items-center justify-center flex-shrink-0 ${
-                    popupNotice.variant === 'error'
-                      ? 'bg-red-500/15 border-red-500/30 text-red-400'
-                      : popupNotice.variant === 'warning'
-                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-                      : popupNotice.variant === 'success'
-                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                      : 'bg-blue-500/15 border-blue-500/30 text-blue-400'
-                  }`}
-                >
-                  {popupNotice.variant === 'error' ? (
-                    <AlertCircle className="w-5 h-5" />
-                  ) : popupNotice.variant === 'warning' ? (
-                    <AlertTriangle className="w-5 h-5" />
-                  ) : popupNotice.variant === 'success' ? (
-                    <CheckCircle2 className="w-5 h-5" />
-                  ) : (
-                    <Info className="w-5 h-5" />
-                  )}
-                </div>
-                <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-white">{popupNotice.title}</h3>
-                    <button
-                      onClick={() => setPopupNotice(null)}
-                      className="text-zinc-500 hover:text-zinc-300 p-1 rounded-md transition-colors"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed break-words">
-                    {popupNotice.message}
-                  </p>
-                </div>
-              </div>
-              <div className="flex justify-end pt-1">
-                <Button size="sm" onClick={() => setPopupNotice(null)} className="px-5">
-                  OK
-                </Button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Corner Toast Notifications */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
-        <AnimatePresence>
-          {toasts.map((t) => (
-            <motion.div
-              key={t.id}
-              initial={{ opacity: 0, y: 12, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.18 }}
-              className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-xl backdrop-blur-md text-xs ${
-                t.variant === 'error'
-                  ? 'bg-[#1a1113]/95 border-red-500/40 text-red-200'
-                  : t.variant === 'warning'
-                  ? 'bg-[#1a1710]/95 border-amber-500/40 text-amber-200'
-                  : t.variant === 'success'
-                  ? 'bg-[#0f1914]/95 border-emerald-500/40 text-emerald-200'
-                  : 'bg-[#121316]/95 border-zinc-700 text-zinc-200'
-              }`}
-            >
-              {t.variant === 'error' ? (
-                <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
-              ) : t.variant === 'warning' ? (
-                <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
-              ) : t.variant === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-              ) : (
-                <Info className="w-4 h-4 text-blue-400 flex-shrink-0" />
-              )}
-              <span className="flex-1 leading-snug">{t.message}</span>
-              {t.action && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToasts((prev) => prev.filter((item) => item.id !== t.id));
-                    t.action?.onClick();
-                  }}
-                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-medium transition-colors flex-shrink-0"
-                >
-                  {t.action.label}
-                </button>
-              )}
-              <button
-                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
-                className="text-zinc-400 hover:text-white p-0.5"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
 
       {/* Gemini browser preview */}
       <AnimatePresence>

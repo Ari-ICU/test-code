@@ -20,6 +20,21 @@ const labels = {
   gender:'Gender', personality:'Personality', speakingStyle:'Speaking style', relationships:'Relationships',
   status:'Social status', level:'Cultivation rank', pronouns:'Preferred pronouns', honorifics:'Honorifics', previousAppearances:'Previous appearances'
 };
+function TermApproval({term,terms,saving,save}) {
+  const [replacing,setReplacing] = useState(false);
+  const prior = terms.find(t => t.status==='approved' && t.source===term.source &&
+    t.scope===term.scope && t.episode===term.episode);
+  const approve = () => save('approve',{termId:term.id,replace:prior?.khmer});
+  if (!prior || !replacing) return (
+    <button className={button} disabled={saving} onClick={() => prior ? setReplacing(true) : approve()}>Approve</button>
+  );
+  return <div className="flex items-center flex-wrap gap-2">
+    <span>Replace {prior.khmer} with {term.khmer}?</span>
+    <button className={button} onClick={()=>setReplacing(false)}>Cancel</button>
+    <button className={primary} disabled={saving} onClick={approve}>Replace spelling</button>
+  </div>;
+}
+
 export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
   const [open,setOpen] = useState(false);
   const [list,setList] = useState<any[]>([]);
@@ -149,10 +164,7 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
                   <p>{term.source} → {term.khmer} · {term.category} · {term.episode || term.scope} · {term.status}</p>
                   {term.status==='pending' && <div className="flex flex-wrap gap-2">
                     {term.conflict && <span className="text-amber-300">Approved spelling · {term.conflict}</span>}
-                    <button className={button} onClick={()=>{
-                      const prior=terms.find((t:any)=>t.status==='approved' && t.source===term.source && t.scope===term.scope && t.episode===term.episode);
-                      if(!prior || confirm('Replace '+prior.khmer+' with '+term.khmer+'?')) save('approve',{termId:term.id,replace:prior?.khmer});
-                    }}>Approve</button>
+                    <TermApproval key={series.revision} term={term} terms={terms} saving={saving} save={save}/>
                     <button className={button} onClick={()=>save('reject',{termId:term.id})}>Reject</button>
                   </div>}
                 </div>)}

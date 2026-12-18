@@ -596,3 +596,33 @@
   z-index: 30;
   pointer-events: none;
 }
+
+.studio-log {
+  flex: none;
+  max-height: 16vh;
+  overflow-y: auto;
+}
+.studio-log > div, .studio-decision {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--edge);
+  font-size: 12px;
+}
+.studio-decision { flex: none; flex-wrap: wrap; }
+.studio-decision p, .studio-log span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.studio-log [data-tone="error"] { color: #fda4af; }
+.studio-log [data-tone="warning"] { color: #fcd490; }
+.studio-log [data-tone="success"] { color: var(--mint); }
+.studio-log button, .studio-decision button {
+  border: 1px solid #354356;
+  padding: 5px 9px;
+  border-radius: 6px;
+}
+.studio-log button:hover, .studio-decision button:hover { background: #293443; }
