@@ -46,7 +46,7 @@ function normalizeForDup(s) {
 function hasProtectedWorkflowReferences(cue, protectedIdsSet) {
   if (!cue || typeof cue !== 'object') return false;
   if (protectedIdsSet && protectedIdsSet.has(cue.subtitleId)) return true;
-  if (cue.humanApproved) return true;
+  if (cue.humanApproved || cue.locked) return true;
   if (cue.approvedCorrection !== undefined && cue.approvedCorrection !== null && String(cue.approvedCorrection).trim() !== '') {
     return true;
   }
@@ -83,6 +83,7 @@ function autoRepairCuesForExport(cues, options = {}) {
     .map((c, origPos) => {
       const stableId = resolveStableSubtitleId(c, origPos + 1);
       idMap[stableId] = stableId;
+      if (c.locked || c.humanApproved) return {...c,subtitleId:stableId,_origPos:origPos};
       return {
         ...c,
         index: stableId,
@@ -152,6 +153,7 @@ function autoRepairCuesForExport(cues, options = {}) {
 
   for (let i = 0; i < deduped.length; i++) {
     const c = deduped[i];
+    if (c.locked || c.humanApproved) continue;
     if (c.endMs <= c.startMs + 250) {
       c.endMs = c.startMs + 400;
       fixesApplied.push({
@@ -163,7 +165,7 @@ function autoRepairCuesForExport(cues, options = {}) {
     }
     if (i > 0 && c.startMs < deduped[i - 1].endMs) {
       const prev = deduped[i - 1];
-      if (c.startMs >= prev.startMs + 350) {
+      if (!prev.locked && !prev.humanApproved && c.startMs >= prev.startMs + 350) {
         prev.endMs = c.startMs - 20;
         prev.endTime = formatMsToSrtTime(prev.endMs);
       } else {
@@ -328,6 +330,21 @@ function runFullQualityControl(cues, options = {}) {
   const dubbedPlacements = Array.isArray(options.dubbedPlacements) ? options.dubbedPlacements : [];
 
   const issues = [];
+
+  const ids = new Set();
+  if (!list.length) issues.push({category:'structure',severity:'error',message:'Empty subtitle track'});
+  for (const [i,c] of list.entries()) {
+    const id = c.originalId ?? c.subtitleId ?? c.index;
+    const block = message=>issues.push({category:'structure',severity:'error',cueIndex:id || i+1,message});
+    if (!Number.isSafeInteger(id) || id<=0 || ids.has(id)) block('Missing or duplicate subtitle ID at line '+(i+1));
+    ids.add(id);
+    if (!Number.isFinite(c.startMs) || !Number.isFinite(c.endMs) || c.startMs<0) block('Invalid time at line '+(i+1));
+    const text = String(c.translatedText || '');
+    if (!text.trim() && !isSoundEffectCue(c.text)) block('Missing translation at line '+(i+1));
+    if (/\uFFFD|\u17D2(?![\u1780-\u17A2])|\n\s*\n|-->/.test(text)) block('Broken formatting or Unicode at line '+(i+1));
+    if (text.length > 100 || text.split('\n').length > 2 || text.length*1000 > 28*(c.endMs-c.startMs))
+      issues.push({category:'readability',severity:'warning',cueIndex:id,message:'Review length or reading speed at line '+(i+1)});
+  }
 
   // 1. Translation accuracy & Khmer Unicode hygiene
   const allowedChineseTerms = Array.isArray(options.allowedChineseTerms) ? options.allowedChineseTerms : [];

@@ -279,7 +279,7 @@ function formatCuesToSrt(cues, options = {}) {
 
   return ordered
     .map((cue, idx) => {
-      const number = idx + 1;
+      const number = options.stableIds ? resolveStableSubtitleId(cue,idx+1) : idx + 1;
       const { startMs, endMs } = normalizeCueWindow(cue);
       const start = formatMsToSrtTime(startMs);
       const end = formatMsToSrtTime(endMs);
@@ -287,13 +287,13 @@ function formatCuesToSrt(cues, options = {}) {
         ? cue.translatedText || cue.text || ''
         : cue.text || '';
       const primary =
-        useTranslated && KHMER_CHAR_RE.test(rawPrimary)
+        useTranslated && !cue.humanApproved && !cue.locked && KHMER_CHAR_RE.test(rawPrimary)
           ? cleanTranslatedSubtitleText(rawPrimary, 'km')
           : rawPrimary;
 
       let body = primary;
       if (bilingual && cue.translatedText && cue.text && cue.translatedText !== cue.text) {
-        const transLine = KHMER_CHAR_RE.test(cue.translatedText)
+        const transLine = !cue.humanApproved && !cue.locked && KHMER_CHAR_RE.test(cue.translatedText)
           ? cleanTranslatedSubtitleText(cue.translatedText, 'km')
           : cue.translatedText;
         body = `${transLine}\n${cue.text}`;
@@ -312,7 +312,7 @@ function formatCuesToVtt(cues, options = {}) {
   const ordered = sortCuesForExportChronologically(cues);
 
   const blocks = ordered.map((cue, idx) => {
-    const number = idx + 1;
+    const number = options.stableIds ? resolveStableSubtitleId(cue,idx+1) : idx + 1;
     const { startMs, endMs } = normalizeCueWindow(cue);
     const start = formatMsToVttTime(startMs);
     const end = formatMsToVttTime(endMs);
@@ -320,13 +320,13 @@ function formatCuesToVtt(cues, options = {}) {
       ? cue.translatedText || cue.text || ''
       : cue.text || '';
     const primary =
-      useTranslated && KHMER_CHAR_RE.test(rawPrimary)
+      useTranslated && !cue.humanApproved && !cue.locked && KHMER_CHAR_RE.test(rawPrimary)
         ? cleanTranslatedSubtitleText(rawPrimary, 'km')
         : rawPrimary;
 
     let body = primary;
     if (bilingual && cue.translatedText && cue.text && cue.translatedText !== cue.text) {
-      const transLine = KHMER_CHAR_RE.test(cue.translatedText)
+      const transLine = !cue.humanApproved && !cue.locked && KHMER_CHAR_RE.test(cue.translatedText)
         ? cleanTranslatedSubtitleText(cue.translatedText, 'km')
         : cue.translatedText;
       body = `${transLine}\n${cue.text}`;

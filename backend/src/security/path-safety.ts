@@ -191,6 +191,7 @@ export function sanitizeErrorMessage(err: any, fallback = 'Request failed'): str
   if (!raw) return fallback;
   let cleaned = raw
     .split('\n')[0]
+    .replace(/(?:set-cookie|cookie|authorization)\s*[:=].*/gi,'[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
     .replace(/(?:token|api[_-]?key|cookie|secret|password)\s*[:=]\s*\S+/gi, '[REDACTED]')
     .replace(/\/Users\/[^\s:'")]+/g, '[local-path]')
@@ -239,6 +240,7 @@ export function sanitizeJobForClient(job: any): any {
   const { filePath: _fp, sfxAudioPath: _sfx, workDir, sfxPath, abortController, sourceVersion, ...rest } = job;
   return {
     ...rest,
+    ...(rest.message ? {message:sanitizeErrorMessage(rest.message)} : {}),
     ...(safeOutputs ? { outputs: safeOutputs } : {}),
     ...(safeMuxedFiles ? { muxedFiles: safeMuxedFiles } : {})
   };

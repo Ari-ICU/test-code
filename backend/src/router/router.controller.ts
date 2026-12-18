@@ -191,6 +191,7 @@ export class RouterController {
   ) {}
 
   private logRequest(entry: any) {
+    entry = {...entry, promptPreview:'[private]'};
     this.routerLogs.push(entry);
     if (this.routerLogs.length > 100) this.routerLogs.shift();
     this.wsHub.broadcast('router_log', entry);

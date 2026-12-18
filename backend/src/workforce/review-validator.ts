@@ -1,6 +1,11 @@
+export const semanticDimensions = ['meaning','characters','terminology','completeness','culture'] as const;
+export const languageDimensions = ['naturalness','grammar','emotion','readability'] as const;
+export type ReviewScores = Partial<Record<typeof semanticDimensions[number] | typeof languageDimensions[number],number>>;
+
 export interface StructuredReviewItem {
   id: number;
   approved: boolean;
+  scores?: ReviewScores;
   category?: string;
   severity?: 'warning' | 'error';
   confidence?: number;
@@ -46,7 +51,7 @@ const ALLOWED_TOP_LEVEL_REVIEW_FIELDS = new Set(['reviews']);
 const ALLOWED_REVIEW_ITEM_FIELDS = new Set([
   'id',
   'approved',
-  'category', 'severity', 'confidence',
+  'scores', 'category', 'severity', 'confidence',
   'correctedKhmer',
   'reason',
   'proposedStartMs',
@@ -175,7 +180,8 @@ function hasOwn(obj: Record<string, unknown>, key: string): boolean {
  */
 export function validateStructuredReviewPayload(
   parsed: unknown,
-  expectedIds: number[]
+  expectedIds: number[],
+  requireDetails = false
 ): ReviewValidationResult {
   const expectedSet = new Set(expectedIds);
 
@@ -316,6 +322,17 @@ export function validateStructuredReviewPayload(
       });
     }
 
+    if (requireDetails && item.correctedKhmer && (!item.category || !item.severity ||
+        typeof item.reason !== 'string' || !item.reason.trim() || !hasOwn(item,'confidence'))) {
+      schemaErrors.push({code:'missing_field',field:'correctedKhmer',...idMeta,entryIndex,
+        message:'Correction needs category, severity, reason and confidence'});
+    }
+    const dimensions:readonly string[] = [...semanticDimensions,...languageDimensions];
+    if (hasOwn(item,'scores') && (!item.scores || typeof item.scores !== 'object' || Array.isArray(item.scores)
+      || Object.entries(item.scores).some(([key,value])=>!dimensions.includes(key) ||
+        typeof value !== 'number' || !Number.isInteger(value) || value<1 || value>5))) {
+      schemaErrors.push({code:'invalid_value',field:'scores',...idMeta,entryIndex,message:'Invalid rubric scores'});
+    }
     if (hasOwn(item,'confidence') && (typeof item.confidence !== 'number' || !Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1)) {
       schemaErrors.push({code:'invalid_value',field:'confidence',...idMeta,entryIndex,message:'Confidence must be between 0 and 1'});
     }
@@ -453,6 +470,7 @@ export function validateStructuredReviewPayload(
         reviewsById.set(validId, {
           id: validId,
           approved: item.approved as boolean,
+          scores: item.scores as ReviewScores,
           category: typeof item.category === 'string' ? item.category.trim() : undefined,
           severity: item.severity === 'warning' || item.severity === 'error' ? item.severity : undefined,
           confidence: typeof item.confidence === 'number' ? item.confidence : undefined,
@@ -528,7 +546,8 @@ export function validateStructuredReviewPayload(
  */
 export function validateStructuredReviewOutput(
   rawText: string,
-  expectedIds: number[]
+  expectedIds: number[],
+  requireDetails = false
 ): ReviewValidationResult {
   if (!rawText || !String(rawText).trim()) {
     const err: ReviewValidationError = {
@@ -589,7 +608,7 @@ export function validateStructuredReviewOutput(
     };
   }
 
-  return validateStructuredReviewPayload(parsed, expectedIds);
+  return validateStructuredReviewPayload(parsed, expectedIds, requireDetails);
 }
 
 /**

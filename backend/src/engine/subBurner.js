@@ -485,7 +485,7 @@ async function buildVoiceoverWavTrack(
     while (nextIdx < sortedCues.length) {
       const i = nextIdx++;
       const cue = sortedCues[i];
-      const speechText = cleanSpeechForTts(cue.translatedText || cue.text);
+      const speechText = cleanSpeechForTts(cue.dubbingText || cue.translatedText || cue.text);
       if (!speechText) {
         completed++;
         continue;
@@ -871,8 +871,11 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
     .map((c, idx) => ({
       index: idx + 1,
       startMs: Math.max(0, Math.round(c.startMs ?? 0)),
-      endMs: Math.max(Math.round(c.startMs ?? 0) + 350, Math.round(c.endMs ?? 0)),
-      text: cleanTranslatedSubtitleText(c.translatedText || c.text || '', 'km'),
+      endMs: Math.round(c.endMs ?? 0),
+      text: c.humanApproved || c.locked ? c.translatedText : cleanTranslatedSubtitleText(c.translatedText || c.text || '', 'km'),
+      dubbingText: c.dubbingText,
+      speakerId: c.speakerId,
+      emotion: c.emotion,
       subText: options.bilingual && c.translatedText && c.text && c.text !== c.translatedText ? String(c.text).trim() : null,
       voiceProfile: c.voiceProfile || null
     }))

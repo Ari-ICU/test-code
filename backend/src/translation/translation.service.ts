@@ -1,3 +1,4 @@
+import { createRelease, verifyText } from '../localization/release';
 import { Library, approvedGlossary, contextFor } from '../localization/library';
 import { applyHumanApproval, ensureCueProtectionFields } from '../workforce/review-validator';
 import { Checkpoints, sourceVersion, atomicWrite } from '../jobs/checkpoints';
@@ -21,7 +22,7 @@ import {
   getApprovedOutputRoots,
   resolveOutputRef,
   resolveUploadRef,
-  sanitizeJobForClient,
+  sanitizeJobForClient, sanitizeErrorMessage,
   validateSimpleFileName
 } from '../security/path-safety';
 
@@ -36,7 +37,7 @@ const {
   getTranslationStyleGuide,
   translateSubtitleCuesViaBrowser,
   polishSubtitlesViaBrowser,
-  processVideoTranslationJob,
+  processVideoTranslationJob, probeVideoFile,
   alignMovieCuesWithVoice,
   muxSubtitlesIntoVideo,
   burnSubtitlesIntoVideo
@@ -44,7 +45,7 @@ const {
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { findMatchingLocalFile, streamUploadToDisk } = require('../engine/httpUtils');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { cleanTranslatedSubtitleText } = require('../engine/khmerUtils');
+const { cleanTranslatedSubtitleText, isSoundEffectCue } = require('../engine/khmerUtils');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { extractCleanSfxTrack, findJobWorkDir } = require('../engine/vocalRemover');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -196,6 +197,8 @@ export class TranslationService {
     }
 
     const parsed = parseSubtitles(rawSrt);
+    if (parsed.some(c=>c.originalIndex !== undefined && c.originalIndex !== c.index))
+      throw new BadRequestException('Duplicate or invalid subtitle IDs');
     if (!parsed || parsed.length === 0) {
       throw new Error('No valid subtitle cues found in the selected SRT file.');
     }
@@ -229,6 +232,8 @@ export class TranslationService {
       if (this.reviewing?.(job.id) || prevCues.some(c => c.humanApproved || c.locked)) {
         throw new ConflictException('Open the SRT as a new job to preserve reviewed cues.');
       }
+      this.bindSeries(job,params);
+      this.invalidateOutputs(job);
       const preserveSourceText = prevCues.length === normalizedCues.length;
       job.cues = normalizedCues.map((c: any, i: number) => ({
         ...c,
@@ -242,7 +247,7 @@ export class TranslationService {
       job.message = `Loaded ${job.cues.length} subtitles from ${sourceLabel} — ready to export!`;
 
       const baseName = path.basename(job.fileName, path.extname(job.fileName));
-      const srtFileName = `${baseName}.${job.targetLanguage || targetLang}.srt`;
+      const srtFileName = `${baseName}.${job.id}.${job.targetLanguage || targetLang}.srt`;
       const srtOutputPath = job.outputs?.srtPath || path.join(this.outputsDir, srtFileName);
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
@@ -288,7 +293,7 @@ export class TranslationService {
     }
     params.filePath = safeVideoPath;
 
-    const fileName = params.fileName || path.basename(params.filePath);
+    const fileName = validateSimpleFileName(params.fileName || path.basename(params.filePath));
     const baseName = path.basename(fileName, path.extname(fileName));
     const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
     const id = 'job_' + crypto.randomUUID();
@@ -364,6 +369,8 @@ export class TranslationService {
   }
 
   async streamUpload(req: any, fileName: string) {
+    if (!this.isVideoExtension(fileName) && !/\.(srt|vtt|ass|ssa)$/i.test(fileName))
+      throw new BadRequestException('Unsupported file type');
     return streamUploadToDisk(req, this.uploadsDir, fileName);
   }
 
@@ -444,6 +451,7 @@ export class TranslationService {
     job.seriesId = series.id;
     job.episodeId = String(input.episodeId || '').trim().slice(0,100);
     job.glossaryVersion = series.version;
+    job.seriesRevision = series.revision;
     job.episodeGlossary = approvedGlossary(series,job.episodeId);
   }
 
@@ -453,7 +461,7 @@ export class TranslationService {
       throw new ConflictException('Pause processing before changing series context.');
     const series = this.library.change(input || {});
     for (const job of related) {
-      if (job.glossaryVersion === series.version) continue;
+      if (job.glossaryVersion === series.version && !['profile','character'].includes(input.action)) continue;
       this.bindSeries(job,job);
       job.cuesVersion = (job.cuesVersion || 0) + 1;
       job.contextChanged = true;
@@ -472,7 +480,7 @@ export class TranslationService {
     const series = job.seriesId ? this.library.get(job.seriesId) : null;
     return {
       movieContext: this.localizationContext(job),
-      batchContext: series ? (cues: any[]) => contextFor(series,job.episodeId,cues) : undefined,
+      batchContext: series ? (cues: any[]) => [job.movieContext,contextFor(series,job.episodeId,cues)].join('\n') : undefined,
       resolveGlossary: (raw: string) => this.library.suggest(job,raw)
     };
   }
@@ -485,6 +493,7 @@ export class TranslationService {
       job.status = 'error';
       job.message = 'Failed to save translation progress. Check disk space and permissions.';
       this.wsHub.addLog('system', 'error', job.message);
+      this.wsHub.broadcast('job_update',{id:job.id,status:job.status,message:job.message});
     }).finally(() => this.running.delete(job.id));
   }
 
@@ -575,12 +584,15 @@ export class TranslationService {
         );
 
         signal.throwIfAborted();
+        if (!result.cues?.length) throw new Error('No dialogue was extracted. Check the source track and recognition settings.');
         job.cues = result.cues;
         job.modeUsed = result.mode;
         job.workDir = result.workDir;
       } else {
         const rawContent = fs.readFileSync(job.filePath, 'utf8');
         const cues = job.cues?.length ? job.cues : parseSubtitles(rawContent);
+        if (cues.some(c=>c.originalIndex !== undefined && c.originalIndex !== c.index))
+          throw new BadRequestException('Duplicate or invalid subtitle IDs');
         if (cues.length === 0) {
           throw new Error('No valid subtitle lines found in the file.');
         }
@@ -639,9 +651,9 @@ export class TranslationService {
       try {
         job.abortController?.abort();
       } catch (_) {}
-      job.status = 'error';
-      job.phase = 'error';
-      job.message = err.message || 'Translation failed';
+      const blocked = /captcha|verification|challenge|rate.?limit|sign[ -]?in|login|session expired|no ready|quota/i.test(err.message);
+      job.status = job.phase = blocked ? 'paused' : 'error';
+      job.message = sanitizeErrorMessage(err,'Translation failed');
       this.wsHub.addLog('system', 'error', `Job error: ${err.message}`);
       this.broadcastJob(job);
     }
@@ -652,7 +664,7 @@ export class TranslationService {
     if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
     const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
-      id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion,
+      id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion, seriesRevision:job.seriesRevision,
       lastClientRevision:job.lastClientRevision,
       cuesVersion: job.cuesVersion,
       status: safe.status,
@@ -671,7 +683,9 @@ export class TranslationService {
     for (const listener of this.onJobProgressListeners) {
       try {
         listener(job);
-      } catch (_) {}
+      } catch (err) {
+        this.wsHub.addLog('system','error','Workforce progress could not be saved: '+sanitizeErrorMessage(err));
+      }
     }
   }
 
@@ -882,11 +896,7 @@ export class TranslationService {
     job.cuesVersion = (job.cuesVersion || 0) + 1;
     this.invalidateOutputs(job);
     if (job.outputs?.srtPath) {
-      fs.writeFileSync(
-        job.outputs.srtPath,
-        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(job.outputs.srtPath,formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true}));
       job.outputs.srtStage = 'draft';
     }
     this.wsHub.addLog('system', 'info', `Updated ${cues.length} subtitle cues inline`);
@@ -906,16 +916,30 @@ export class TranslationService {
     if (action === 'lock' || action === 'unlock') cue.locked = action === 'lock';
     else if (action === 'dialogue') {
       const series = job.seriesId && this.library.get(job.seriesId);
-      if (input.characterId && !series?.characters.some(c=>c.id===input.characterId))
+      if (input.characterId && (!series || !series.characters.some(c=>c.id===input.characterId)))
         throw new BadRequestException('Unknown character');
       cue.characterId = input.characterId || '';
       cue.dubbingText = String(input.dialogue || '').trim().slice(0,2000);
       cue.emotion = String(input.emotion || '').trim().slice(0,80);
     } else {
       if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
+      const wf = this.getWorkforceStateForJob(id);
+      if (action==='approve' && wf?.translationFindings?.some(f=>
+        (f.subtitleId ? f.subtitleId===cueId : f.cueIndex===idx) && !f.humanApproved && !f.reverted &&
+        (!f.applied || f.category==='reviewer_rejected'))) {
+        throw new ConflictException('Resolve this line in Workforce → Translation QA before approval.');
+      }
+      if (action==='approve' && wf?.timestampProposals?.some(p=>
+        (p.subtitleId ? p.subtitleId===cueId : p.cueIndex===idx) && p.status==='proposed'))
+        throw new ConflictException('Resolve proposed timing before approving this subtitle.');
       const text = action === 'restore' ? cue.revisionHistory[input.revision]?.text : cue.translatedText;
       if (!text?.trim() || !['approve','restore'].includes(action)) throw new BadRequestException('Invalid subtitle decision');
-      if (action === 'approve') applyHumanApproval(cue,text);
+      if (action === 'approve') {
+        const qa = runFullQualityControl([cue],{targetLanguage:job.targetLanguage,episodeGlossary:job.episodeGlossary});
+        if (!qa.passed || (job.seriesId && qa.checks.glossary.mismatchCount))
+          throw new BadRequestException(qa.issues[0]?.message || 'Fix this cue before approval');
+        applyHumanApproval(cue,text);
+      }
       else {
         cue.finalTranslation = cue.translatedText = text;
         cue.revisionHistory.push({agent:'human',text,subtitleId:cueId,reason:'Restore',timestamp:new Date().toISOString()});
@@ -923,7 +947,7 @@ export class TranslationService {
     }
     job.cues[idx] = cue;
     this.updateCues(id,job.cues,{actor:'system'});
-    if (action === 'approve') this.library.remember(job,cue);
+    if (action === 'approve' || (action==='dialogue' && cue.humanApproved)) this.library.remember(job,cue);
     return sanitizeJobForClient(job);
   }
 
@@ -940,15 +964,16 @@ export class TranslationService {
     if (!job || job.inputType !== 'video' || !job.filePath) {
       throw new Error('Video job not found');
     }
-    if (job.status === 'running') {
-      throw new ConflictException('Please wait until the active translation task finishes before aligning voice.');
+    if (job.status === 'running' || this.reviewing?.(jobId)) {
+      throw new ConflictException('Wait until translation and review finish before aligning voice.');
     }
     const baseName = path.basename(job.filePath, path.extname(job.filePath));
     const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
     const workDir = job.workDir || path.join(this.rootDir, 'data', 'jobs', `movie_${safeBase}`);
 
     this.wsHub.addLog('ffmpeg', 'info', `Auto-aligning ${job.cues?.length || 0} cues to detected voice (Whisper + VAD)...`);
-    const aligned = await alignMovieCuesWithVoice(job.filePath, workDir, job.cues || [], {
+    const version = job.cuesVersion;
+    const aligned = await alignMovieCuesWithVoice(job.filePath, workDir, structuredClone(job.cues || []), {
       targetLanguage: job.targetLanguage || 'km',
       chunkDurationSec: job.audioChunkDurationSec || 150,
       force
@@ -956,13 +981,10 @@ export class TranslationService {
     if (!aligned.matched) {
       throw new Error('Could not detect speech anchors for this video');
     }
-    this.updateCues(jobId, aligned.cues, { actor: 'system', allowTimestampChanges: true });
-    this.wsHub.addLog('system', 'success', `Aligned timing for ${aligned.cues.length} subtitle cues!`);
-    return {
-      ok: true,
-      count: aligned.cues.length,
-      cues: aligned.cues
-    };
+    if (version !== job.cuesVersion || aligned.cues.length !== job.cues.length)
+      throw new ConflictException('Subtitles changed. Run alignment again.');
+    const cues = aligned.cues.map((c,i) => job.cues[i].locked || job.cues[i].humanApproved ? job.cues[i] : c);
+    return {ok:true,count:cues.length,cues,version};
   }
 
   async profileJobCharacterVoices(jobId: string) {
@@ -1013,6 +1035,15 @@ export class TranslationService {
     });
     const workforceState = this.getWorkforceStateForJob(jobId);
     const exportGate = evaluateExportSafety({ qualityReport: report, workforceState });
+    if (job.status === 'running' || this.reviewing?.(jobId)) exportGate.blockingReasons.push('Processing is still active');
+    if (job.sourceVersion && job.status !== 'completed') exportGate.blockingReasons.push('Finish translation before release');
+    if (job.seriesId && this.library.get(job.seriesId).version !== job.glossaryVersion)
+      exportGate.blockingReasons.push('Series terminology changed. Refresh the job before release.');
+    if ((job.seriesId || (job.sourceVersion && job.targetLanguage==='km')) && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
+      exportGate.blockingReasons.push('Approve every spoken subtitle before release');
+    if (job.seriesId && report.checks.glossary.mismatchCount)
+      exportGate.blockingReasons.push('Resolve approved glossary mismatches');
+    exportGate.allowed = !exportGate.blockingReasons.length;
     return { report, exportGate };
   }
 
@@ -1074,7 +1105,8 @@ export class TranslationService {
       exportGate = evaluated.exportGate;
     }
 
-    const content = formatCuesToSrt(job.cues, { useTranslated: true, bilingual });
+    const content = formatCuesToSrt(job.cues, { useTranslated: true, bilingual,stableIds:true });
+    if (mode==='final') verifyText(content,'srt',job.cues.length);
     const suffix = bilingual ? `${targetLang}.bilingual` : targetLang;
     const fileName = mode === 'final' ? `${baseName}.${suffix}.final.srt` : `${baseName}.${suffix}.srt`;
     fs.mkdirSync(this.outputsDir, { recursive: true });
@@ -1109,6 +1141,13 @@ export class TranslationService {
     };
   }
 
+  release(jobId:string,format:string) {
+    if (!['vtt','ass','json'].includes(format)) throw new BadRequestException('Invalid format');
+    this.assertExportAllowed(jobId);
+    const job = this.getJob(jobId);
+    return createRelease(job.cues,format,job.seriesId ? this.library.get(job.seriesId) : undefined);
+  }
+
   private collectProtectedCueIds(jobId: string): number[] {
     const wf = this.getWorkforceStateForJob(jobId);
     if (!wf) return [];
@@ -1127,26 +1166,24 @@ export class TranslationService {
     return [...ids];
   }
 
-  runJobQualityCheck(jobId: string, autoFix = false) {
+  runJobQualityCheck(jobId: string, autoFix = false, version?:number) {
     const job = this.activeJobs.get(jobId);
     if (!job || !Array.isArray(job.cues)) {
       throw new Error('Translation job not found');
     }
     const targetLang = job.targetLanguage || 'km';
+    const repaired = autoRepairCuesForExport(job.cues, {
+      targetLanguage:targetLang, mergeDuplicates:false, protectedIds:this.collectProtectedCueIds(jobId)
+    });
+    const proposedFixes = repaired.fixesApplied.filter(f=>f.type!=='duplicate_cue_preserved');
     let fixesApplied: any[] = [];
-    if (autoFix) {
-      const repaired = autoRepairCuesForExport(job.cues, {
-        targetLanguage: targetLang,
-        protectedIds: this.collectProtectedCueIds(jobId)
-      });
-      fixesApplied = repaired.fixesApplied;
-      if (fixesApplied.length > 0) {
-        this.updateCues(jobId, repaired.cues, {
-          actor: 'system',
-          allowTimestampChanges: true,
-          allowIdChanges: true
-        });
-      }
+    if (autoFix && proposedFixes.length) {
+      if (job.cuesVersion!==version || job.status==='running' || this.reviewing?.(jobId))
+        throw new ConflictException('Review the current timing changes before applying.');
+      const byId = new Map<number,any>(job.cues.map((c,i)=>[getStableCueId(c,i+1),c]));
+      const proposed = repaired.cues.map(c=>({...byId.get(c.subtitleId),startMs:c.startMs,endMs:c.endMs,startTime:c.startTime,endTime:c.endTime}));
+      this.updateCues(jobId,proposed,{actor:'system',allowTimestampChanges:true});
+      fixesApplied = proposedFixes;
     }
     let voiceTimeline: any = null;
     try {
@@ -1179,7 +1216,7 @@ export class TranslationService {
     this.broadcastJob(job);
     return {
       ok: true,
-      fixesApplied,
+      fixesApplied, proposedFixes, cuesVersion:job.cuesVersion,
       report,
       exportGate
     };
@@ -1641,11 +1678,7 @@ export class TranslationService {
 
     // Flush latest inline edits/modernizations to SRT before embedding into video
     if (job.outputs?.srtPath) {
-      fs.writeFileSync(
-        job.outputs.srtPath,
-        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(job.outputs.srtPath,formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true}));
     }
 
     const burn = format === 'mp4' ? options.burnSubtitles !== false : Boolean(options.burnSubtitles);
@@ -1656,7 +1689,7 @@ export class TranslationService {
     const targetLang = job.targetLanguage || 'km';
     const ext = format === 'mp4' ? '.mp4' : '.mkv';
     const suffix = burn ? (bilingual ? `${targetLang}.bilingual.subtitled` : `${targetLang}.subtitled`) : `${targetLang}.softsub`;
-    const outVideoName = `${baseName}.${job.id}.${job.cuesVersion || 0}.${suffix}${ext}`;
+    const outVideoName = `${baseName}.${job.id}.${job.cuesVersion || 0}.${suffix}${voiceover?'_vo':''}${coverHardsubs?'_cover':''}${ext}`;
     const outVideoPath = path.join(this.outputsDir, outVideoName);
     const cacheKey = `${format}_${burn ? (coverHardsubs ? 'burn_cover' : 'burn') : 'soft'}${bilingual ? '_bi' : ''}${voiceover ? '_vo_cloned_sfx' : ''}`;
     const videoUrl = `/outputs/${encodeURIComponent(outVideoName)}`;
@@ -1702,7 +1735,7 @@ export class TranslationService {
       return readyPayload;
     }
 
-    const lockKey = `${job.id}:${cacheKey}`;
+    const lockKey = `${job.id}:${currentCuesVersion}:${cacheKey}`;
     let task = this.muxInFlight.get(lockKey);
     if (!task) {
       const broadcastProgress = (
@@ -1771,7 +1804,7 @@ export class TranslationService {
               synthesizeTts: (text: string, lang: string, cue?: any) =>
                 this.synthesizeTtsAudio(text, lang, { jobId, cue }),
               onProgress: (percent: number, message: string) => {
-                broadcastProgress(percent >= 100 ? 'ready' : 'processing', percent, message);
+                broadcastProgress('processing', Math.min(99,percent), message);
               }
             });
             this.wsHub.addLog('ffmpeg', 'success', `Voiced & SFX-preserved video ready: ${outVideoName}`);
@@ -1784,6 +1817,10 @@ export class TranslationService {
             this.wsHub.addLog('ffmpeg', 'success', `Video muxing complete: ${outVideoName}`);
           }
 
+          const [before,after] = await Promise.all([probeVideoFile(job.filePath),probeVideoFile(outVideoPath)]);
+          if (!after.hasVideo || !after.durationSec || (before.audioStreams.length && !after.audioStreams.length) ||
+              (!burn && !after.subtitleStreams.length) || Math.abs(after.durationSec-before.durationSec)>1.5)
+            throw new Error('FFprobe could not verify output tracks or duration');
           if (currentCuesVersion !== (job.cuesVersion || 0)) throw new ConflictException('Subtitles changed during export.');
           job.muxedFiles = job.muxedFiles || {};
           job.muxedFiles[cacheKey] = {
@@ -1796,7 +1833,8 @@ export class TranslationService {
           job.outputs.muxedVideoUrl = videoUrl;
           job.outputs.muxedVideoPath = outVideoPath;
           job.outputs.downloadVideoUrl = downloadUrl;
-          broadcastProgress('ready', 100, 'MP4 video with Khmer subtitles ready!');
+          this.checkpoints.save(job);
+          broadcastProgress('ready', 100, 'Verified video ready');
 
           return {
             ok: true,
@@ -1927,7 +1965,7 @@ export class TranslationService {
     const durSec = Math.max(10, Math.min(900, Number(options.durationSec) || 75));
     const stampTag = formatSecondsToClock(startSec).replace(/:/g, 'm') + 's';
     const wantVoiceover = Boolean(options.voiceover);
-    const outFileName = `${baseName}_Reel_${stampTag}${wantVoiceover ? '_vo' : ''}_9x16.mp4`;
+    const outFileName = `${baseName}_${job.id}_Reel_${stampTag}${wantVoiceover ? '_vo' : ''}_9x16.mp4`;
     const { targetDir } = this.resolveOutputDir(options.outputDir);
     const outFilePath = path.join(targetDir, outFileName);
     const cacheKey = `reel_${stampTag}_${durSec}s${wantVoiceover ? '_vo' : ''}`;
@@ -1981,6 +2019,7 @@ export class TranslationService {
       reelDownloadUrl: downloadUrl,
       reelFileName: outFileName
     };
+    this.checkpoints.save(job);
     this.wsHub.addLog('ffmpeg', 'success', `9:16 Reel ready: ${outFileName}`);
 
     return {
@@ -2095,7 +2134,7 @@ export class TranslationService {
     for (const win of windows) {
       const partTag = `Part${win.partIndex}of${win.totalParts}`;
       const suffix = aspect === '9:16' ? '9x16' : '16x9';
-      const outFileName = `${baseName}_${partTag}${wantVoiceover ? '_vo' : ''}_${suffix}.mp4`;
+      const outFileName = `${baseName}_${job.id}_${partTag}${wantVoiceover ? '_vo' : ''}_${suffix}.mp4`;
       const outFilePath = path.join(targetDir, outFileName);
       const cacheKey = `ep_${partTag}_${suffix}${wantVoiceover ? '_vo' : ''}`;
       const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
@@ -2154,6 +2193,7 @@ export class TranslationService {
         cuesVersion: job.cuesVersion || 0
       };
 
+      this.checkpoints.save(job);
       exportedParts.push({
         partIndex: win.partIndex,
         totalParts: win.totalParts,

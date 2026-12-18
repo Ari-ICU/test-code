@@ -1,6 +1,6 @@
 import {
   BadRequestException,
-  Body,
+  Body, ConflictException,
   Controller,
   ForbiddenException,
   Get,
@@ -343,12 +343,14 @@ export class TranslationController {
   @Post(':jobId/update-cues')
   updateCues(
     @Param('jobId') jobId: string,
-    @Body() body: { cues: any[]; revision?: number }
+    @Body() body: { cues: any[]; revision?: number; version?:number }
   ) {
     const safeId = validateJobId(jobId);
     if (!body || !Array.isArray(body.cues)) {
       throw new BadRequestException('cues array is required');
     }
+    if (body.version!==undefined && this.translationService.getJob(safeId)?.cuesVersion!==body.version)
+      throw new ConflictException('Stale alignment proposal');
     const job = this.translationService.updateCues(safeId, body.cues, {
       revision: body.revision,
       actor: 'human',
@@ -375,8 +377,8 @@ export class TranslationController {
   }
 
   @Post(':jobId/quality-check')
-  qualityCheck(@Param('jobId') jobId: string, @Body() body?: { autoFix?: boolean }) {
-    return this.translationService.runJobQualityCheck(validateJobId(jobId), Boolean(body?.autoFix));
+  qualityCheck(@Param('jobId') jobId: string, @Body() body?: { autoFix?: boolean; version?:number }) {
+    return this.translationService.runJobQualityCheck(validateJobId(jobId), Boolean(body?.autoFix),body?.version);
   }
 
   @Post(':jobId/polish-translation')
@@ -632,6 +634,13 @@ export class TranslationController {
     }
   }
 
+  @Get(':jobId/release/:format')
+  release(@Param('jobId') job:string,@Param('format') format:string,@Res() res:any) {
+    const content = this.translationService.release(validateJobId(job),format);
+    res.setHeader('Content-Disposition',`attachment; filename="subtitles.${format}"`);
+    return res.type(format==='json'?'application/json':format==='vtt'?'text/vtt':'text/plain').send(content);
+  }
+
   @Get(':jobId/export-srt')
   exportSrt(
     @Param('jobId') jobId: string,
@@ -647,7 +656,7 @@ export class TranslationController {
         bilingual: bilingual === 'true'
       });
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(result.fileName)}"`);
+      res.attachment(path.basename(result.fileName));
       res.setHeader('X-SRT-Output-Mode', result.mode);
       res.setHeader('X-SRT-Approval-Status', result.approved ? 'approved' : 'draft');
       return res.status(200).send(result.content);

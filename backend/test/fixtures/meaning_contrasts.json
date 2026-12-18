@@ -1,0 +1,26 @@
+[
+  {
+    "source":"师父，弟子无能，让您失望了。",
+    "context":"Disciple apologizing to a master",
+    "reference":"លោកគ្រូ សិស្សគ្មានសមត្ថភាព ធ្វើឱ្យលោកគ្រូខកចិត្តហើយ។",
+    "contrast":"លោកគ្រូ សិស្សគ្មានសមត្ថភាព ព្រោះលោកគ្រូធ្វើឱ្យសិស្សខកចិត្ត។",
+    "meaning":"The disciple disappointed the master. Reversing those roles changes the meaning.",
+    "reviewedBy":null
+  },
+  {
+    "source":"妹妹别怕，有哥在，谁也伤不了你。",
+    "context":"An older brother reassuring his sister",
+    "reference":"ប្អូនស្រីកុំភ័យ! មានបងនៅទីនេះ គ្មានអ្នកណាហ៊ានធ្វើបាបឯងទេ។",
+    "contrast":"ប្អូនស្រីកុំភ័យ! មានបងនៅទីនេះ គ្មានអ្នកណាហ៊ានធ្វើបាបបងទេ។",
+    "meaning":"The sister is safe. The reassurance concerns her, not the brother.",
+    "reviewedBy":null
+  },
+  {
+    "source":"这小子，嘴上说着不要，手倒是挺诚实的。",
+    "context":"Playful teasing",
+    "reference":"អាក្មេងនេះ មាត់ថាមិនយក តែដៃលឿនជាងមាត់ទៀត!",
+    "contrast":"អាក្មេងនេះ មាត់ថាមិនយក ហើយដៃក៏មិនយកដែរ!",
+    "meaning":"The child says no but takes it. The joke depends on the contradiction.",
+    "reviewedBy":null
+  }
+]

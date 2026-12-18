@@ -917,6 +917,7 @@ class GeminiBrowserController extends EventEmitter {
 
           if (!isCdpUp) {
             const args = [
+              '--remote-debugging-address=127.0.0.1',
               `--remote-debugging-port=${this.debugPort}`,
               `--user-data-dir=${this.userDataDir}`,
               '--no-first-run',

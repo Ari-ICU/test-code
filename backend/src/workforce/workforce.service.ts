@@ -23,14 +23,13 @@ import {
 } from './gemini-account-detection.service';
 import { auditCuesTimestampQa, validateTimestampProposal } from './timestamp-validator';
 import {
-  applyHumanApproval,
+  applyHumanApproval, semanticDimensions, languageDimensions,
   ensureCueProtectionFields,
   ensureStableCueIdentity,
   findCueByStableId,
   getStableCueId,
   isFindingPendingHumanApproval,
   recordAgentSuggestion,
-  revertCueToOriginal,
   validateStructuredReviewOutput
 } from './review-validator';
 import {
@@ -3011,14 +3010,19 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
       const prior = this.jobStates.get(jobId);
       const existingState = prior?.cuesVersion === job.cuesVersion ? prior : undefined;
+      if (options.retryOnlyFailed && existingState?.workflowStage === 'COMPLETED'
+        && existingState.batches.every(batch=>batch.stage==='approved' && (!useLiveChatGpt || batch.reviewedByChatGpt))) {
+        return existingState;
+      }
       const batches =
         options.retryOnlyFailed && existingState && existingState.batches.length > 0
           ? existingState.batches
-          : this.buildBatches(job.cues, options.batchSize || 20);
+          : this.buildBatches(job.cues, Math.max(1, Math.min(100,Math.floor(Number(options.batchSize)||20))));
 
       const state: JobWorkforceState = {
         jobId,
         fileName: job.fileName || jobId,
+        linguisticEstimates: options.retryOnlyFailed ? {...existingState?.linguisticEstimates} : {},
         startedAt: new Date().toISOString(),
         approvalStatus: 'in_progress',
         workflowStage: 'RUNNING',
@@ -3138,18 +3142,19 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               .slice(batch.endCueIndex + 1, batch.endCueIndex + 3)
               .map((c: any) => c.text)
               .join('\n');
-            const numberedLines = slice.map((c: any, idx: number) => `[${idx + 1}] ${c.text || ''}`).join('\n');
+            const ids = slice.map((c,i)=>getStableCueId(c,batch.startCueIndex+i+1));
+            const numberedLines = slice.map((c: any, idx: number) => `[${ids[idx]}] ${c.text || ''}`).join('\n');
 
             const prompt =
               `You are a professional Chinese-to-Khmer Donghua translator.\n` +
               getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
               (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
-              `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs [1]..[${slice.length}], character names, and cultivation terms.\n` +
+              `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and cultivation terms.\n` +
               (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
               (prevCtx ? `Previous context:\n${prevCtx}\n` : '') +
               (nextCtx ? `Upcoming context:\n${nextCtx}\n` : '') +
               `Lines to translate:\n${numberedLines}\n` +
-              `Return ONLY numbered lines [1]..[${slice.length}] in clean Khmer Unicode.`;
+              `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
 
             const rawReply = await exec.enqueuePrompt(prompt, {
               signal: controller.signal,
@@ -3160,13 +3165,13 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             });
             controller.signal.throwIfAborted();
             const parsedMap = parseBatchTranslationResponse(rawReply, slice, { strict: true });
-            if (Object.keys(parsedMap).length !== slice.length || slice.some((_,i) => !parsedMap[i+1])) {
+            if (Object.keys(parsedMap).length !== slice.length || ids.some(id => !parsedMap[id])) {
               throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
             }
 
             let batchOk = 0;
             for (let i = 0; i < slice.length; i++) {
-              const translated = cleanTranslatedSubtitleText(parsedMap[i + 1] || '', 'km');
+              const translated = cleanTranslatedSubtitleText(parsedMap[ids[i]] || '', 'km');
               if (slice[i].humanApproved || slice[i].locked) {
                 batchOk++;
               } else if (translated) {
@@ -3289,9 +3294,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         return state;
       }
 
-      if (totalFailedTrans > 0 && totalTranslated === 0) {
+      if (totalFailedTrans > 0) {
         this.updateEmployee('gemini_translator', { status: 'ERROR', currentTask: 'Translation failed' });
-        this.setStageState(state, 'gemini_translator', 'FAILED', `All ${totalFailedTrans} line(s) failed translation`);
+        this.setStageState(state, 'gemini_translator', 'FAILED', `${totalFailedTrans} line(s) failed translation`);
         this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', 'Skipped because translation failed');
         this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped because translation failed');
         this.setStageState(state, 'deterministic_qa', 'SKIPPED', 'Skipped because translation failed');
@@ -3342,7 +3347,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       });
 
       // ---- STAGE 2: Employee 2 (Gemini Pro Reviewer) + Stage 3 (ChatGPT Final QA) ----
-      await this.runReviewerStage(job, state, verification.reviewer, exec, useLiveChatGpt);
+      await this.runReviewerStage(job, state, verification.reviewer, exec, useLiveChatGpt, !options.executorOverride);
 
       // ---- STAGE 4: Deterministic Khmer & Timing QA ----
       const qaOptions = this.buildDeterministicQaOptions(job);
@@ -3450,7 +3455,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     state: JobWorkforceState,
     reviewerInfo: { available: boolean; model: string | null; isExplicitFallback: boolean; reason?: string },
     exec: PromptExecutor,
-    useLiveChatGpt = true
+    useLiveChatGpt = true,
+    requireDetails = false
   ) {
     const qaOptions = this.buildDeterministicQaOptions(job);
 
@@ -3646,9 +3652,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         const reviewPrompt =
           `You are a Senior Chinese-to-Khmer Donghua QA Manager.\n` +
           reviewContext +
+          `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
           `Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
           `Review every item in this batch. Preserve intentional English technical terms and approved glossary cultivation terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
-          `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
+          `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
           (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
           `Batch:\n${JSON.stringify(batchPayload)}`;
 
@@ -3701,7 +3708,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         if (lastReviewErr) throw lastReviewErr;
 
         const expectedIds = batchPayload.map((x: any) => x.id);
-        const validation = validateStructuredReviewOutput(rawReview, expectedIds);
+        const validation = validateStructuredReviewOutput(rawReview, expectedIds, requireDetails);
         if (!validation.ok) {
           // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
           const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;
@@ -3725,6 +3732,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
         const parsedReviews = validation.reviewsById;
+        for (const [id,item] of parsedReviews) {
+          if (item.scores) state.linguisticEstimates[id] = Object.fromEntries(
+            semanticDimensions.filter(key=>item.scores[key]!==undefined).map(key=>[key,item.scores[key]]));
+        }
         let bApproved = 0;
         let bRejected = 0;
         let bCorrected = 0;
@@ -3956,9 +3967,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           const finalQaPrompt =
             `You are the Final Khmer Donghua QA Editor (Pass 2 after Gemini Pro Review).\n` +
             reviewContext +
+            `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
             `Act as a native Cambodian movie subtitle editor. Check naturalness, grammar, dialogue flow, personality, emotion, readability and speakability separately. Compare every suggestion to the Chinese and preserve its precise meaning.\n` +
             `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary cultivation terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
-            `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number}]}\n` +
+            `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object}]}\n` +
             (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
             `Batch:\n${JSON.stringify(postGeminiPayload)}`;
 
@@ -4090,7 +4102,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               this.activeChatGptAccountId = null;
 
               const expectedIds2 = postGeminiPayload.map((x: any) => x.id);
-              const valFinal = validateStructuredReviewOutput(rawFinalReview, expectedIds2);
+              const valFinal = validateStructuredReviewOutput(rawFinalReview, expectedIds2, requireDetails);
               if (!valFinal.ok) {
                 cgFailedBatches++;
                 const errDetail = `Strict JSON validation rejected batch ${batchSnapshotIndex + 1} (${valFinal.error}: ${valFinal.errorDetail})`;
@@ -4110,6 +4122,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 return;
               }
 
+              for (const [id,item] of valFinal.reviewsById) {
+                if (item.scores) state.linguisticEstimates[id] = {...state.linguisticEstimates[id], ...Object.fromEntries(
+                  languageDimensions.filter(key=>item.scores[key]!==undefined).map(key=>[key,item.scores[key]]))};
+              }
               let cgApplied = 0;
               let cgBatchApproved = 0;
               let cgBatchRejected = 0;
@@ -4565,6 +4581,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.subtitleId = stableId;
 
     if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
+    if (finding.originalChinese && finding.originalChinese !== cue.text)
+      throw new ConflictException('The Chinese source changed. Run a fresh review.');
     if (this.activeJobRuns.has(jobId)) throw new ConflictException('Review still running');
     const textToApply = typeof edited === 'string' ? edited.trim() : finding.suggestedKhmer || cue.translatedText || '';
     if (!textToApply || textToApply.length > 4000 || !detectTranslationIssues(cue.text,textToApply,'km',this.buildDeterministicQaOptions(job)).ok)
@@ -4573,6 +4591,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.applied = true;
     finding.reverted = false;
     finding.humanApproved = true;
+    // One explicit human decision establishes the final wording for the line.
+    for (const other of state.translationFindings) {
+      if (other!==finding && other.subtitleId===stableId && !other.humanApproved) other.reverted=true;
+    }
 
     for (const batch of state.batches) {
       if (this.findingBelongsToBatch(batch, finding) && batch.stage === 'changes_requested') {
@@ -4614,12 +4636,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.subtitleId = stableId;
 
     if (cue.locked || cue.humanApproved || this.activeJobRuns.has(jobId)) throw new ConflictException('Protected or busy subtitle');
-    const restored = finding.originalKhmer || cue.originalTranslation || cue.translatedText;
+    const restored = finding.applied && cue.translatedText===finding.suggestedKhmer
+      ? finding.originalKhmer || cue.originalTranslation || cue.translatedText : cue.translatedText;
     applyHumanApproval(cue, restored, 'Human rejected correction');
-    this.translationService.library?.remember(job,cue);
     finding.applied = false;
     finding.reverted = true;
     finding.humanApproved = true;
+    // One explicit human decision establishes the final wording for the line.
+    for (const other of state.translationFindings) {
+      if (other!==finding && other.subtitleId===stableId && !other.humanApproved) other.reverted=true;
+    }
 
     for (const batch of state.batches) {
       if (this.findingBelongsToBatch(batch, finding) && batch.stage === 'changes_requested') {
@@ -4635,6 +4661,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
     this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+    this.translationService.library?.remember(job,cue);
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,

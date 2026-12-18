@@ -275,6 +275,7 @@ export interface MissingReviewSummary {
 export interface JobWorkforceState {
   jobId: string;
   fileName: string;
+  linguisticEstimates?: Record<string,import('./review-validator').ReviewScores>;
   cuesVersion?: number;
   startedAt?: string;
   approvalStatus: 'pending' | 'in_progress' | 'changes_requested' | 'approved' | 'failed' | 'cancelled';
