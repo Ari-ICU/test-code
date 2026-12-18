@@ -16,6 +16,9 @@ import {
 import { StudioCue, formatMsToSrtShort, parseSrtTimestampToMs } from './types';
 
 interface StudioSubtitleEditorProps {
+  cast: {id:string;chinese:string;khmer:string}[];
+  onReview: (cue:StudioCue,action:string,details?:Record<string,unknown>)=>void;
+  busy: boolean;
   cueListRef: React.RefObject<HTMLDivElement | null>;
   cues: StudioCue[];
   activeCueIndex: number | null;
@@ -46,7 +49,7 @@ function getCueStatus(cue: StudioCue): { kind: 'ok' | 'missing' | 'warning'; lab
 }
 
 export function StudioSubtitleEditor({
-  cueListRef,
+  cast, onReview, busy, cueListRef,
   cues,
   activeCueIndex,
   retranslatingIndex,
@@ -168,6 +171,7 @@ export function StudioSubtitleEditor({
       <div ref={cueListRef} className="flex-1 overflow-y-auto divide-y divide-[#232730] scroll-smooth">
         {visibleItems.length > 0 ? (
           visibleItems.map(({ cue, idx, status }) => {
+            const protectedLine = busy || cue.humanApproved || cue.locked;
             const active = activeCueIndex === idx;
             const isRetranslating = retranslatingIndex === idx;
             const rowLines = Math.min(4, Math.max(1, Math.ceil((cue.translatedText || '').length / 44)));
@@ -196,11 +200,11 @@ export function StudioSubtitleEditor({
                       }`}
                     >
                       <Play className="w-2.5 h-2.5 fill-current" />
-                      #{idx + 1}
+                      #{cue.index}
                     </button>
 
                     <input
-                      type="text"
+                      readOnly={protectedLine} type="text"
                       defaultValue={(cue.startTime || formatMsToSrtShort(cue.startMs)).slice(0, 12)}
                       key={`s-${cue.index}-${idx}-${cue.startMs}`}
                       onBlur={(e) => {
@@ -214,7 +218,7 @@ export function StudioSubtitleEditor({
                     />
                     <span className="text-zinc-600 text-[10px]">-</span>
                     <input
-                      type="text"
+                      readOnly={protectedLine} type="text"
                       defaultValue={(cue.endTime || formatMsToSrtShort(cue.endMs)).slice(0, 12)}
                       key={`e-${cue.index}-${idx}-${cue.endMs}`}
                       onBlur={(e) => {
@@ -232,7 +236,7 @@ export function StudioSubtitleEditor({
                     <button
                       type="button"
                       onClick={() => onRetranslateCue(idx)}
-                      disabled={isRetranslating}
+                      disabled={isRetranslating || protectedLine}
                       title="Re-translate and refine Khmer phrasing"
                       className={`p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors ${
                         isRetranslating ? 'animate-spin text-amber-400' : ''
@@ -243,7 +247,7 @@ export function StudioSubtitleEditor({
                     <button
                       type="button"
                       onClick={() => onRetranslateCue(idx, 'simple')}
-                      disabled={isRetranslating}
+                      disabled={isRetranslating || protectedLine}
                       title="Shorten Khmer subtitle for faster speech"
                       className="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors"
                     >
@@ -252,7 +256,7 @@ export function StudioSubtitleEditor({
                     <button
                       type="button"
                       onClick={() => onDeleteCue(idx)}
-                      disabled={retranslatingIndex !== null}
+                      disabled={protectedLine || retranslatingIndex !== null}
                       title="Delete this subtitle line"
                       aria-label={`Delete subtitle #${idx + 1}`}
                       className="p-1 rounded text-zinc-400 hover:text-red-400 hover:bg-red-500/15 disabled:opacity-40 transition-colors"
@@ -264,7 +268,7 @@ export function StudioSubtitleEditor({
 
                 {/* Khmer Translation Input */}
                 <textarea
-                  rows={rowLines}
+                  readOnly={protectedLine} rows={rowLines}
                   value={cue.translatedText || ''}
                   onChange={(e) => onCueTextChange(idx, e.target.value)}
                   onBlur={() => onCueBlur?.()}
@@ -275,13 +279,36 @@ export function StudioSubtitleEditor({
                 {/* Original Chinese Source Input */}
                 <input
                   type="text"
-                  value={cue.text || ''}
+                  readOnly={protectedLine} value={cue.text || ''}
                   onChange={(e) => onOriginalTextChange(idx, e.target.value)}
                   onBlur={() => onCueBlur?.()}
                   className="w-full bg-transparent hover:bg-[#121316]/60 focus:bg-[#121316] border border-transparent focus:border-[#2a2e37] rounded px-2 py-1 text-[11px] text-zinc-400 focus:text-zinc-200 focus:outline-none"
                   placeholder="Original Chinese dialogue..."
                 />
 
+                <div className="flex items-center gap-3 text-[11px] text-amber-300">
+                  <button disabled={protectedLine} className="disabled:text-zinc-500" onClick={()=>onReview(cue,'approve')}>{cue.humanApproved?'Approved':'Approve'}</button>
+                  <button disabled={busy} onClick={()=>onReview(cue,cue.locked?'unlock':'lock')}>{cue.locked?'Unlock':'Lock'}</button>
+                  <span className="text-zinc-500">{((cue.endMs-cue.startMs)/1000).toFixed(2)} s</span>
+                </div>
+                <details className="text-[11px] text-zinc-400">
+                  <summary className="cursor-pointer">History &amp; dubbing</summary>
+                  <p className="my-2">First draft · {cue.originalTranslation || cue.translatedText}</p>
+                  {cue.revisionHistory?.map((r,i)=><div key={i} className="my-2 border-t border-zinc-700 pt-2">
+                    <span>{r.agent} · {new Date(r.timestamp).toLocaleString()}</span>
+                    <p className="text-zinc-200">{r.text}</p>{r.reason}
+                    {!protectedLine && <button className="ml-2 text-amber-300" onClick={()=>onReview(cue,'restore',{revision:i})}>Restore</button>}
+                  </div>)}
+                  <form className="grid gap-2 mt-2" onSubmit={e=>{e.preventDefault();onReview(cue,'dialogue',Object.fromEntries(new FormData(e.currentTarget)))}}>
+                    <select aria-label="Character" defaultValue={cue.characterId || ''} name="characterId" className="bg-zinc-900 p-1">
+                      <option value="">Unassigned speaker</option>
+                      {cast.map(c=><option key={c.id} value={c.id}>{c.chinese} · {c.khmer}</option>)}
+                    </select>
+                    <input aria-label="Emotion" name="emotion" placeholder="Emotional tone" defaultValue={cue.emotion} className="bg-zinc-900 p-1"/>
+                    <textarea aria-label="Dubbing dialogue" name="dialogue" defaultValue={cue.dubbingText} placeholder="Separate dubbing adaptation" className="bg-zinc-900 p-2 text-zinc-200"/>
+                    <button disabled={busy} className="text-amber-300">Save dialogue</button>
+                  </form>
+                </details>
                 {/* Status Footer */}
                 <div className="flex items-center justify-between text-[10px] pt-0.5">
                   <div className="flex items-center gap-2">

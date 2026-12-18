@@ -358,7 +358,7 @@ function stripLeadingBatchId(text) {
  * 2) JSON array [{ id, translation }]
  * 3) Raw SRT blocks returned by Gemini
  */
-function parseBatchTranslationResponse(responseText, batchCues) {
+function parseBatchTranslationResponse(responseText, batchCues, options = {}) {
   if (!responseText) return {};
   const resultMap = {};
 
@@ -377,6 +377,7 @@ function parseBatchTranslationResponse(responseText, batchCues) {
     const id = parseInt(match[1], 10);
     const trans = stripLeadingBatchId(match[2]);
     if (!isNaN(id) && trans) {
+      if (options.strict && resultMap[id]) return {};
       resultMap[id] = trans;
       bracketMatches++;
     }
@@ -396,6 +397,7 @@ function parseBatchTranslationResponse(responseText, batchCues) {
           const id = parseInt(item.id ?? item.index, 10);
           const text = stripLeadingBatchId(item.translation ?? item.translatedText ?? item.text ?? '');
           if (!isNaN(id) && text) {
+            if (options.strict && resultMap[id]) return {};
             resultMap[id] = text;
           }
         }
@@ -405,6 +407,8 @@ function parseBatchTranslationResponse(responseText, batchCues) {
   } catch (_) {
     // Not JSON, continue to fallback parsers
   }
+
+  if (options.strict) return {};
 
   // 3. Check if Gemini returned SRT blocks (match explicit cue IDs first so skipped cues never shift lines)
   const srtCues = parseSubtitles(cleaned);

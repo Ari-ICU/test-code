@@ -236,7 +236,7 @@ export function sanitizeJobForClient(job: any): any {
       )
     : undefined;
 
-  const { filePath: _fp, sfxAudioPath: _sfx, ...rest } = job;
+  const { filePath: _fp, sfxAudioPath: _sfx, workDir, sfxPath, abortController, sourceVersion, ...rest } = job;
   return {
     ...rest,
     ...(safeOutputs ? { outputs: safeOutputs } : {}),

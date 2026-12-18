@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ApiError, browserService, jobsService, workforceService } from '@/services';
+import { SeriesLibrary } from '@/components/studio/SeriesLibrary';
+import { apiRequest, ApiError, browserService, jobsService, workforceService } from '@/services';
 import {
   Film,
   Globe,
@@ -72,7 +73,11 @@ interface TranslationJob {
   fileName: string;
   inputType: 'video' | 'subtitle';
   targetLanguage: string;
-  status: 'starting' | 'running' | 'completed' | 'error' | 'cancelled';
+  seriesId?: string;
+  episodeId?: string;
+  lastClientRevision?: number;
+  cuesVersion?: number;
+  status: 'paused' | 'starting' | 'running' | 'completed' | 'error' | 'cancelled';
   phase?: string;
   episodeGlossary?: string;
   percent: number;
@@ -121,7 +126,12 @@ const VIDEO_MODE_OPTIONS: DropdownOption<'auto' | 'audio' | 'video'>[] = [
   }
 ];
 
-const TRANSLATION_STYLE_OPTIONS: DropdownOption<'modern' | 'simple' | 'dramatic'>[] = [
+const TRANSLATION_STYLE_OPTIONS: DropdownOption<string>[] = [
+  {value:'natural',label:'Natural spoken Khmer'},
+  {value:'movie',label:'Professional movie subtitles'},
+  {value:'historical',label:'Historical dialogue'},
+  {value:'fantasy',label:'Cultivation and fantasy'},
+  {value:'dubbing',label:'Khmer voice dubbing'},
   {
     value: 'dramatic',
     label: 'Epic Donghua (រឿងចិនបុរាណ)',
@@ -230,7 +240,7 @@ export default function DashboardPage() {
   const [detectedLocalPath, setDetectedLocalPath] = useState<string | null>(null);
   const [localPathInput, setLocalPathInput] = useState('');
   const [targetLanguage, setTargetLanguage] = useState('km');
-  const [translationStyle, setTranslationStyle] = useState<'modern' | 'simple' | 'dramatic'>('dramatic');
+  const [translationStyle, setTranslationStyle] = useState('natural');
   const [modelOptions, setModelOptions] = useState<DropdownOption[]>(DEFAULT_MODEL_OPTIONS);
   const [selectedModel, setSelectedModel] = useState('auto');
   const userPickedModelRef = useRef(false);
@@ -241,6 +251,17 @@ export default function DashboardPage() {
 
   // Active Job State
   const [currentJob, setCurrentJob] = useState<TranslationJob | null>(null);
+  const [selection,setSelection] = useState({seriesId:'',episodeId:''});
+  const [cast,setCast] = useState<{id:string;chinese:string;khmer:string}[]>([]);
+  const visibleId = useRef<string | undefined>(undefined);
+  visibleId.current = currentJob?.id;
+  useEffect(()=>{
+    let active=true;
+    setCast([]);
+    if(currentJob?.seriesId) apiRequest('/api/jobs/series/'+currentJob.seriesId)
+      .then(s=>{if(active)setCast(s.characters)}).catch(()=>{});
+    return ()=>{active=false};
+  },[currentJob?.seriesId,(currentJob as any)?.glossaryVersion]);
   const [isTranslating, setIsTranslating] = useState(false);
   const [existingSrtInfo, setExistingSrtInfo] = useState<{
     srtPath: string;
@@ -362,6 +383,10 @@ export default function DashboardPage() {
       }
     });
   }
+
+  useEffect(()=>{
+    if(currentJob?.id) autosaveRef.current?.resumeRevision(currentJob.id,currentJob.lastClientRevision || 0);
+  },[currentJob?.id,currentJob?.lastClientRevision]);
 
   // Flush pending subtitle edits safely when tab hides, unmounts, or user leaves page
   useEffect(() => {
@@ -571,8 +596,8 @@ export default function DashboardPage() {
               if (payload.browser) setBrowserStatus(payload.browser);
               if (payload.workforce) setWorkforceSnapshot(payload.workforce);
               if (Array.isArray(payload.jobs) && payload.jobs.length > 0) {
-                const activeOrLastJob = payload.jobs.find((j: any) => j.status === 'running') || payload.jobs[0];
-                if (activeOrLastJob) {
+                const activeOrLastJob = payload.jobs.find((j:any)=>j.id===visibleId.current) || payload.jobs.find((j: any) => j.status === 'running') || payload.jobs[0];
+                if (activeOrLastJob && !autosaveRef.current?.hasPendingForJob(activeOrLastJob.id)) {
                   setCurrentJob(activeOrLastJob);
                   setIsTranslating(activeOrLastJob.status === 'running' || activeOrLastJob.status === 'starting');
                 }
@@ -612,6 +637,7 @@ export default function DashboardPage() {
               setExportProgress(null);
               pendingAutoDownloadRef.current = false;
             } else if (type === 'export_progress') {
+              if (payload?.jobId && payload.jobId !== visibleId.current) return;
               if (payload?.status === 'ready') {
                 setIsExportingVideo(false);
                 setExportProgress(null);
@@ -638,8 +664,9 @@ export default function DashboardPage() {
                 });
               }
             } else if (type === 'job_update') {
+              if (visibleId.current && visibleId.current !== payload.id) return;
               setCurrentJob((prev) => {
-                if (!prev || prev.id === payload.id || payload.status === 'running' || payload.status === 'completed') {
+                if (!prev || prev.id === payload.id) {
                   // Protect in-progress local user edits from being overwritten by delayed WS job_update echoes
                   const keepLocalCues =
                     prev &&
@@ -657,7 +684,7 @@ export default function DashboardPage() {
               });
               if (payload.status === 'running' || payload.status === 'starting') {
                 setIsTranslating(true);
-              } else if (payload.status === 'completed' || payload.status === 'error' || payload.status === 'cancelled') {
+              } else if (payload.status === 'completed' || payload.status === 'error' || payload.status === 'cancelled' || payload.status === 'paused') {
                 setIsTranslating(false);
               }
             }
@@ -685,7 +712,7 @@ export default function DashboardPage() {
       .listJobs()
       .then((data) => {
         if (Array.isArray(data.jobs) && data.jobs.length > 0) {
-          const activeOrLast = data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
+          const activeOrLast = data.jobs.find((j:any)=>j.id===visibleId.current) || data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
           if (activeOrLast) {
             setCurrentJob(activeOrLast);
             setIsTranslating(activeOrLast.status === 'running' || activeOrLast.status === 'starting');
@@ -818,7 +845,7 @@ export default function DashboardPage() {
         browserService.getModels(true)
       ]);
       if (Array.isArray(data.jobs) && data.jobs.length > 0) {
-        const activeOrLast = data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
+        const activeOrLast = data.jobs.find((j:any)=>j.id===visibleId.current) || data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
         if (activeOrLast) {
           setCurrentJob(activeOrLast);
           setIsTranslating(activeOrLast.status === 'running' || activeOrLast.status === 'starting');
@@ -877,6 +904,7 @@ export default function DashboardPage() {
 
   const restartExistingJobOrLocalFallback = async (job: TranslationJob) => {
     const payload = {
+      ...(selection.seriesId ? selection : {}),
       targetLanguage,
       translationStyle,
       model: selectedModel,
@@ -952,14 +980,14 @@ export default function DashboardPage() {
     try {
       const videoTarget = await ensureVideoFilePathForSrt();
       const data = await jobsService.loadWithSrt({
-        ...videoTarget,
+        ...videoTarget, ...selection,
         srtPath: opts.srtPath,
         srtContent: opts.srtContent,
         targetLanguage,
         translationStyle
       });
       setCurrentJob({
-        id: data.jobId,
+        ...selection, id: data.jobId,
         fileName: data.fileName,
         inputType: data.inputType,
         targetLanguage,
@@ -1023,7 +1051,7 @@ export default function DashboardPage() {
         } else if (detectedLocalPath) {
           data = await jobsService.startLocalPath({
             filePath: detectedLocalPath,
-            targetLanguage,
+            ...selection, targetLanguage,
             translationStyle,
             model: selectedModel,
             batchSize,
@@ -1034,7 +1062,7 @@ export default function DashboardPage() {
         } else {
           const query = new URLSearchParams({
             fileName: selectedFile.name,
-            targetLanguage,
+            ...selection, targetLanguage,
             translationStyle,
             model: selectedModel,
             batchSize: String(batchSize),
@@ -1070,7 +1098,7 @@ export default function DashboardPage() {
         } else {
           data = await jobsService.startLocalPath({
             filePath: p,
-            targetLanguage,
+            ...selection, targetLanguage,
             translationStyle,
             model: selectedModel,
             batchSize,
@@ -1082,7 +1110,7 @@ export default function DashboardPage() {
       }
 
       setCurrentJob({
-        id: data.jobId,
+        ...selection, id: data.jobId,
         fileName: data.fileName,
         inputType: data.inputType,
         targetLanguage,
@@ -1091,6 +1119,9 @@ export default function DashboardPage() {
         message: 'Initializing Gemini Browser controller...',
         cues: []
       });
+      const started = await jobsService.getJob(data.jobId);
+      setCurrentJob(started);
+      setIsTranslating(started.status==='running');
       showToast('Translation job started', 'success');
     } catch (err: any) {
       showPopup('Translation Error', err.message || 'Could not start translation job.', 'error');
@@ -1636,6 +1667,7 @@ export default function DashboardPage() {
     if (!currentJob?.id) return;
     setWorkforceBusy(true);
     try {
+      await autosaveRef.current?.flush();
       await workforceService.runJobAction(currentJob.id, endpoint, body || {});
       await fetchWorkforceState();
       await handleSyncJobs();
@@ -1644,6 +1676,58 @@ export default function DashboardPage() {
     } finally {
       setWorkforceBusy(false);
     }
+  };
+
+  const openSaved = async (id:string) => {
+    await autosaveRef.current?.flush();
+    const next = await jobsService.getJob(id);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
+    setSelectedFile(null);
+    setLocalPathInput('');
+    setDetectedLocalPath(null);
+    setActiveCueIndex(null);
+    setCurrentJob(next);
+    setIsTranslating(next.status==='running');
+  };
+
+  const controlJob = async (action:string) => {
+    if (!currentJob) return;
+    try {
+      await apiRequest('/api/jobs/'+currentJob.id+'/'+action,{method:'POST'});
+      await openSaved(currentJob.id);
+    } catch(e:any) {showPopup('Job control',e.message,'error')}
+  };
+
+  const reviewCue = async (cue:StudioCue,action:string,details:Record<string,unknown>={}) => {
+    if (!currentJob) return;
+    try {
+      await autosaveRef.current?.flush();
+      const saved = await jobsService.getJob(currentJob.id);
+      const latest = saved.cues.find((c:any)=>c.index===cue.index);
+      if(!latest || latest.translatedText!==cue.translatedText || latest.text!==cue.text)
+        throw new Error('This line changed. Sync the latest version before reviewing.');
+      const next = await apiRequest('/api/jobs/'+currentJob.id+'/cues/'+cue.index+'/review',{
+        method:'POST',body:{version:saved.cuesVersion,action,...details}
+      });
+      setCurrentJob(prev=>prev?.id===next.id?next:prev);
+    } catch(e:any) {showPopup('Subtitle review',e.message,'error')}
+  };
+
+  const downloadRelease = async (format:string) => {
+    if(!currentJob) return;
+    try {
+      await autosaveRef.current?.flush();
+      const url = '/api/jobs/'+currentJob.id+(format==='srt'?'/export-srt?mode=final':'/release/'+format);
+      const response = await fetch(url);
+      if(!response.ok) throw new Error((await response.json()).message);
+      const href=URL.createObjectURL(await response.blob());
+      const anchor=document.createElement('a');
+      anchor.href=href;
+      anchor.download=currentJob.fileName+'.km.'+format;
+      anchor.click();
+      setTimeout(()=>URL.revokeObjectURL(href),1000);
+    } catch(e:any){showPopup('Export blocked',e.message,'error')}
   };
 
   const handleRepairTiming = async () => {
@@ -1941,7 +2025,7 @@ export default function DashboardPage() {
     });
 
   const normalizedStudioCues: StudioCue[] = cues.map((c, i) => ({
-    index: c.index ?? i + 1,
+    ...c, index: c.index ?? i + 1,
     startTime: c.startTime || formatMsToSrtShort(c.startMs ?? 0),
     endTime: c.endTime || formatMsToSrtShort(c.endMs ?? 400),
     startMs: c.startMs ?? 0,
@@ -2083,6 +2167,14 @@ export default function DashboardPage() {
             </div>
           )}
 
+          <SeriesLibrary selection={selection} select={setSelection} currentId={currentJob?.id} openJob={openSaved}/>
+          {jobRunning && <button className="text-xs text-amber-300" onClick={()=>controlJob('pause')}>Pause</button>}
+          {currentJob && ['paused','error','cancelled'].includes(currentJob.status) &&
+            <button className="text-xs text-amber-300" onClick={()=>controlJob('resume')}>{currentJob.status==='error'?'Retry':'Resume'}</button>}
+          {currentJob?.status==='completed' && <select aria-label="Export reviewed subtitles" className="text-xs bg-zinc-800 rounded p-1" value="" onChange={e=>downloadRelease(e.target.value)}>
+            <option disabled value="">Export</option>
+            <option value="srt">SRT</option><option value="vtt">VTT</option><option value="ass">ASS</option><option value="json">Dubbing JSON</option>
+          </select>}
           {/* Gemini Connection Indicator */}
           <div
             className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#1f2229] border border-[#2a2e37] text-[11px] text-zinc-300"
@@ -2522,11 +2614,15 @@ export default function DashboardPage() {
               onRunReviewerOnly={() => handleWorkforceAction('review', { batchSize })}
               onRetryFailed={() => handleWorkforceAction('retry', { batchSize })}
               onCancelPipeline={() => handleWorkforceAction('cancel')}
+              onFinding={(id,action,edited)=>handleWorkforceAction('findings/'+id+'/'+action,{edited})}
               onApproveProposal={(pid) => handleWorkforceAction(`proposals/${pid}/approve`)}
               onRejectProposal={(pid) => handleWorkforceAction(`proposals/${pid}/reject`)}
             />
           ) : !showReelPanel ? (
             <StudioSubtitleEditor
+              cast={cast}
+              onReview={reviewCue}
+              busy={currentJob?.status!=='completed' || workforceSnapshot?.jobs?.[currentJob?.id || '']?.approvalStatus==='in_progress'}
               cueListRef={cueListRef}
               cues={normalizedStudioCues}
               activeCueIndex={activeCueIndex}

@@ -35,7 +35,12 @@ export class SafeExceptionFilter implements ExceptionFilter {
         ? 'An internal server error occurred'
         : sanitizeErrorMessage(rawMessage, 'Request failed');
 
+    const response = isHttp && status === 400 ? exception.getResponse() as any : null;
+    const errors = Array.isArray(response?.errors) ? response.errors.slice(0, 20)
+      .filter((e: any) => /^[a-z_]{1,64}$/.test(e?.code))
+      .map((e: any) => ({code: e.code, cueIndex: Number(e.cueIndex), subtitleId: Number(e.subtitleId)})) : undefined;
     res.status(status).json({
+      ...(errors ? { errors } : {}),
       statusCode: status,
       error: HttpStatus[status] || 'Error',
       message: safeMessage

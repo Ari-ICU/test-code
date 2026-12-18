@@ -1975,12 +1975,18 @@ class GeminiBrowserController extends EventEmitter {
 
   enqueuePrompt(promptText, options = {}) {
     return new Promise((resolve, reject) => {
-      this.queue.push({
-        promptText,
-        options,
-        resolve,
-        reject
-      });
+      const signal = options.signal;
+      if (signal?.aborted) return reject(new Error('Operation cancelled'));
+      const item = { promptText, options: {...options}, resolve, reject };
+      const cancel = () => {
+        const index = this.queue.indexOf(item);
+        if (index < 0) return;
+        this.queue.splice(index, 1);
+        reject(new Error('Operation cancelled'));
+      };
+      item.dispose = () => signal?.removeEventListener('abort', cancel);
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.queue.push(item);
       this.emit('status', this.getStatus());
       this.processQueue();
     });
@@ -1989,6 +1995,7 @@ class GeminiBrowserController extends EventEmitter {
   clearQueue(reason = 'Queue cleared') {
     while (this.queue && this.queue.length > 0) {
       const item = this.queue.shift();
+      item.dispose?.();
       try {
         item.reject(new Error(reason));
       } catch (_) {}
@@ -2002,6 +2009,7 @@ class GeminiBrowserController extends EventEmitter {
 
     while (this.queue && this.queue.length > 0) {
       const item = this.queue.shift();
+      item.dispose?.();
       if (item.options?.signal?.aborted) {
         item.reject(new Error('Operation cancelled by user'));
         continue;
@@ -2010,6 +2018,7 @@ class GeminiBrowserController extends EventEmitter {
         const result = await this._executePromptInternal(item.promptText, item.options);
         item.resolve(result);
       } catch (err) {
+        if (item.options.submissionAttempted && err instanceof Error) err.promptSubmitted = true;
         item.reject(err);
       }
     }
@@ -2537,6 +2546,7 @@ class GeminiBrowserController extends EventEmitter {
       let loggedIn = false;
       for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 2000));
+        options.signal?.throwIfAborted();
         loggedIn = await this.refreshAuthStatus();
         if (loggedIn) break;
       }
@@ -2801,6 +2811,8 @@ class GeminiBrowserController extends EventEmitter {
         sendButtonResult = await locateSendButton();
       }
 
+      options.signal?.throwIfAborted();
+      options.submissionAttempted = true;
       // Attempt 1: Real CDP mouse click on the Send button
       if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
         await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
@@ -2808,6 +2820,7 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       // Attempt 2: Direct DOM .click() on the Send button if prompt remained unsent
+      options.signal?.throwIfAborted();
       if (await isStillUnsent()) {
         await this.page.evaluate(() => {
           const sels = [
@@ -2834,6 +2847,7 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       // Attempt 3: Refocus the editor explicitly and press Enter
+      options.signal?.throwIfAborted();
       if (await isStillUnsent()) {
         await this.page.evaluate(() => {
           const ed =
@@ -2858,6 +2872,7 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       // Fail fast instead of hanging 240s if the message never left the input box
+      options.signal?.throwIfAborted();
       if (await isStillUnsent()) {
         throw new Error('Failed to submit prompt in Gemini Web (message remained unsent in editor)');
       }
