@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import GeminiAccountCard from '@/components/studio/GeminiAccountCard';
 import { getWebSocketUrl, jobsService, workforceService } from '@/services';
 import {
   Activity,
@@ -19,15 +20,13 @@ import {
   RotateCcw,
   Settings2,
   ShieldCheck,
-  Square,
-  UserCheck
+  Square
 } from 'lucide-react';
 import {
   DetectionOverallStatus,
   WorkforceSnapshotData,
   formatModelOptionLabel,
   getTierBadgeClasses,
-  getVerificationBadgeClasses,
   resolveMatchedModelValue
 } from '@/components/studio/StudioWorkforcePanel';
 import {
@@ -360,12 +359,12 @@ export default function WorkforcePage() {
           <button
             type="button"
             onClick={handleDiagnosticRefresh}
-            disabled={busy || detecting}
+            disabled={busy || detecting || isRunning}
             title="Diagnostic refresh (automatic detection runs on startup and account changes)"
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262b36] border border-[#2c3140] text-zinc-200 font-medium text-[11px] disabled:opacity-50 transition-colors"
           >
             <RefreshCw className={`w-3 h-3 ${busy || detecting ? 'animate-spin' : ''}`} />
-            Verify Models
+            Recheck models
           </button>
         </div>
       </header>
@@ -753,79 +752,19 @@ export default function WorkforcePage() {
 
           {/* Right Col: Automatic Detection Status Panel (Google Account + AI Workforce + Available Models) */}
           <div className="rounded-xl bg-[#12141a] border border-[#232732] p-4 space-y-4">
-            {/* 1. Google Account */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200 flex items-center gap-1.5">
-                  <UserCheck className="w-4 h-4 text-emerald-400" />
-                  Google Account
-                </h2>
-                <span
-                  className={`px-2 py-0.5 rounded border text-[9px] font-semibold uppercase ${getDetectionStatusClasses(overallStatus)}`}
-                >
-                  {overallStatus}
-                </span>
-              </div>
-
-              <div className="rounded-lg bg-[#161922] border border-[#232734] p-3 space-y-1.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-500">Browser</span>
-                  <span
-                    className={
-                      reviewer?.browserStatus === 'CONNECTED'
-                        ? 'text-emerald-400 font-medium'
-                        : reviewer?.browserStatus === 'STARTING'
-                        ? 'text-blue-300 font-medium'
-                        : reviewer?.browserStatus === 'ERROR'
-                        ? 'text-red-400 font-medium'
-                        : 'text-zinc-400 font-medium'
-                    }
-                  >
-                    {reviewer?.browserStatus || 'DISCONNECTED'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-500">Account</span>
-                  <span className="font-mono text-zinc-100">
-                    {detection?.account?.emailMasked ||
-                      (reviewer?.authStatus === 'SIGNED_IN' || detection?.account?.signedIn
-                        ? 'Signed in'
-                        : reviewer?.authStatus === 'SIGNED_OUT' || reviewer?.authStatus === 'SESSION_EXPIRED'
-                        ? 'Signed out'
-                        : 'Not connected')}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-500">Detected Plan</span>
-                  <span className="font-semibold text-zinc-100">
-                    {detection?.account?.planLabel || 'Unknown'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-500">Verification</span>
-                  <span
-                    className={
-                      detection?.account?.planVerified
-                        ? 'text-emerald-400 font-medium'
-                        : 'text-amber-300 font-medium'
-                    }
-                  >
-                    {detection?.account?.planVerified ? 'Verified' : 'Unverified'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-zinc-500">Last Check</span>
-                  <span className="font-mono text-zinc-400">
-                    {formatShortTime(detection?.account?.lastCheckedAt || snapshot?.lastVerifiedAt)}
-                  </span>
-                </div>
-              </div>
-            </div>
+            <GeminiAccountCard
+              account={detection?.account}
+              reviewer={reviewer}
+              checking={detecting}
+              disabled={busy || isRunning}
+              checkedAt={formatShortTime(detection?.account?.lastCheckedAt || snapshot?.lastVerifiedAt)}
+              refresh={handleDiagnosticRefresh}
+            />
 
             {/* 2. Automatic Workforce Assignment */}
             <div className="pt-2 border-t border-[#232732] space-y-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                AI Workforce Status
+                Model assignments
               </h3>
               <div className="rounded-lg bg-[#161922] border border-[#232734] p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
@@ -835,7 +774,7 @@ export default function WorkforcePage() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">Gemini Pro Reviewer</span>
+                  <span className="text-zinc-400">Gemini Reviewer</span>
                   <span
                     className={`font-mono ${
                       reviewer?.isExplicitFallback
@@ -849,30 +788,24 @@ export default function WorkforcePage() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-[#232734]">
-                  <span className="text-zinc-500">Advanced Review</span>
-                  <span
-                    className={
-                      detection?.capabilities?.advancedReview ||
-                      (reviewer?.actualModel && !reviewer?.isExplicitFallback)
-                        ? 'text-purple-300 font-medium'
-                        : reviewer?.isExplicitFallback
-                        ? 'text-amber-300 font-medium'
-                        : 'text-zinc-400'
-                    }
-                  >
-                    {detection?.capabilities?.advancedReview
-                      ? 'Available (Auto)'
-                      : reviewer?.actualModel && !reviewer?.isExplicitFallback
-                      ? 'Auto-Selected'
-                      : reviewer?.isExplicitFallback
-                      ? 'STANDARD REVIEW FALLBACK'
-                      : 'Unavailable'}
+                  <span className="text-zinc-400">Review mode</span>
+                  <span className={reviewer?.isExplicitFallback ? 'text-amber-300' : 'text-zinc-200'}>
+                    {reviewer?.isExplicitFallback ? 'Standard fallback'
+                      : reviewer?.actualModel && reviewer?.modelTier === 'PRO' ? 'Advanced'
+                      : reviewer?.actualModel ? 'Automatic' : 'Unavailable'}
                   </span>
                 </div>
+                {reviewer?.isExplicitFallback && (
+                  <p className="text-[11px] leading-5 text-zinc-400">
+                    {selectableModels.length === 1 && selectableModels[0].value === 'auto'
+                      ? 'Only Auto was detected. Recheck models when Gemini is idle to look for advanced options.'
+                      : 'The selected fallback is handling review. Check the model settings below.'}
+                  </p>
+                )}
                 {reviewer?.derivedStatus === 'WAITING_FOR_MODEL' && selectableModels.length > 0 && (
                   <div className="pt-1.5 border-t border-[#232734] text-[10px] text-amber-300/90 flex items-center justify-between gap-2">
                     <span>
-                      No explicit PRO badge on discovered models — pick a reviewer model explicitly if desired.
+                      No advanced reviewer was verified. You can choose a standard fallback.
                     </span>
                     <button
                       type="button"
@@ -890,11 +823,10 @@ export default function WorkforcePage() {
             <div className="pt-2 border-t border-[#232732] space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Available Models ({selectableModels.length} available
+                  Models · {selectableModels.length} available
                   {allDiscoveredModels.length > selectableModels.length
                     ? ` / ${allDiscoveredModels.length} seen`
                     : ''}
-                  )
                 </h3>
                 <span className="text-[10px] font-mono uppercase text-zinc-500">
                   {snapshot?.modelDiscoverySource || 'none'}
@@ -908,7 +840,7 @@ export default function WorkforcePage() {
                     return (
                       <div
                         key={m.value}
-                        className={`rounded-md border px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] ${
+                        className={`rounded-md border px-3 py-3 flex flex-col gap-2 text-xs ${
                           isLocked
                             ? 'bg-[#13151c] border-[#222530] opacity-60'
                             : 'bg-[#161922] border-[#232734]'
@@ -923,7 +855,7 @@ export default function WorkforcePage() {
                             <div className="text-[10px] text-zinc-500 truncate">{m.description}</div>
                           )}
                         </div>
-                        <div className="flex items-center gap-1 flex-wrap justify-end flex-shrink-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             title="Model capability tier (independent of access status and subscription)"
                             className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${
@@ -932,7 +864,7 @@ export default function WorkforcePage() {
                                 : getTierBadgeClasses(m.tier)
                             }`}
                           >
-                            {m.tier || 'UNKNOWN'}
+                            {m.tier && m.tier !== 'UNKNOWN' ? m.tier : 'Tier not shown'}
                           </span>
                           <span
                             title="Live model access / selection verification status"
@@ -947,11 +879,6 @@ export default function WorkforcePage() {
                                 ? 'LOCKED'
                                 : m.verificationState || (m.selectionVerified ? 'SELECTION_VERIFIED' : m.availability)
                             )}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${getVerificationBadgeClasses(m.verificationSource)}`}
-                          >
-                            {m.verificationSource || 'UNVERIFIED'}
                           </span>
                         </div>
                       </div>
@@ -986,12 +913,13 @@ export default function WorkforcePage() {
                 <div className="pt-2 border-t border-[#232732]">
                   <button
                     type="button"
+                    aria-expanded={showAdvancedOverride}
                     onClick={() => setShowAdvancedOverride((v) => !v)}
                     className="w-full flex items-center justify-between gap-2 text-[11px] text-zinc-400 hover:text-zinc-200"
                   >
                     <span className="inline-flex items-center gap-1.5 min-w-0">
                       <Settings2 className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span className="truncate">Manual Model Override (Optional)</span>
+                      <span className="truncate">Model settings</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 flex-shrink-0">
                       {hasActiveOverride && (

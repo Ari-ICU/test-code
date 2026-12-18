@@ -438,14 +438,16 @@ function classifyAccountPlanFromDom(signals) {
     };
   }
 
-  const tierText = String(signals.tierLabel || '').trim();
+  const tierText = String(signals.tierLabel || '').normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:(?:your |current )?(?:plan|subscription|membership))\s*:\s*/i, '')
+    .replace(/\s+(?:plan|subscription|membership)$/i, '');
   const tierLower = tierText.toLowerCase();
-  const upgradeText = String(signals.upgradeButtonText || '').trim();
   const hasUpgradeBtn = Boolean(signals.hasUpgradeBtn);
   const workspaceText = String(signals.workspaceLabel || '').trim();
 
   // 1. Explicit visible Google AI Ultra label
-  if (/\b(google\s+ai\s+ultra|gemini\s+ultra|^ultra$)\b/i.test(tierLower)) {
+  if (/^(google ai ultra|gemini ultra|ultra)$/i.test(tierLower)) {
     return {
       plan: 'GOOGLE_AI_ULTRA',
       planVerified: true,
@@ -456,8 +458,8 @@ function classifyAccountPlanFromDom(signals) {
 
   // 2. Explicit visible Workspace / Organization / Enterprise / Education label
   if (
-    workspaceText ||
-    /\b(workspace|enterprise|organization|business|education)\b/i.test(tierLower)
+    /^(?:google )?(?:workspace|enterprise|organization|business|education)(?: account)?$/i.test(workspaceText) ||
+    /^(?:google )?(?:workspace|enterprise|organization|business|education)$/i.test(tierLower)
   ) {
     return {
       plan: 'WORKSPACE_OR_ORGANIZATION',
@@ -467,10 +469,10 @@ function classifyAccountPlanFromDom(signals) {
     };
   }
 
-  // 3. Explicit visible Google AI Pro / Pro / Gemini Advanced label (without Upgrade prompt)
+  // 3. Explicit visible Google AI Pro / Pro / Gemini Advanced label. A named subscription can coexist with a higher-tier offer.
   if (
     /^(google\s+ai\s+pro|gemini\s+pro|gemini\s+advanced|pro|advanced)$/i.test(tierLower) &&
-    !hasUpgradeBtn
+    (!hasUpgradeBtn || /^google ai pro$/i.test(tierLower))
   ) {
     return {
       plan: 'GOOGLE_AI_PRO',
@@ -490,15 +492,13 @@ function classifyAccountPlanFromDom(signals) {
     };
   }
 
-  // 5. Explicit Free indicator or visible Upgrade button with no paid tier label
-  if (/^free$/i.test(tierLower) || (hasUpgradeBtn && !tierText)) {
+  // Upgrade offers can also be shown to paying accounts.
+  if (/^(?:google ai |gemini )?free$/i.test(tierLower)) {
     return {
       plan: 'FREE',
       planVerified: true,
       verificationSource: 'visible_account_subscription',
-      visibleEvidence: tierText
-        ? `Visible account tier label: "${tierText}"`
-        : `Visible "${upgradeText || 'Upgrade'}" prompt with no paid tier badge`
+      visibleEvidence: 'Visible free account label'
     };
   }
 
@@ -1298,26 +1298,19 @@ class GeminiBrowserController extends EventEmitter {
         };
       }
 
-      // Guard shared-browser isolation: secondary Gemini accounts (/u/1, /u/2, ...) must only
-      // read session identity from their own /u/{index} route so Account A never leaks into Account B.
-      if (this.googleAccountIndex > 0) {
-        const expectedSegment = `/u/${this.googleAccountIndex}`;
-        if (url.includes('gemini.google.com') && !url.includes(expectedSegment)) {
-          return {
-            signedIn: false,
-            sessionExpired: false,
-            emailMasked: null,
-            accountKey: null,
-            plan: 'UNKNOWN',
-            planVerified: false,
-            verificationSource: 'none',
-            visibleEvidence: `Tab is not on expected ${expectedSegment} route — sign in required for this Google account`,
-            lastCheckedAt: new Date().toISOString()
-          };
-        }
+      // Match the complete account segment, including primary and multi-digit indices.
+      const location = new URL(url);
+      const index = Number(location.pathname.match(/^\/u\/(\d+)(?:\/|$)/)?.[1] ?? 0);
+      if (location.origin !== 'https://gemini.google.com' || index !== this.googleAccountIndex) {
+        return {
+          signedIn: false, sessionExpired: false, emailMasked: null, accountKey: null,
+          plan: 'UNKNOWN', planVerified: false, verificationSource: 'none',
+          visibleEvidence: 'Tab is not on expected /u/' + this.googleAccountIndex + ' route — sign in required for this Google account',
+          lastCheckedAt: new Date().toISOString()
+        };
       }
 
-      const domSignals = await this.page.evaluate(() => {
+      const readSignals = () => this.page.evaluate(() => {
         const accountEl =
           document.querySelector('a[aria-label*="Google Account"]') ||
           document.querySelector('a[aria-label*="គណនី Google"]') ||
@@ -1345,16 +1338,25 @@ class GeminiBrowserController extends EventEmitter {
             document.querySelector('div[role="textbox"][contenteditable="true"]')
         );
 
-        const tierEl =
-          document.querySelector('.mavatar-tier-label') ||
-          document.querySelector('.mavatar-tier-enterprise-labels') ||
-          document.querySelector('[data-test-id*="tier-label"]');
-        const tierLabel = (tierEl?.innerText || '').trim();
-
-        const workspaceEl = document.querySelector(
-          '.mavatar-enterprise-label, [data-test-id*="workspace-badge"], [aria-label*="Google Workspace"]'
-        );
-        const workspaceLabel = (workspaceEl?.innerText || workspaceEl?.getAttribute('aria-label') || '').trim();
+        const visibleLabels = selector => Array.from(document.querySelectorAll(selector))
+          .filter(el => {
+            const rect = el.getBoundingClientRect();
+            const action = el.closest('button, a');
+            if (action && /\b(upgrade|subscribe|try now)\b/i.test(action.innerText || '')) return false;
+            return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden' &&
+              !el.closest('[aria-hidden="true"], model-response, user-query, [contenteditable="true"]');
+          })
+          .flatMap(el => [el.innerText, el.getAttribute('aria-label'), el.getAttribute('title')])
+          .map(text => (text || '').replace(/\s+/g,' ').trim()).filter(Boolean);
+        const labels = visibleLabels([
+          '.mavatar-tier-label', '.mavatar-tier-enterprise-labels', '[data-test-id*="tier-label"]',
+          '[data-testid*="tier-label"]', '[data-test-id="subscription-badge"]',
+          '[data-test-id="account-plan"]', '[data-testid="account-plan"]',
+          'header [aria-label^="Google AI "]', 'header [title^="Google AI "]'
+        ].join(','));
+        const tierLabel = labels.find(label => /^(?:(?:current |your )?(?:subscription|plan|membership)\s*:\s*)?google ai (?:pro|plus|ultra|free)(?: plan| subscription| membership)?$/i.test(label))
+          || labels[0] || '';
+        const workspaceLabel = visibleLabels('.mavatar-enterprise-label, [data-test-id*="workspace-badge"], header [aria-label="Google Workspace"]')[0] || '';
 
         const upgradeBtn = Array.from(document.querySelectorAll('a, button')).find((e) => {
           const r = e.getBoundingClientRect();
@@ -1374,7 +1376,17 @@ class GeminiBrowserController extends EventEmitter {
         };
       });
 
-      const classified = classifyAccountPlanFromDom(domSignals);
+      let domSignals = await readSignals();
+      let classified = classifyAccountPlanFromDom(domSignals);
+      // Account badges can mount after the composer on initial navigation.
+      if (domSignals.signedIn && !classified.planVerified && this.page.waitForTimeout) {
+        await this.page.waitForTimeout(350);
+        const next = await readSignals();
+        if ((domSignals.email && next.email !== domSignals.email) || (await this.page.getUrl()) !== url)
+          throw new Error('Account changed during plan check. Verify again.');
+        domSignals = next;
+        classified = classifyAccountPlanFromDom(next);
+      }
       const accountKey = domSignals.email
         ? crypto.createHash('sha256').update(domSignals.email.toLowerCase()).digest('hex').slice(0, 16)
         : null;
@@ -1455,32 +1467,15 @@ class GeminiBrowserController extends EventEmitter {
       await this.page.waitForTimeout(150);
 
       const pickerInfo = await this.page.evaluate(() => {
-        const tierEl =
-          document.querySelector('.mavatar-tier-label') ||
-          document.querySelector('.mavatar-tier-enterprise-labels');
-        const tierLabel = (tierEl?.innerText || '').trim();
-        const hasUpgradeBtn = Boolean(
-          Array.from(document.querySelectorAll('a, button')).find(
-            (e) => /\bupgrade\b/i.test((e.innerText || '').trim()) && e.getBoundingClientRect().width > 0
-          )
-        );
-        const accountPlan =
-          /^(pro|gemini pro|ultra|advanced)$/i.test(tierLabel) && !hasUpgradeBtn
-            ? 'PRO'
-            : hasUpgradeBtn
-            ? 'FREE'
-            : 'UNKNOWN';
-
-        const btn =
-          document.querySelector('button[aria-label*="mode picker"]') ||
-          document.querySelector('button[aria-label*="model"]') ||
-          document.querySelector('[data-test-id*="bard-mode-menu-button"] button, button[data-test-id*="bard-mode-menu-button"]') ||
-          Array.from(document.querySelectorAll('button')).find((b) => {
-            const r = b.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return false;
-            return /\b(auto|hydrogen|neon|argon|carbon|flash|pro|thinking)\b/i.test(b.innerText || '');
-          });
-        if (!btn) return { found: false, currentText: null, accountPlan, tierLabel: tierLabel || null };
+        const visible = el => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && !el.closest('[aria-hidden="true"], model-response, user-query');
+        };
+        const candidates = Array.from(document.querySelectorAll('button')).filter(visible);
+        const btn = candidates.find(b => b.matches('[data-test-id*="bard-mode-menu-button"], [data-test-id*="bard-mode-menu-button"] button, [data-test-id="model-picker"]'))
+          || candidates.find(b => /(?:mode picker|model picker|select model|choose model|switch model)/i.test(b.getAttribute('aria-label') || ''))
+          || candidates.find(b => /^(?:auto|(?:gemini\s+)?(?:[\d.]+\s+)?(?:hydrogen|neon|argon|carbon|flash|pro|thinking))$/i.test((b.innerText || '').split('\n')[0].trim()) && !b.closest('header, [role="menu"]'));
+        if (!btn) return { found: false, currentText: null };
         const currentText = (btn.innerText || '')
           .split('\n')
           .map((s) => s.trim())
@@ -1496,7 +1491,7 @@ class GeminiBrowserController extends EventEmitter {
         if (!hasVisibleOverlay) {
           btn.click();
         }
-        return { found: true, currentText, accountPlan, tierLabel: tierLabel || null };
+        return { found: true, currentText };
       });
 
       if (!pickerInfo?.found) {
@@ -1514,7 +1509,7 @@ class GeminiBrowserController extends EventEmitter {
         this.page.evaluate(() => {
           const els = Array.from(
             document.querySelectorAll(
-              '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button, .cdk-overlay-pane [role="option"]'
+              '[role="menu"] button, [role="menuitem"], [role="menuitemradio"], .mat-mdc-menu-panel button, .cdk-overlay-pane button, .cdk-overlay-pane [role="option"], [role="listbox"] [role="option"], [data-test-id*="bard-mode-option"]'
             )
           );
           const visibleEls = els.filter((el) => {
@@ -1580,7 +1575,7 @@ class GeminiBrowserController extends EventEmitter {
       for (let waitTick = 0; waitTick < 6; waitTick++) {
         await this.page.waitForTimeout(200);
         rawItems = await readPickerMenuItems();
-        if (rawItems.length > 0) break;
+        if (parsePickerMenuItems(rawItems).length > 1) break;
       }
 
       // Close menu cleanly

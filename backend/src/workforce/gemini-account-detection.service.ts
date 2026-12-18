@@ -90,6 +90,7 @@ export interface AccountDetectionInfo {
   accountKey?: string | null;
   plan: GoogleSubscriptionPlan;
   planLabel: string;
+  savedPlanLabel?: string;
   planVerified: boolean;
   verificationSource: 'visible_account_subscription' | 'none';
   visibleEvidence?: string | null;
@@ -316,7 +317,8 @@ export class GeminiAccountDetectionService {
       accountKey: rawAcc.accountKey ?? null,
       plan: rawAcc.plan || 'UNKNOWN',
       planLabel: formatSubscriptionPlanLabel(rawAcc.plan || 'UNKNOWN'),
-      planVerified: Boolean(rawAcc.planVerified),
+      savedPlanLabel: rawAcc.savedPlan ? formatSubscriptionPlanLabel(rawAcc.savedPlan) : undefined,
+      planVerified: Boolean(rawAcc.signedIn && !rawAcc.sessionExpired && rawAcc.planVerified && rawAcc.plan && rawAcc.plan !== 'UNKNOWN'),
       verificationSource:
         rawAcc.verificationSource === 'visible_account_subscription'
           ? 'visible_account_subscription'

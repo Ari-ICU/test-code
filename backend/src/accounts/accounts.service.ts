@@ -23,6 +23,7 @@ export interface PoolAccount {
   tier: 'FREE' | 'PLUS' | 'PRO' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
   plan?: GoogleSubscriptionPlan;
   planLabel?: string;
+  planLastSeen?: boolean;
   planVerified?: boolean;
   availableModels?: string[];
   lastDetectedAt?: string;
@@ -38,6 +39,20 @@ export interface PoolAccount {
   googleAccountIndex?: number;
   debugPort: number;
   profileDir: string;
+}
+
+function updateIdentity(account: PoolAccount, email: string) {
+  if (account.email.toLowerCase() !== email.toLowerCase()) {
+    account.plan = account.tier = 'UNKNOWN';
+    account.planVerified = false;
+    account.planLabel = 'Unknown';
+    account.availableModels = [];
+    account.model = 'Detecting...';
+    delete account.lastDetectedAt;
+    delete account.planLastSeen;
+    delete account.name;
+  }
+  account.email = account.maskedEmail = email;
 }
 
 export interface PoolSummary {
@@ -281,8 +296,7 @@ export class AccountsService {
       accounts.unshift(primaryAcc);
       this.saveAccounts(accounts);
     } else if (primaryAcc && activeDetectedEmail && primaryAcc.email !== activeDetectedEmail) {
-      primaryAcc.email = activeDetectedEmail;
-      primaryAcc.maskedEmail = activeDetectedEmail;
+      updateIdentity(primaryAcc, activeDetectedEmail);
       this.saveAccounts(accounts);
     }
 
@@ -479,8 +493,7 @@ export class AccountsService {
               return;
             }
             if (info?.email) {
-              target.email = info.email;
-              target.maskedEmail = info.email;
+              updateIdentity(target, info.email);
             }
             if (info?.name) target.name = info.name;
             target.status = 'ready';
@@ -614,6 +627,7 @@ export class AccountsService {
 
       // Do not overwrite previously verified plan with transient UNKNOWN while signed in
       const incomingPlanVerified = Boolean(sub.planVerified && sub.plan && sub.plan !== 'UNKNOWN');
+      target.planLastSeen = !incomingPlanVerified && Boolean(target.planVerified);
       if (incomingPlanVerified || !target.planVerified || target.plan === 'UNKNOWN') {
         target.plan = sub.plan;
         target.planLabel =
@@ -719,8 +733,7 @@ export class AccountsService {
       }
 
       if (info && info.email) {
-        target.email = info.email;
-        target.maskedEmail = info.email;
+        updateIdentity(target, info.email);
         if (info.name) target.name = info.name;
       }
 

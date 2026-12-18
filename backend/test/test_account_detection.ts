@@ -2,7 +2,9 @@ import './assert-isolated';
 import 'reflect-metadata';
 import * as assert from 'assert';
 import { WsHubService } from '../src/events/ws-hub.service';
-import { BrowserService } from '../src/browser/browser.service';
+import { createHash } from 'crypto';
+import { runInNewContext } from 'node:vm';
+import { BrowserService, matchingSavedPlan } from '../src/browser/browser.service';
 import { AccountsService } from '../src/accounts/accounts.service';
 import {
   DetectionProbe,
@@ -75,7 +77,7 @@ async function runAccountDetectionTests() {
     signedIn: true,
     hasUpgradeBtn: true,
     upgradeButtonText: 'Upgrade',
-    tierLabel: ''
+    tierLabel: 'Free'
   });
   assert.strictEqual(freeDom.plan, 'FREE');
   assert.strictEqual(freeDom.planVerified, true);
@@ -140,6 +142,47 @@ async function runAccountDetectionTests() {
   assert.strictEqual(unknownDom.planVerified, false);
   assert.strictEqual(accountsService.mapPlanToShortTier('UNKNOWN'), 'UNKNOWN');
   pass('Unknown account remains UNKNOWN when evidence is insufficient');
+
+  assert.strictEqual(classifyAccountPlanFromDom({signedIn:true,hasUpgradeBtn:true}).planVerified,false);
+  assert.strictEqual(classifyAccountPlanFromDom({signedIn:true,tierLabel:'Upgrade to Google AI Ultra'}).plan,'UNKNOWN');
+  assert.strictEqual(classifyAccountPlanFromDom({signedIn:true,hasUpgradeBtn:true,tierLabel:'Current plan: Google AI Pro'}).plan,'GOOGLE_AI_PRO');
+  const {GeminiBrowserController}=require('../src/engine/geminiBrowser');
+  const ctrl=new GeminiBrowserController({googleAccountIndex:0,debugPort:9223});
+  let reads=0;
+  const email='example@test.invalid';
+  ctrl.page={isClosed:()=>false,getUrl:async()=>'https://gemini.google.com/app',waitForTimeout:async()=>{},
+    evaluate:async()=>({signedIn:true,email,tierLabel:++reads===2?'Google AI Pro':''})};
+  const delayed=await ctrl.getAccountSubscriptionInfo();
+  assert.strictEqual(delayed.plan,'GOOGLE_AI_PRO');
+  // Exercise the actual serialized DOM probe against a hidden badge, an upsell and a visible plan.
+  const badge = (title: string, width=100, offer=false) => ({
+    getBoundingClientRect: () => ({width, height:20}),
+    getAttribute: (key:string) => key==='title'?title:null,
+    closest: (selector:string) => selector==='button, a' && offer ? {innerText:'Upgrade'} : null
+  });
+  const fakeDocument = {
+    querySelector: (selector:string) => selector.includes('Google Account') ? { getAttribute:()=>email } : null,
+    querySelectorAll: (selector:string) => selector.includes('tier-label')
+      ? [badge('Google AI Ultra', 0), badge('Google AI Ultra', 80, true), badge('Google AI Pro')] : []
+  };
+  ctrl.page.evaluate=async(fn:Function)=>runInNewContext('('+fn.toString()+')()',{
+    document:fakeDocument,getComputedStyle:()=>({visibility:'visible'})
+  });
+  assert.strictEqual((await ctrl.getAccountSubscriptionInfo()).plan,'GOOGLE_AI_PRO');
+  ctrl.page.getUrl=async()=>'https://gemini.google.com/u/1/app';
+  assert.strictEqual((await ctrl.getAccountSubscriptionInfo()).signedIn,false);
+  const rows=[{id:'acc_primary',email,planVerified:true,plan:'GOOGLE_AI_PRO'}];
+  const live={...delayed,accountKey:createHash('sha256').update(email).digest('hex').slice(0,16),plan:'UNKNOWN',planVerified:false};
+  assert.strictEqual(matchingSavedPlan(rows,'acc_primary',live),'GOOGLE_AI_PRO');
+  assert.strictEqual(matchingSavedPlan(rows,'acc_other',live),undefined);
+  assert.strictEqual(matchingSavedPlan(rows,'acc_primary',{...live,accountKey:'other'}),undefined);
+  assert.strictEqual(matchingSavedPlan(rows,'acc_primary',{...live,sessionExpired:true}),undefined);
+  const cached=await service.detect({accountId:'acc_primary',probeOverride:makeProbe({
+    getAccountSubscriptionInfo:async()=>({...live,accountId:'acc_primary',savedPlan:'GOOGLE_AI_PRO',verificationSource:'none'})
+  })});
+  assert.strictEqual(cached.account.savedPlanLabel,'Google AI Pro');
+  assert.strictEqual(cached.account.planVerified,false);
+  assert.strictEqual(cached.capabilities.advancedReview,false);
 
   // 7. Plus account with an advanced-looking model (must NOT auto-promote to PRO!)
   const plusWithNeon = await service.detect({

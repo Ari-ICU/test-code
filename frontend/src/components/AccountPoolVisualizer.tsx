@@ -37,6 +37,7 @@ export interface PoolAccount {
     | 'WORKSPACE_OR_ORGANIZATION'
     | 'UNKNOWN';
   planLabel?: string;
+  planLastSeen?: boolean;
   planVerified?: boolean;
   availableModels?: string[];
   lastDetectedAt?: string;
@@ -219,7 +220,7 @@ export function AccountGroup({
                           }
                         >
                           {a.planLabel || a.tier}
-                          {a.planVerified ? (active ? ' · Verified' : ' · Last seen') : ''}
+                          {a.planVerified ? (active && !a.planLastSeen ? ' · Verified' : ' · Last seen') : ''}
                         </span>
                       )}
                       <span>{a.requestsServed || 0} tasks</span>

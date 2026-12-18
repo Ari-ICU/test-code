@@ -164,6 +164,7 @@ export interface DetectionSnapshotData {
     emailMasked: string | null;
     plan: GoogleSubscriptionPlan;
     planLabel: string;
+    savedPlanLabel?: string;
     planVerified: boolean;
     verificationSource: 'visible_account_subscription' | 'none';
     visibleEvidence?: string | null;
@@ -1091,9 +1092,9 @@ export function StudioWorkforcePanel({
                 {snapshot.detection.account.emailMasked || (snapshot.detection.account.signedIn ? 'Signed in' : 'Not signed in')}
               </span>
               <span className="font-semibold text-zinc-100">
-                {snapshot.detection.account.planLabel}{' '}
+                {snapshot.detection.account.savedPlanLabel || snapshot.detection.account.planLabel}{' '}
                 <span className={snapshot.detection.account.planVerified ? 'text-emerald-400' : 'text-amber-300'}>
-                  ({snapshot.detection.account.planVerified ? 'Verified' : 'Unverified'})
+                  ({snapshot.detection.account.planVerified ? 'Verified' : snapshot.detection.account.savedPlanLabel ? 'Last seen' : 'Plan not visible'})
                 </span>
               </span>
             </div>

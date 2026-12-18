@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { WsHubService } from '../events/ws-hub.service';
@@ -64,6 +65,7 @@ export interface BrowserAccountSubscriptionResult {
   accountKey: string | null;
   plan: 'FREE' | 'GOOGLE_AI_PLUS' | 'GOOGLE_AI_PRO' | 'GOOGLE_AI_ULTRA' | 'WORKSPACE_OR_ORGANIZATION' | 'UNKNOWN';
   planLabel?: string;
+  savedPlan?: BrowserAccountSubscriptionResult['plan'];
   planVerified: boolean;
   selectedModel?: string | null;
   selectedModelLabel?: string | null;
@@ -74,6 +76,15 @@ export interface BrowserAccountSubscriptionResult {
   verificationSource: 'visible_account_subscription' | 'none';
   visibleEvidence?: string | null;
   lastCheckedAt: string;
+}
+
+// Historical context for display only. Never used for model access or selection.
+export function matchingSavedPlan(rows: any[], id: string, live: BrowserAccountSubscriptionResult) {
+  if (!live.signedIn || live.sessionExpired || !live.accountKey || live.plan !== 'UNKNOWN') return;
+  const row = rows.find(a => a.id === id && a.provider !== 'chatgpt');
+  if (!row?.planVerified || !row.email?.includes('@') || !['GOOGLE_AI_PRO','GOOGLE_AI_PLUS','GOOGLE_AI_ULTRA','WORKSPACE_OR_ORGANIZATION','FREE'].includes(row.plan)) return;
+  const key = createHash('sha256').update(row.email.trim().toLowerCase()).digest('hex').slice(0,16);
+  if (key === live.accountKey) return row.plan as BrowserAccountSubscriptionResult['plan'];
 }
 
 export interface AccountModelCacheEntry {
@@ -100,6 +111,7 @@ export class BrowserService {
   private readonly controllers = new Map<string, any>();
   private readonly rootDir = path.resolve(__dirname, '..', '..');
   private rrIndex = 0;
+  private readonly modelOwners = new Map<string, Pick<AccountModelCacheEntry, 'accountKey' | 'plan'>>();
   private readonly accountModelCaches = new Map<string, AccountModelCacheEntry>();
   private readonly inFlightSwitches = new Map<string, Promise<ModelSwitchResult>>();
   private readonly inFlightByAccount = new Map<string, number>();
@@ -794,6 +806,8 @@ export class BrowserService {
         }
       } catch (_) {}
       this.controllers.delete(accountId);
+      this.modelOwners.delete(accountId);
+      this.invalidateAccountCache(accountId);
     }
     return { ok: true };
   }
@@ -854,11 +868,21 @@ export class BrowserService {
     }
 
     const res = await ctrl.getAccountSubscriptionInfo(accountId);
+    let savedPlan: BrowserAccountSubscriptionResult['plan'];
+    if (ctrl.provider !== 'chatgpt' && res?.plan === 'UNKNOWN' && res.accountKey) {
+      try {
+        const rows = JSON.parse(fs.readFileSync(path.join(this.rootDir, 'data', 'accounts.json'), 'utf8'));
+        savedPlan = matchingSavedPlan(rows, accountId, res);
+      } catch { /* No saved identity evidence. */ }
+    }
+    const owner = {accountKey:res?.accountKey ?? null, plan:res?.plan ?? null};
+    this.modelOwners.set(accountId, owner);
     const prevCache = this.accountModelCaches.get(accountId);
     if (
       prevCache &&
       (res?.sessionExpired ||
-        (res?.accountKey && prevCache.accountKey && prevCache.accountKey !== res.accountKey) ||
+        !res?.signedIn ||
+        prevCache.accountKey !== owner.accountKey ||
         (res?.plan && prevCache.plan && prevCache.plan !== res.plan))
     ) {
       this.invalidateAccountCache(
@@ -875,6 +899,7 @@ export class BrowserService {
       emailMasked: res?.emailMasked ?? null,
       accountKey: res?.accountKey ?? null,
       plan: res?.plan || 'UNKNOWN',
+      savedPlan,
       planVerified: Boolean(res?.planVerified),
       verificationSource: res?.verificationSource === 'visible_account_subscription' ? 'visible_account_subscription' : 'none',
       visibleEvidence: res?.visibleEvidence ?? null,
@@ -896,6 +921,7 @@ export class BrowserService {
    * NEVER uses models discovered from Account A to configure Account B.
    */
   async getAvailableModelsForAccount(accountId: string, refresh = false): Promise<AvailableModelsResult> {
+    const owner = this.modelOwners.get(accountId);
     const existingCache = this.accountModelCaches.get(accountId);
     if (!refresh && existingCache && existingCache.models.length > 0) {
       return {
@@ -943,6 +969,7 @@ export class BrowserService {
           verifiedAt: existingCache.lastVerifiedAt
         };
       }
+      return {models: [], allModels: [], currentModel: null, source: 'none', verifiedAt: null};
     }
 
     if (ctrl._launchPromise) {
@@ -958,6 +985,9 @@ export class BrowserService {
     if (ctrl.page && !ctrl.page.isClosed()) {
       try {
         const result = await ctrl.getAvailableModels();
+        const current = this.modelOwners.get(accountId);
+        if (owner?.accountKey !== current?.accountKey || owner?.plan !== current?.plan)
+          return {models: [], allModels: [], currentModel: null, source: 'none', verifiedAt: null};
         if (result && Array.isArray(result.models) && result.models.length > 0) {
           const verifiedAt = result.verifiedAt || new Date().toISOString();
           const classified = classifyModels(result.models, {
@@ -983,8 +1013,8 @@ export class BrowserService {
             const selectedModel = result.currentModel || classified[0].value;
             this.accountModelCaches.set(accountId, {
               accountId,
-              accountKey: existingCache?.accountKey ?? null,
-              plan: existingCache?.plan ?? null,
+              accountKey: owner?.accountKey ?? null,
+              plan: owner?.plan ?? null,
               models: classified,
               allModels: classifiedAll,
               selectedModel,
