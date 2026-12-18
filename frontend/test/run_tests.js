@@ -35,6 +35,7 @@ function compileTs(mod, filename) {
 require.extensions['.ts'] = compileTs;
 require.extensions['.tsx'] = compileTs;
 
+require('./test_timeline.ts');
 require('./test_workforce_panel.tsx');
 const { runSubtitleAutosaveTests } = require('./test_subtitle_autosave.ts');
 runSubtitleAutosaveTests()

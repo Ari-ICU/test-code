@@ -3090,6 +3090,14 @@ export default function DashboardPage() {
                 <span className="text-zinc-400">Click #index or timeline block</span>
               </div>
               <div className="flex items-center justify-between py-1 border-b border-[#232730]">
+                <span>Move a subtitle</span>
+                <span className="text-zinc-400">Drag the middle of either subtitle track</span>
+              </div>
+              <div className="flex items-center justify-between py-1 border-b border-[#232730]">
+                <span>Trim start or end</span>
+                <span className="text-zinc-400">Drag an edge · Esc cancels</span>
+              </div>
+              <div className="flex items-center justify-between py-1 border-b border-[#232730]">
                 <span>Edit Timestamps</span>
                 <span className="text-zinc-400">Edit start/end fields in Subtitle Editor</span>
               </div>
