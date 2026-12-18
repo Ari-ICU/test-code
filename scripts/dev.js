@@ -166,11 +166,18 @@ async function ensureDevPortsReady(options = {}) {
   return true;
 }
 
-function runService(name, command, args, cwd, color) {
+function runService(name, cwd, color) {
+  // npm supplies the CLI path on all platforms, including Windows where
+  // npm.cmd otherwise needs a command interpreter.
+  const npmCli = process.env.npm_execpath;
+  const [command, ...args] = npmCli
+    ? [process.execPath, npmCli, 'run', 'dev']
+    : process.platform === 'win32'
+      ? ['cmd.exe', '/d', '/c', 'npm run dev']
+      : ['npm', 'run', 'dev'];
   const proc = spawn(command, args, {
     cwd,
     stdio: ['inherit', 'pipe', 'pipe'],
-    shell: true,
     detached: process.platform !== 'win32',
     env: { ...process.env, FORCE_COLOR: '1' }
   });
@@ -214,8 +221,8 @@ async function main() {
   console.log('=============================================================\n');
 
   // Blue for Backend, Cyan for Frontend
-  const backendProc = runService('Backend', 'npm', ['run', 'dev'], backendDir, '\x1b[34m');
-  const frontendProc = runService('Frontend', 'npm', ['run', 'dev'], frontendDir, '\x1b[36m');
+  const backendProc = runService('Backend', backendDir, '\x1b[34m');
+  const frontendProc = runService('Frontend', frontendDir, '\x1b[36m');
 
   let shuttingDown = false;
   function cleanup() {

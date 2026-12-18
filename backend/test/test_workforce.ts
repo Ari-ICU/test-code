@@ -15,7 +15,7 @@ import { resetCachedAuthConfig } from '../src/security/security.config';
 import { resetRateLimitsForTest } from '../src/security/security.middleware';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { parsePickerMenuItems } = require('../src/engine/geminiBrowser');
+const { GeminiBrowserController, parsePickerMenuItems } = require('../src/engine/geminiBrowser');
 
 function httpReq(
   port: number,
@@ -113,6 +113,34 @@ async function runWorkforceTests() {
     assert.strictEqual(parsedMenu[2].description, 'Deeper analysis');
     assert.strictEqual(parsedMenu[2].badge, 'NEW');
     pass('Picker menu parser preserves exact names/descriptions, captures badges separately, and excludes Low/Medium/High thinking levels');
+
+    const picker = new GeminiBrowserController();
+    const auto = { found: true, rawText: 'Auto keyboard_arrow_down' };
+    const flash = { found: true, rawText: 'Flash keyboard_arrow_down' };
+    const replies: unknown[] = [auto];
+    picker.page = {
+      isClosed: () => false,
+      pressEscape: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => replies.shift()
+    };
+    const alreadySelected = await picker.switchModel('auto');
+    assert.strictEqual(alreadySelected.verified, true);
+    assert.strictEqual(alreadySelected.observedLabel, 'Auto');
+    for (const after of [auto, flash]) {
+      // Two initial reads, open picker, list options, click, then verify the result.
+      replies.push(flash, flash, { found: true }, [{ idx: 0, lines: ['Auto', 'keyboard_arrow_down'] }], true, after);
+      const result = await picker.switchModel('auto');
+      assert.strictEqual(result.verified, after === auto);
+      assert.strictEqual(result.observedModel, after === auto ? 'auto' : 'flash');
+    }
+    replies.push({ found: true, rawText: 'keyboard_arrow_down' });
+    assert.strictEqual((await picker.getSelectedModel()).found, false);
+    assert.strictEqual(modelsMatch('auto', null, auto.rawText), true);
+    assert.strictEqual(modelsMatch('4-neon', 'Neon High\nkeyboard_arrow_down'), true);
+    assert.strictEqual(modelsMatch('4-neon', '3 Neon keyboard_arrow_down'), false);
+    assert.strictEqual(modelsMatch('auto', 'Auto Preview keyboard_arrow_down'), false);
+    pass('Gemini picker ignores dropdown icons while requiring the selected model to match');
 
     // =========================================================================
     // 2. Centralized Model Classification Tests
@@ -447,6 +475,25 @@ async function runWorkforceTests() {
     const persistedPath = path.join(rootDir, 'backend', 'data', 'jobs', loaded.jobId, 'workforce_state.json');
     assert.ok(fs.existsSync(persistedPath), 'Workforce state must be persisted on disk');
     pass('Workforce state persists to disk');
+
+    const draftVersion = activeJob.cuesVersion;
+    let reviews = 0;
+    const unchanged = await wf.runWorkforcePipeline(loaded.jobId, {
+      batchSize: 1,
+      skipTranslationIfPresent: true,
+      executorOverride: {
+        ...fullProExecutor,
+        enqueuePrompt: async (_prompt, opts) => {
+          assert.strictEqual(opts?.model, 'gemini-pro-live');
+          return JSON.stringify({ reviews: [{ id: ++reviews, approved: true }] });
+        }
+      }
+    });
+    assert.strictEqual(unchanged.stageStates.gemini_translator.status, 'SKIPPED');
+    assert.strictEqual(reviews, 2);
+    assert.ok(unchanged.batches.every(batch => batch.stage === 'approved'));
+    assert.strictEqual(activeJob.cuesVersion, draftVersion);
+    pass('Reviewing pre-translated batches preserves the draft version when no corrections are made');
 
     const cancelRes = wf.cancelJobWorkforce(loaded.jobId);
     assert.strictEqual(cancelRes.status, 'cancelled');

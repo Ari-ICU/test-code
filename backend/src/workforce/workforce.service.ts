@@ -3208,7 +3208,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             assignedWorker.lastActivity = new Date().toISOString();
           }
 
-          this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+          // A skipped batch has no draft changes. Saving it would increment
+          // cuesVersion, invalidate exports and rewrite the entire SRT.
+          if (!allAlreadyTranslated) {
+            this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+          }
           this.persistJobState(state);
 
           this.emitEvent('employee_progress', 'gemini_translator', {

@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const EventEmitter = require('events');
+const { cleanPickerLabel, normalizeModelSlug, modelsExactlyMatch } = require('./geminiModel');
 
 const GEMINI_URL = 'https://gemini.google.com/app';
 const DEFAULT_DEBUG_PORT = 9223;
@@ -510,40 +511,6 @@ function classifyAccountPlanFromDom(signals) {
   };
 }
 
-function normalizeModelSlug(raw) {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
-function modelsExactlyMatch(requested, observed, observedLabel = '') {
-  const reqSlug = normalizeModelSlug(requested);
-  if (!reqSlug) return false;
-
-  const stripThinkingLevel = (slug) => slug.replace(/-(?:low|medium|high|minimal)$/, '');
-  const stripLeadingVersion = (slug) => slug.replace(/^\d+(?:\.\d+)?-/, '');
-  const hasLeadingVersion = (slug) => /^\d+(?:\.\d+)?-/.test(slug);
-
-  const reqBase = stripThinkingLevel(reqSlug);
-
-  const checkOne = (candidate) => {
-    const obsSlug = normalizeModelSlug(candidate);
-    if (!obsSlug) return false;
-    const obsBase = stripThinkingLevel(obsSlug);
-    if (obsSlug === reqSlug || obsBase === reqBase) return true;
-    if (hasLeadingVersion(reqBase) !== hasLeadingVersion(obsBase)) {
-      const reqShort = stripLeadingVersion(reqBase);
-      const obsShort = stripLeadingVersion(obsBase);
-      if (reqShort.length >= 3 && reqShort === obsShort) return true;
-    }
-    return false;
-  };
-
-  return checkOne(observed) || checkOne(observedLabel);
-}
-
 function isThinkingLevelItem(item) {
   if (!item) return true;
   if (item.inThinkingGroup) return true;
@@ -593,9 +560,7 @@ function parsePickerMenuItems(rawItems) {
     if (!item || !Array.isArray(item.lines)) continue;
     // Exclude locked / paywall-gated models (padlock icon in Gemini picker)
     if (item.locked) continue;
-    const cleanedLines = item.lines
-      .map((s) => String(s || '').trim())
-      .filter(Boolean);
+    const cleanedLines = item.lines.map(cleanPickerLabel).filter(Boolean);
 
     if (cleanedLines.length === 0) continue;
     if (isThinkingLevelItem({ ...item, lines: cleanedLines })) continue;
@@ -978,9 +943,15 @@ class GeminiBrowserController extends EventEmitter {
           return this.getStatus();
         });
       } catch (err) {
-        this.lastError = err.message;
-        this.setStatus('disconnected', `Failed to launch browser: ${err.message}`);
-        throw err;
+        // Chrome connection errors can have an empty top-level message.
+        const failure = err?.message?.trim() ? err : new Error(
+          err?.cause?.message || err?.errors?.[0]?.message ||
+          `${err?.code || err?.name || 'Connection error'} while opening Gemini on Chrome port ${this.debugPort}`,
+          { cause: err }
+        );
+        this.lastError = failure.message;
+        this.setStatus('disconnected', `Failed to launch browser: ${failure.message}`);
+        throw failure;
       } finally {
         this.isLaunching = false;
         this._launchPromise = null;
@@ -1427,10 +1398,11 @@ class GeminiBrowserController extends EventEmitter {
           .trim();
         return { found: true, rawText: rawText || null };
       });
+      const label = cleanPickerLabel(info?.rawText);
       return {
-        found: Boolean(info?.found),
-        rawText: info?.rawText || null,
-        normalizedValue: info?.rawText ? normalizeModelSlug(info.rawText) : null
+        found: Boolean(info?.found && label),
+        rawText: label || null,
+        normalizedValue: normalizeModelSlug(label) || null
       };
     } catch (_) {
       return { found: false, rawText: null, normalizedValue: null };
@@ -1507,6 +1479,7 @@ class GeminiBrowserController extends EventEmitter {
         };
       }
 
+      pickerInfo.currentText = cleanPickerLabel(pickerInfo.currentText);
       const readPickerMenuItems = () =>
         this.page.evaluate(() => {
           const els = Array.from(
@@ -1640,8 +1613,7 @@ class GeminiBrowserController extends EventEmitter {
       const currentSlug = normalizeModelSlug(pickerInfo.currentText || '');
       const selectedItem =
         models.find((m) => m.selected) ||
-        models.find((m) => modelsExactlyMatch(m.value, currentSlug, pickerInfo.currentText || '')) ||
-        models.find((m) => (pickerInfo.currentText || '').toLowerCase().includes(m.name.toLowerCase()));
+        models.find((m) => modelsExactlyMatch(m.value, currentSlug, pickerInfo.currentText));
 
       // Preserve exact visible model info without inferring subscription tiers from model names
       const enrichedUnlocked = models.map((m) => ({
@@ -1691,7 +1663,7 @@ class GeminiBrowserController extends EventEmitter {
       };
     }
 
-    if (!targetSlug || targetSlug === 'default') {
+    if (!rawTarget || targetSlug === 'default') {
       const current = await this.getSelectedModel();
       return {
         success: Boolean(current.found),
