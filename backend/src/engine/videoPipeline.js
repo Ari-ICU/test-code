@@ -1,3 +1,4 @@
+const {sceneBatches, sceneContext} = require('../localization/sceneContext');
 const { execFile } = require('child_process');
 const util = require('util');
 const fs = require('fs');
@@ -65,7 +66,7 @@ function getTranslationStyleGuide(targetLangCode = 'km', style = 'modern') {
     return `Translate into natural, conversational, easy-to-understand ${getLanguageName(targetLangCode)} suitable for spoken Donghua / movie dialogue. Keep proper names, place names, and technical terms consistent.`;
   }
 
-  const principles = 'Translate directly from Chinese into Cambodian Khmer. Preserve negation, agency, relationships, sarcasm, humor and emotion. Never invent facts or smooth away meaning. Follow approved names over examples. Respect intentional foreign dialogue and approved brands.';
+  const principles = 'Translate directly from Chinese into Cambodian Khmer. Preserve negation, agency, relationships, sarcasm, humor and emotion. Never invent facts or smooth away meaning. Follow approved names over examples. Respect intentional foreign dialogue and approved brands. Choose Khmer address and pronouns from who speaks to whom, rank, period and emotion. Never mechanically map Chinese pronouns. Consider ខ្ញុំ, ខ្ញុំបាទ, ខ្ញុំម្ចាស់, អ្នក, លោក, នាង, គាត់, ឯង, អញ, យើង or ពួកយើង as appropriate.';
   if (['natural','movie','historical','modern','dubbing'].includes(style)) {
     return principles + ' ' + TRANSLATION_STYLES[style] + ' Match the scene and genre. Preserve every subtitle ID and timing.';
   }
@@ -970,7 +971,8 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
  */
 async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, statusPrefix) {
   const batchSize = Math.max(1, Math.min(100,Math.floor(Number(options.batchSize) || 25)));
-  const totalBatches = Math.ceil(cues.length / batchSize);
+  const ranges = sceneBatches(cues,batchSize);
+  const totalBatches = ranges.length;
   const targetLang = options.targetLanguage || 'km';
   const onProgress = options.onProgress || (() => {});
 
@@ -978,6 +980,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
 
   let nextBatchIndex = 0;
   let completedBatches = 0;
+  let completedCues = 0;
 
   async function runBatchWorker(worker) {
     while (nextBatchIndex < totalBatches) {
@@ -986,29 +989,26 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
       }
 
       const b = nextBatchIndex++;
-      const startIdx = b * batchSize;
-      const batchCues = cues.slice(startIdx, startIdx + batchSize).filter(c=>!c.humanApproved && !c.locked);
-      if (!batchCues.length) {completedBatches++;continue;}
+      const {start:startIdx,end} = ranges[b];
+      const batchCues = cues.slice(startIdx, end+1).filter(c=>!c.humanApproved && !c.locked);
+      if (!batchCues.length) {completedBatches++;completedCues+=end-startIdx+1;continue;}
       if (options.phaseName === 'translating_subtitles' && batchCues.every(c => c.batchVerified && c.translatedText)) {
         completedBatches++;
+        completedCues+=end-startIdx+1;
         continue;
       }
-      const previousCues = cues.slice(Math.max(0, startIdx - 4), startIdx);
-      const nextCues = cues.slice(startIdx + batchSize, startIdx + batchSize + 3);
-
       const prompt = promptBuilder(batchCues, {
         targetLanguage: targetLang,
         translationStyle: options.translationStyle || 'modern',
-        movieContext: options.batchContext ? options.batchContext(batchCues) : options.movieContext,
-        previousCues,
-        nextCues
+        movieContext: [options.batchContext ? options.batchContext(batchCues) : options.movieContext,
+          sceneContext(cues,startIdx,end)].filter(Boolean).join('\n')
       });
 
       onProgress({
         phase: options.phaseName || 'translating_subtitles',
         batchIndex: b + 1,
         totalBatches,
-        completedCues: startIdx,
+        completedCues,
         totalCues: cues.length,
         percent: Math.round((completedBatches / totalBatches) * 100),
         message: `[${worker.email || worker.id}] ${statusPrefix} batch ${b + 1}/${totalBatches} (lines ${batchCues[0].index}–${batchCues[batchCues.length - 1].index})...`,
@@ -1039,7 +1039,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
               phase: 'streaming_batch',
               batchIndex: b + 1,
               totalBatches,
-              completedCues: startIdx,
+              completedCues,
               totalCues: cues.length,
               percent: Math.round(((completedBatches + 0.5) / totalBatches) * 100),
               message: `Streaming ${statusPrefix.toLowerCase()} batch ${b + 1}/${totalBatches}...`,
@@ -1062,11 +1062,12 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
       }
 
       completedBatches++;
+      completedCues+=end-startIdx+1;
       onProgress({
         phase: 'batch_complete',
         batchIndex: b + 1,
         totalBatches,
-        completedCues: Math.min(cues.length, completedBatches * batchSize),
+        completedCues,
         totalCues: cues.length,
         percent: Math.round((completedBatches / totalBatches) * 100),
         message: `[${worker.email || worker.id}] Completed ${statusPrefix.toLowerCase()} batch ${b + 1}/${totalBatches}`,

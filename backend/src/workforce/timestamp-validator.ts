@@ -1,3 +1,4 @@
+import {readingUnits,isSoundEffectCue} from '../engine/khmerUtils';
 import { TimestampIssue, TimestampProposal } from './workforce.types';
 import { getStableCueId } from './review-validator';
 
@@ -232,15 +233,16 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
     }
 
     const kmText = String(c.translatedText || '').trim();
-    if (kmText.length >= 16 && dur > 0) {
-      const cps = kmText.length / (dur / 1000);
+    const units = readingUnits(kmText);
+    if (!isSoundEffectCue(c.text) && units >= 16 && dur > 0) {
+      const cps = units / (dur / 1000);
       if (cps > MAX_KHMER_CHARS_PER_SEC) {
         issues.push({
           cueIndex: i,
           subtitleId,
           severity: 'warning',
           type: 'reading_speed',
-          message: `Cue #${subtitleId} Khmer text (${kmText.length} chars) is dense for ${(dur / 1000).toFixed(1)}s window (${cps.toFixed(1)} chars/s)`,
+          message: `Cue #${subtitleId} Khmer text (${units} graphemes) is dense for ${(dur / 1000).toFixed(1)}s window (${cps.toFixed(1)} graphemes/s)`,
           startMs,
           endMs
         });

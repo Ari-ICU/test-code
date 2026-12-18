@@ -41,7 +41,7 @@ import { Dropdown, DropdownOption } from '@/components/ui/dropdown';
 import { StudioMediaSidebar } from '@/components/studio/StudioMediaSidebar';
 import { StudioVideoPlayer } from '@/components/studio/StudioVideoPlayer';
 import { StudioTimeline } from '@/components/studio/StudioTimeline';
-import { StudioSubtitleEditor } from '@/components/studio/StudioSubtitleEditor';
+import { StudioSubtitleEditor, type AutomatedReport } from '@/components/studio/StudioSubtitleEditor';
 import {
   StudioWorkforcePanel,
   WorkforceSnapshotData,
@@ -69,6 +69,7 @@ interface BrowserStatus {
 }
 
 interface TranslationJob {
+  qualityReport?:AutomatedReport;
   id: string;
   fileName: string;
   inputType: 'video' | 'subtitle';
@@ -1752,8 +1753,8 @@ export default function DashboardPage() {
       showPopup(
         'Timing & QC Complete',
         fixes > 0
-          ? `Applied ${fixes} timing/subtitle repair(s). Quality score: ${score}/100.`
-          : `Quality score ${score}/100. ${data.report?.errorCount || 0} errors. ${data.report?.warningCount || 0} warnings. ${data.report?.issues?.slice(0,6).map((i:any)=>i.message).join(' ') || ''}`,
+          ? `Applied ${fixes} timing/subtitle repair(s). Automated score: ${score}/100.`
+          : `Automated score ${score}/100. ${data.report?.errorCount || 0} errors. ${data.report?.warningCount || 0} warnings. ${data.report?.issues?.slice(0,6).map((i:any)=>i.message).join(' ') || ''}`,
         data.report?.passed ? 'success' : 'warning'
       );
     } catch (err: any) {
@@ -2641,6 +2642,7 @@ export default function DashboardPage() {
             />
           ) : !showReelPanel ? (
             <StudioSubtitleEditor
+              report={currentJob?.qualityReport}
               cast={cast}
               onReview={reviewCue}
               busy={currentJob?.status!=='completed' || workforceSnapshot?.jobs?.[currentJob?.id || '']?.approvalStatus==='in_progress'}
@@ -3003,7 +3005,7 @@ export default function DashboardPage() {
             <div className="space-y-1">
               <h3 className="text-sm font-semibold text-zinc-100">Archive all jobs?</h3>
               <p className="text-xs text-zinc-400">
-                This stops all active jobs and hides every job from the Library. The Studio cannot reopen archived jobs. Your files, checkpoints and series records stay on disk.
+                This stops all active jobs and hides every job from the Library. Restore a job from Library → Archives. Your files, checkpoints and series records stay on disk.
               </p>
             </div>
             <div className="flex items-center justify-end gap-2">

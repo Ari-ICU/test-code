@@ -14,6 +14,7 @@
 const fs = require('fs');
 const { formatMsToSrtTime, resolveStableSubtitleId } = require('./subtitleParser');
 const {
+  readingUnits,
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
   isLikelyOcrNoiseSegment,
@@ -338,11 +339,16 @@ function runFullQualityControl(cues, options = {}) {
     const block = message=>issues.push({category:'structure',severity:'error',cueIndex:id || i+1,message});
     if (!Number.isSafeInteger(id) || id<=0 || ids.has(id)) block('Missing or duplicate subtitle ID at line '+(i+1));
     ids.add(id);
+    if ([c.originalId,c.subtitleId,c.index].some(key=>key!=null && key!==id))
+      block('Conflicting stable IDs at line '+(i+1));
+    if (c.humanApproved && c.approvedCorrection != null && c.translatedText!==c.approvedCorrection)
+      block('Approved text changed at line '+(i+1));
     if (!Number.isFinite(c.startMs) || !Number.isFinite(c.endMs) || c.startMs<0) block('Invalid time at line '+(i+1));
     const text = String(c.translatedText || '');
     if (!text.trim() && !isSoundEffectCue(c.text)) block('Missing translation at line '+(i+1));
     if (/\uFFFD|\u17D2(?![\u1780-\u17A2])|\n\s*\n|-->/.test(text)) block('Broken formatting or Unicode at line '+(i+1));
-    if (text.length > 100 || text.split('\n').length > 2 || text.length*1000 > 28*(c.endMs-c.startMs))
+    const units = readingUnits(text);
+    if (!isSoundEffectCue(c.text) && (units > 100 || text.split('\n').length > 2 || units*1000 > 28*(c.endMs-c.startMs)))
       issues.push({category:'readability',severity:'warning',cueIndex:id,message:'Review length or reading speed at line '+(i+1)});
   }
 
@@ -465,11 +471,17 @@ function runFullQualityControl(cues, options = {}) {
 
   let uncoveredVadCount = 0;
   if (Array.isArray(voiceTimeline?.vadSegments) && voiceTimeline.vadSegments.length > 0) {
-    for (const v of voiceTimeline.vadSegments) {
+    // For increasing speech start times discard cues that can no longer overlap.
+    const ordered = [...list].sort((a,b)=>a.startMs-b.startMs);
+    let first = 0;
+    for (const v of [...voiceTimeline.vadSegments].sort((a,b)=>a.startMs-b.startMs)) {
       if ((v.endMs - v.startMs) < 700) continue;
-      const covered = list.some(
-        (c) => Math.min(c.endMs || 0, v.endMs) - Math.max(c.startMs || 0, v.startMs) >= 150
-      );
+      while (first < ordered.length && ordered[first].endMs < v.startMs+150) first++;
+      let covered = false;
+      for (let i=first; i<ordered.length && ordered[i].startMs <= v.endMs-150; i++) {
+        const c = ordered[i];
+        if (Math.min(c.endMs,v.endMs)-Math.max(c.startMs,v.startMs)>=150) { covered=true; break; }
+      }
       if (!covered) uncoveredVadCount++;
     }
     if (uncoveredVadCount > 0) {

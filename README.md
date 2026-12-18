@@ -131,9 +131,9 @@ npm run dev
 
 ## Localizing an episode in Studio V2
 
-1. Open **Library** in the Studio header. Create a series or movie, enter a summary and save the episode ID and summary. Save episodes in story order. Translation uses up to three earlier episode summaries.
+1. Open **Library** in the Studio header. Create a series or movie, enter a summary and save the episode ID and summary. Save episodes in story order. Translation uses up to two earlier episode summaries.
 2. Add known characters. Leave **Needs review** selected when identity, pronouns or relationships are uncertain. Confirmed characters with a Khmer name can be included in prompts.
-3. Propose or import terms in **Glossary**. JSON accepts an array of up to 500 entries or an object containing a `terms` array. Each entry needs `source` and `khmer`. Optional fields include `category`, `scope` and `episode`. Approved episode terms take precedence over series terms, then genre defaults within that series. Replacing a spelling in the same scope requires confirmation. Imported terms start pending.
+3. Propose or import terms in **Glossary**. JSON accepts an array of up to 500 entries or an object containing a `terms` array. Each entry needs `source` and `khmer`. Optional fields include `category`, `scope` and `episode`. Approved series terms take priority over conflicting episode spellings. Resolve character conflicts before approving episode terms. Replacing a spelling in the same scope requires confirmation. Imported terms start pending.
 4. Click **Use for next job** before starting translation. Choose a style and load Chinese subtitles or media. Room 101 gets adjacent dialogue and relevant series context. Room 102 checks meaning. Room 103 checks Khmer with the Chinese source available. Resolve review findings in **Workforce**. Scores are model estimates.
 5. Review timing, spelling and speaker assignments before approving spoken lines. The editor shows revision history and supports restoring unprotected drafts. A lock prevents changes. Unlocking keeps any existing human approval in force. Series memory stores approved Chinese–Khmer pairs. Matches provide examples for later jobs.
 6. Use **Export** for a final subtitle file or a dubbing script. Newly translated Khmer jobs and series jobs require human approval of spoken cues. A draft SRT may still be available for editing. Dubbing text is kept separately from subtitle text. Unassigned speaker fields can be empty. The JSON export does not synthesize audio.
@@ -142,7 +142,7 @@ npm run dev
 
 Open **Library → Saved jobs** to switch jobs. After a restart, inspect a paused job before choosing **Resume**. Resolve any browser sign-in, usage limit or verification notice in Chrome first. An interrupted review can be retried from Workforce. If source metadata or translation context changed, start a separate translation to preserve the earlier job.
 
-Keep `backend/data/jobs`, `backend/data/series`, `data/uploads`, `data/outputs` and original media together in local backups. **Archive all jobs** stops active jobs and hides all jobs from the Library. Files remain on disk. There is no in-app unarchive action in this version.
+Keep `backend/data/jobs`, `backend/data/series`, `data/uploads`, `data/outputs` and original media together in local backups. **Archive all jobs** stops active jobs and hides all jobs from the Library. Files remain on disk. Open **Library → Archives** to verify backup information and restore a job. See [V3 recovery and verification](PROGRESS-V3.md) for backup limits and manual checks.
 
 ## Running builds and tests
 
@@ -151,6 +151,7 @@ From the repository root, use the npm commands so backend fixtures run in a temp
 ```bash
 npm test
 npm --prefix backend run test:v2
+npm --prefix backend run test:v3
 npm --prefix backend run build
 npm --prefix frontend run typecheck
 npm --prefix frontend run build

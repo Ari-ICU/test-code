@@ -301,6 +301,8 @@ export interface WorkforceSnapshotData {
       jobId: string;
       fileName: string;
       approvalStatus: string;
+      workflowStage?:string;
+      warnings?:string[];
       linguisticEstimates?: Record<string,Record<string,number>>;
       startedAt?:string;
       updatedAt?:string;
@@ -699,7 +701,8 @@ export function StudioWorkforcePanel({
               {assigned && worker?.lastError && <p className="text-red-200">{worker.lastError}</p>}
             </div>;
           })}
-          {jobState && <p className="text-zinc-400 px-1">{jobState.batches.filter(b=>b.stage!=='approved' && b.stage!=='failed').length} pending batches · {jobState.timestampIssues.length} timing issues
+          {jobState?.warnings?.map((message,i)=><p key={i} className="text-amber-300 px-1">{message}</p>)}
+          {jobState && <p className="text-zinc-400 px-1">{jobState.workflowStage} · {jobState.batches.filter(b=>b.stage==='failed').length} failed · {jobState.batches.filter(b=>b.stage!=='approved' && b.stage!=='failed').length} pending batches · {jobState.timestampIssues.length} timing issues
             {jobState.startedAt && jobState.updatedAt && ' · '+Math.max(0,Math.floor((Date.parse(jobState.updatedAt)-Date.parse(jobState.startedAt))/1000))+' s'}
           </p>}
         </div>

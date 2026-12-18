@@ -58,8 +58,11 @@ async function checkMedia(minutes, srt, cues) {
     const recovered = parseSubtitles(body);
     assert.equal(recovered.length,cues.length);
     // Containers may shift all tracks for AAC encoder priming. Check against the video clock.
-    const videoStart = Number(execFileSync('ffprobe',['-v','error','-select_streams','v:0',
-      '-show_entries','stream=start_time','-of','csv=p=0',out],{encoding:'utf8'}));
+    // Matroska stream.start_time may be rounded to whole frames at 1 fps.
+    // Compare against the presentation time of the first decoded video frame.
+    const frames = JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0',
+      '-read_intervals','%+#8','-show_entries','frame=best_effort_timestamp_time','-of','json',out],{encoding:'utf8'}));
+    const videoStart = Number(frames.frames[0].best_effort_timestamp_time);
     let maxErrorMs = 0;
     recovered.forEach((cue,i)=>{
       assert.equal(cue.text,cues[i].translatedText);

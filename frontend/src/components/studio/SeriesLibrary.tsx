@@ -2,6 +2,7 @@
 
 import React, {useEffect, useState} from 'react';
 import {apiRequest, jobsService} from '@/services';
+import {JobArchives} from './JobArchives';
 import {Library, X} from 'lucide-react';
 
 interface Selection { seriesId: string; episodeId: string }
@@ -17,7 +18,7 @@ const primary = 'rounded bg-amber-400 text-zinc-950 px-3 py-2 font-semibold hove
 const labels = {
   chinese:'Chinese name', khmer:'Approved Khmer name', aliases:'Other names', titles:'Titles',
   gender:'Gender', personality:'Personality', speakingStyle:'Speaking style', relationships:'Relationships',
-  status:'Social status', level:'Cultivation rank', pronouns:'Preferred pronouns', honorifics:'Honorifics'
+  status:'Social status', level:'Cultivation rank', pronouns:'Preferred pronouns', honorifics:'Honorifics', previousAppearances:'Previous appearances'
 };
 export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
   const [open,setOpen] = useState(false);
@@ -92,10 +93,11 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
           </aside>
           <main className="p-5 min-w-0 space-y-4">
             <nav className="flex flex-wrap gap-2">
-              {['Series','Characters','Glossary','Memory'].map(t=><button key={t} disabled={!series && t!=='Series'} className={button+(tab===t?' text-amber-300 border-amber-400':'')} onClick={()=>setTab(t)}>{t}</button>)}
+              {['Series','Characters','Glossary','Memory','Archives'].map(t=><button key={t} disabled={!series && t!=='Series' && t!=='Archives'} className={button+(tab===t?' text-amber-300 border-amber-400':'')} onClick={()=>setTab(t)}>{t}</button>)}
             </nav>
             {error && <p role="alert" className="text-red-300">{error}</p>}
             <fieldset disabled={saving} key={series?.id || 'new'} className="space-y-3 min-w-0">
+              {tab==='Archives' && <JobArchives openJob={async id=>{await openJob(id); setOpen(false)}}/>}
               {tab==='Series' && <form className="space-y-3" onSubmit={e=>{
                 e.preventDefault();
                 save('profile',{...Object.fromEntries(new FormData(e.currentTarget)),episodeId:episode});
@@ -119,10 +121,11 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
                 <form key={person.id || 'add'} className="grid grid-cols-2 gap-3" onSubmit={e=>{
                   e.preventDefault();
                   const data=new FormData(e.currentTarget);
-                  save('character',{character:{...Object.fromEntries(data),id:person.id,uncertain:data.has('uncertain')}});
+                  save('character',{character:{...Object.fromEntries(data),id:person.id,uncertain:data.has('uncertain'),relationshipsUncertain:data.has('relationshipsUncertain')}});
                 }}>
                   {Object.entries(labels).map(([key,label])=><label key={key}>{label}<input required={key==='chinese'} className={field} name={key} defaultValue={person[key]}/></label>)}
                   <label><input name="uncertain" type="checkbox" defaultChecked={person.uncertain ?? true}/> Needs review</label>
+                  <label><input name="relationshipsUncertain" type="checkbox" defaultChecked={person.relationshipsUncertain ?? false}/> Relationships need review</label>
                   <button className={button}>Save character</button>
                 </form>
               </>}

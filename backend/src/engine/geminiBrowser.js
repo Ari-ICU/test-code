@@ -671,6 +671,7 @@ class GeminiBrowserController extends EventEmitter {
     this.lastUrl = null;
     this.lastError = null;
     this.queue = [];
+    this.pendingRequestIds = new Set();
     this.isProcessingQueue = false;
     this.messageCountInCurrentChat = 0;
     this.maxMessagesPerChat = options.maxMessagesPerChat || 18;
@@ -845,7 +846,7 @@ class GeminiBrowserController extends EventEmitter {
     if (this.page && !this.page.isClosed()) {
       try {
         await this.page.bringToFront();
-        await this.refreshAuthStatus();
+        await this.refreshAuthStatus(true);
         return this.getStatus();
       } catch (_) {
         this.page = null;
@@ -939,7 +940,7 @@ class GeminiBrowserController extends EventEmitter {
             }
           }
 
-          await this.refreshAuthStatus();
+          await this.refreshAuthStatus(true);
           return this.getStatus();
         });
       } catch (err) {
@@ -962,7 +963,17 @@ class GeminiBrowserController extends EventEmitter {
     return await runLaunch;
   }
 
-  async refreshAuthStatus() {
+  pauseProvider(reason) {
+    this.providerPause = reason;
+    this.sessionHealth = reason;
+    this.lastError = reason === 'rate_limited'
+      ? 'Gemini rate limit reached. Wait for availability, then reopen the account manually.'
+      : 'Gemini verification required. Complete it in Chrome, then reopen the account manually.';
+    this.setStatus('login_required',this.lastError);
+  }
+
+  async refreshAuthStatus(manual = false) {
+    if (this.providerPause && !manual) return false;
     if (!this.page || this.page.isClosed()) {
       if (this.isLaunching) {
         return false;
@@ -1020,13 +1031,31 @@ class GeminiBrowserController extends EventEmitter {
           document.querySelector('img.gb_Q') ||
           document.querySelector('[data-ogsr-up]');
 
+        const visible = selector => Array.from(document.querySelectorAll(selector))
+          .filter(el => el.getClientRects().length);
+        const notices = visible('[role="alert"], .error-message, .response-error, .toast-message, [role="dialog"]')
+          .map(el => el.innerText || '').join(' ');
+        const challenge = visible('iframe[src*="recaptcha"][title*="challenge" i]').length ||
+          /verify (?:you are|you're) human|unusual traffic|complete the captcha/i.test(notices);
+        const limited = /rate[ _-]?limit|too many requests|reached (?:your|the) (?:daily )?limit|quota exceeded/i.test(notices);
         return {
+          blocked: challenge ? 'challenge_required' : limited ? 'rate_limited' : null,
           hasTextbox: Boolean(textbox),
           hasSignInButton: Boolean(signInLink && !accountAvatar),
           hasAccountAvatar: Boolean(accountAvatar)
         };
       });
 
+      if (state.blocked) {
+        this.pauseProvider(state.blocked);
+        return false;
+      }
+      if (this.providerPause && manual && state.hasTextbox && !state.hasSignInButton) {
+        this.providerPause = null;
+        this.sessionHealth = 'healthy';
+        this.lastError = null;
+      }
+      if (this.providerPause) return false;
       if (state.hasTextbox && !state.hasSignInButton) {
         if (!this.isProcessingQueue) {
           this.setStatus('ready', 'Connected to Gemini Web & ready for auto-chat');
@@ -1095,6 +1124,7 @@ class GeminiBrowserController extends EventEmitter {
       status: this.status,
       currentAction: this.currentAction,
       lastError: this.lastError,
+      ...(this.providerPause ? { sessionHealth:this.providerPause } : {}),
       queueLength: this.queue.length,
       messageCountInCurrentChat: this.messageCountInCurrentChat,
       url: this.lastUrl,
@@ -1947,6 +1977,10 @@ class GeminiBrowserController extends EventEmitter {
   }
 
   enqueuePrompt(promptText, options = {}) {
+    if (this.providerPause) return Promise.reject(new Error(this.lastError));
+    const key = options.idempotencyKey;
+    if (key && this.pendingRequestIds.has(key)) return Promise.reject(new Error('Duplicate Gemini request in progress'));
+    if (key) this.pendingRequestIds.add(key);
     return new Promise((resolve, reject) => {
       const signal = options.signal;
       if (signal?.aborted) return reject(new Error('Operation cancelled'));
@@ -1962,7 +1996,7 @@ class GeminiBrowserController extends EventEmitter {
       this.queue.push(item);
       this.emit('status', this.getStatus());
       this.processQueue();
-    });
+    }).finally(() => { if (key) this.pendingRequestIds.delete(key); });
   }
 
   clearQueue(reason = 'Queue cleared') {
@@ -1983,6 +2017,10 @@ class GeminiBrowserController extends EventEmitter {
     while (this.queue && this.queue.length > 0) {
       const item = this.queue.shift();
       item.dispose?.();
+      if (this.providerPause) {
+        item.reject(new Error(this.lastError));
+        continue;
+      }
       if (item.options?.signal?.aborted) {
         item.reject(new Error('Operation cancelled by user'));
         continue;
@@ -2511,6 +2549,7 @@ class GeminiBrowserController extends EventEmitter {
     }
 
     const isReady = await this.refreshAuthStatus();
+    if (this.providerPause) throw new Error(this.lastError);
     if (!isReady) {
       this.setStatus(
         'login_required',
@@ -2989,6 +3028,11 @@ class GeminiBrowserController extends EventEmitter {
       }, initialCount);
 
       if (snapshot.error) {
+        if (/rate[ _-]?limit|too many requests|quota exceeded|reached (?:your|the) (?:daily )?limit/i.test(snapshot.error))
+          this.pauseProvider('rate_limited');
+        else if (/captcha|verify (?:you are|you're) human|unusual traffic/i.test(snapshot.error))
+          this.pauseProvider('challenge_required');
+        if (this.providerPause) throw new Error(this.lastError);
         throw new Error(`Gemini reported error: ${snapshot.error}`);
       }
 
@@ -3006,14 +3050,11 @@ class GeminiBrowserController extends EventEmitter {
           } catch (_) {}
         }
 
-        const looksTruncatedMidCue =
-          /\n\s*TRANSLATION\s*:?\s*$/i.test(snapshot.extractedText) ||
-          (/```srt/i.test(snapshot.extractedText) && (snapshot.extractedText.match(/```/g) || []).length % 2 === 1);
-        const plateauThreshold = looksTruncatedMidCue ? 45 : 28;
-
-        if (snapshot.extractedText === lastText && (!snapshot.isStopVisible || stableTicks >= plateauThreshold)) {
+        const incomplete = /\bTRANSLATION\s*:?\s*$/i.test(snapshot.extractedText) ||
+          (snapshot.extractedText.match(/```/g) || []).length % 2 === 1;
+        if (snapshot.extractedText === lastText && !snapshot.isStopVisible && !incomplete) {
           stableTicks++;
-          if (stableTicks >= 3 && (!snapshot.isStopVisible || stableTicks >= plateauThreshold + 2)) {
+          if (stableTicks >= 3) {
             const lower = snapshot.extractedText.toLowerCase();
             if (
               lower.includes('i encountered an error') ||
@@ -3029,8 +3070,6 @@ class GeminiBrowserController extends EventEmitter {
             }
             return snapshot.extractedText;
           }
-        } else if (snapshot.extractedText === lastText) {
-          stableTicks++;
         } else {
           stableTicks = 0;
           lastText = snapshot.extractedText;
@@ -3038,15 +3077,6 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       await this.page.waitForTimeout(800);
-    }
-
-    const timedOutMidCue =
-      !lastText ||
-      /\n\s*TRANSLATION\s*:?\s*$/i.test(lastText) ||
-      (/```srt/i.test(lastText) && (lastText.match(/```/g) || []).length % 2 === 1);
-
-    if (!timedOutMidCue && lastText.length > 20) {
-      return lastText;
     }
 
     throw new Error('Timed out waiting for complete Gemini Web response');

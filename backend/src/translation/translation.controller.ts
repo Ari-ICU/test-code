@@ -263,8 +263,25 @@ export class TranslationController {
     };
   }
 
+  @Get('archives')
+  archives() { return this.translationService.checkpoints.archives(); }
+
+  @Post('archives/:id/restore')
+  restoreArchive(@Param('id') id:string) {
+    return this.translationService.restoreJob(validateJobId(id));
+  }
+
+  @Post('archives/:id/delete')
+  deleteArchive(@Param('id') id:string, @Body() body:{confirmation:string}) {
+    const safeId = validateJobId(id);
+    if (this.translationService.getJob(safeId)) throw new ConflictException('Active job');
+    this.translationService.checkpoints.deleteRecord(safeId,body?.confirmation);
+    return {ok:true};
+  }
+
   @Post('clear')
-  clearAllJobs() {
+  clearAllJobs(@Body() body:{confirmation:string}) {
+    if (body?.confirmation !== 'ARCHIVE ALL') throw new BadRequestException('Confirm archiving all jobs.');
     return this.translationService.clearJobs();
   }
 

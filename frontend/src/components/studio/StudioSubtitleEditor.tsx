@@ -15,7 +15,14 @@ import {
 } from 'lucide-react';
 import { StudioCue, formatMsToSrtShort, parseSrtTimestampToMs } from './types';
 
+export type AutomatedReport = {
+  errorCount:number; warningCount:number; score:number;
+  checks?:{translation?:{errorCount:number};glossary?:{mismatchCount:number};timing?:{overlapCount:number;timingAnomalyCount:number}};
+  issues?:Array<{category:string;message:string;cueIndex:number|null}>;
+};
 interface StudioSubtitleEditorProps {
+  report?:AutomatedReport;
+
   cast: {id:string;chinese:string;khmer:string}[];
   onReview: (cue:StudioCue,action:string,details?:Record<string,unknown>)=>void;
   busy: boolean;
@@ -36,7 +43,7 @@ interface StudioSubtitleEditorProps {
   onDeleteCue: (idx: number) => void;
 }
 
-type FilterMode = 'all' | 'untranslated' | 'issues';
+type FilterMode = 'pending' | 'all' | 'untranslated' | 'issues';
 
 const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
 
@@ -49,7 +56,7 @@ function getCueStatus(cue: StudioCue): { kind: 'ok' | 'missing' | 'warning'; lab
 }
 
 export function StudioSubtitleEditor({
-  cast, onReview, busy, cueListRef,
+  cast, onReview, busy, cueListRef, report,
   cues,
   activeCueIndex,
   retranslatingIndex,
@@ -75,7 +82,7 @@ export function StudioSubtitleEditor({
       if (st.kind === 'missing') untranslated++;
       if (st.kind !== 'ok') issues++;
     }
-    return { all: cues.length, untranslated, issues };
+    return { all: cues.length, untranslated, issues, approved:cues.filter(c=>c.humanApproved).length };
   }, [cues]);
 
   const visibleItems = useMemo(() => {
@@ -83,6 +90,7 @@ export function StudioSubtitleEditor({
     return cues
       .map((cue, idx) => ({ cue, idx, status: getCueStatus(cue) }))
       .filter(({ cue, status }) => {
+        if (filterMode === 'pending' && cue.humanApproved) return false;
         if (filterMode === 'untranslated' && status.kind !== 'missing') return false;
         if (filterMode === 'issues' && status.kind === 'ok') return false;
         if (!q) return true;
@@ -120,6 +128,17 @@ export function StudioSubtitleEditor({
         </button>
       </div>
 
+      <details className="text-[11px] px-3 py-2 text-zinc-400 border-b border-zinc-800 max-h-48 overflow-y-auto shrink-0">
+        <summary className="cursor-pointer text-zinc-300">Quality · {counts.all-counts.untranslated} translated · {counts.approved} human-approved</summary>
+        {report ? <div className="space-y-1 pt-2">
+          <p>Automated checks · {report.score}/100 · {report.errorCount} errors · {report.warningCount} warnings</p>
+          <p>{report.checks?.translation?.errorCount || 0} translation errors · {report.checks?.glossary?.mismatchCount || 0} term conflicts · {(report.checks?.timing?.overlapCount || 0)+(report.checks?.timing?.timingAnomalyCount || 0)} timing issues</p>
+          {report.issues?.map((issue,i)=>{
+            const idx = cues.findIndex(c=>c.index===issue.cueIndex);
+            return <button key={i} className="block text-left text-amber-200 disabled:text-zinc-400" disabled={idx<0} onClick={()=>onJumpToCue(cues[idx],idx)}>{issue.message}</button>
+          })}
+        </div> : <p className="mt-2">Run the timing and quality check for a detailed report.</p>}
+      </details>
       {/* Search & Filter Bar */}
       <div className="p-2.5 border-b border-[#2a2e37] bg-[#15171c] space-y-2 flex-shrink-0">
         <div className="relative">
@@ -147,6 +166,7 @@ export function StudioSubtitleEditor({
           {(
             [
               { id: 'all', label: `All (${counts.all})` },
+              { id: 'pending', label: `Pending (${counts.all-counts.approved})` },
               { id: 'untranslated', label: `Untranslated (${counts.untranslated})` },
               { id: 'issues', label: `Issues (${counts.issues})` }
             ] as const

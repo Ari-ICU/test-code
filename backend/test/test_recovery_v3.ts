@@ -56,3 +56,22 @@ test('interrupted polishing reopens a completed draft without restarting transla
   assert.equal(recovered.status,'completed');
   assert.deepEqual(recovered.cues,job.cues);
 });
+
+import { TranslationController } from '../src/translation/translation.controller';
+test('archive HTTP commands require confirmation and restore without a browser handoff', () => {
+  const svc = new TranslationService({} as any,{broadcast(){},addLog(){}} as any);
+  const api = new TranslationController(svc);
+  const job=fixture('archiveApi');
+  svc.activeJobs.set(job.id,job);
+  let triggered=false;
+  svc.onJobProgressListeners.push(()=>{triggered=true;});
+  assert.throws(()=>api.clearAllJobs({confirmation:''}));
+  assert.ok(svc.getJob(job.id));
+  api.clearAllJobs({confirmation:'ARCHIVE ALL'});
+  assert.equal(api.archives().find(item=>item.id===job.id)?.approved,1);
+  assert.throws(()=>api.deleteArchive(job.id,{confirmation:'yes'}));
+  assert.equal(api.restoreArchive(job.id).jobId,job.id);
+  assert.deepEqual(svc.getJob(job.id).cues,job.cues);
+  assert.equal(triggered,false);
+  assert.throws(()=>api.restoreArchive(job.id));
+});

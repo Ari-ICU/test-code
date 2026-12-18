@@ -493,7 +493,17 @@ function isLikelyOcrNoiseSegment(rawText) {
   return false;
 }
 
+const graphemes = new Intl.Segmenter('km', {granularity:'grapheme'});
+function readingUnits(text) {
+  let count = 0;
+  for (const unit of graphemes.segment(String(text || '').trim())) {
+    if (!/^[\u200B-\u200F\u2060]+$/.test(unit.segment)) count++;
+  }
+  return count;
+}
+
 module.exports = {
+  readingUnits,
   KHMER_CHAR_RE,
   KHMER_LETTER_RE,
   CJK_KANA_HANGUL_RE,

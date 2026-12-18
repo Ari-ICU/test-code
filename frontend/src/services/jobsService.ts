@@ -10,7 +10,7 @@ export const jobsService = {
   },
 
   clearAllJobs<T = any>() {
-    return apiRequest<T>('/api/jobs/clear', { method: 'POST' });
+    return apiRequest<T>('/api/jobs/clear', { method: 'POST', body: {confirmation:'ARCHIVE ALL'} });
   },
 
   findExistingSrt<T = any>(body: Record<string, unknown>) {

@@ -91,6 +91,7 @@ export class TranslationService {
   readonly library = new Library(path.join(this.rootDir, 'backend', 'data', 'series'));
   readonly checkpoints = new Checkpoints(this.rootDir);
   private readonly running = new Set<string>();
+  onRestore?: (id:string) => void;
   onStop?: (id: string) => void;
   reviewing?: (id: string) => boolean;
 
@@ -232,6 +233,7 @@ export class TranslationService {
       if (this.reviewing?.(job.id) || prevCues.some(c => c.humanApproved || c.locked)) {
         throw new ConflictException('Open the SRT as a new job to preserve reviewed cues.');
       }
+      if (prevCues.length) this.checkpoints.backup(job);
       this.bindSeries(job,params);
       this.invalidateOutputs(job);
       const preserveSourceText = prevCues.length === normalizedCues.length;
@@ -373,7 +375,7 @@ export class TranslationService {
   getAllJobs() {
     return Array.from(this.activeJobs.values()).reverse().map((j) => ({
       id: j.id, seriesId:j.seriesId, episodeId:j.episodeId, glossaryVersion:j.glossaryVersion, seriesRevision:j.seriesRevision,
-      cuesVersion:j.cuesVersion, lastClientRevision:j.lastClientRevision, episodeGlossary:j.episodeGlossary,
+      qualityReport:j.qualityReport, cuesVersion:j.cuesVersion, lastClientRevision:j.lastClientRevision, episodeGlossary:j.episodeGlossary,
       fileName: j.fileName,
       inputType: j.inputType,
       targetLanguage: j.targetLanguage,
@@ -701,6 +703,17 @@ export class TranslationService {
     }
   }
 
+  restoreJob(id:string) {
+    if (this.activeJobs.has(id) || this.running.has(id) || this.reviewing?.(id))
+      throw new ConflictException('Job is active or still stopping.');
+    const job = this.checkpoints.restore(id);
+    this.activeJobs.set(id,job);
+    this.onRestore?.(id);
+    // Do not trigger the completion listener. Recovery never starts a browser task.
+    this.wsHub.broadcast('job_update',sanitizeJobForClient(job));
+    return {jobId:id};
+  }
+
   clearJobs() {
     // Verify all backups before stopping any work or hiding a job.
     const prepared = [...this.activeJobs.values()].map(job => ({
@@ -893,6 +906,7 @@ export class TranslationService {
       job.lastClientRevision = options.revision;
     }
     job.cuesVersion = (job.cuesVersion || 0) + 1;
+    job.qualityReport = null;
     this.invalidateOutputs(job);
     if (job.outputs?.srtPath) {
       atomicWrite(job.outputs.srtPath,formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true}));
@@ -944,6 +958,7 @@ export class TranslationService {
         cue.revisionHistory.push({agent:'human',text,subtitleId:cueId,reason:'Restore',timestamp:new Date().toISOString()});
       }
     }
+    if (action === 'restore') this.checkpoints.backup(job);
     job.cues[idx] = cue;
     this.updateCues(id,job.cues,{actor:'system'});
     if (action === 'approve' || (action==='dialogue' && cue.humanApproved)) this.library.remember(job,cue);
@@ -1105,7 +1120,7 @@ export class TranslationService {
     }
 
     const content = formatCuesToSrt(job.cues, { useTranslated: true, bilingual,stableIds:true });
-    if (mode==='final') verifyText(content,'srt',job.cues.length);
+    if (mode==='final') verifyText(content,'srt',job.cues.length,job.cues,bilingual);
     const suffix = bilingual ? `${targetLang}.bilingual` : targetLang;
     const fileName = mode === 'final' ? `${baseName}.${suffix}.final.srt` : `${baseName}.${suffix}.srt`;
     fs.mkdirSync(this.outputsDir, { recursive: true });
@@ -1181,6 +1196,7 @@ export class TranslationService {
         throw new ConflictException('Review the current timing changes before applying.');
       const byId = new Map<number,any>(job.cues.map((c,i)=>[getStableCueId(c,i+1),c]));
       const proposed = repaired.cues.map(c=>({...byId.get(c.subtitleId),startMs:c.startMs,endMs:c.endMs,startTime:c.startTime,endTime:c.endTime}));
+      this.checkpoints.backup(job);
       this.updateCues(jobId,proposed,{actor:'system',allowTimestampChanges:true});
       fixesApplied = proposedFixes;
     }
@@ -1456,6 +1472,7 @@ export class TranslationService {
       throw new ConflictException('Translation segments are still running. Wait until all chunks complete before clicking Modernize Khmer.');
     }
 
+    this.checkpoints.backup(job);
     job.status = 'running';
     job.phase = 'polishing_khmer';
     job.percent = 0;
@@ -1682,7 +1699,8 @@ export class TranslationService {
 
     // Flush latest inline edits/modernizations to SRT before embedding into video
     if (job.outputs?.srtPath) {
-      atomicWrite(job.outputs.srtPath,formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true}));
+      const track = formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true});
+      atomicWrite(job.outputs.srtPath,verifyText(track,'srt',job.cues.length,job.cues));
     }
 
     const burn = format === 'mp4' ? options.burnSubtitles !== false : Boolean(options.burnSubtitles);
