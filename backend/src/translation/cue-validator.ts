@@ -398,6 +398,13 @@ export function validateSubtitleCuesUpdate(
               : `Cannot introduce or modify subtitle ID #${stableId}: existing stable subtitle IDs must be preserved`
         });
       } else {
+        if (getStableCueId(options.existingCues[i], i + 1) !== stableId) {
+          errors.push({
+            code: actor === 'reviewer' ? 'reviewer_id_mutation' : 'id_mutation',
+            cueIndex: i, subtitleId: stableId, field: 'subtitleId',
+            message: "Subtitle order must match the saved source"
+          });
+        }
         // Protect system-controlled approval & audit metadata from client/reviewer tampering
         if (actor !== 'system') {
           for (const protectedField of PROTECTED_APPROVAL_METADATA_FIELDS) {

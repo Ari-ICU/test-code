@@ -70,6 +70,7 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { sceneBatches, sceneContext } = require('../localization/sceneContext');
+const { guidance } = require('../projects/rules');
 const { getTranslationStyleGuide } = require('../engine/videoPipeline');
 const { maskEmailAddress } = require('../engine/geminiBrowser');
 
@@ -3158,10 +3159,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             const numberedLines = editable.map(({cue,id}) => `[${id}] ${cue.text || ''}`).join('\n');
 
             const prompt =
-              `You are a professional Chinese-to-Khmer Donghua translator.\n` +
-              getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
+              `You are a professional Chinese-to-Khmer translator.\n` +
+              JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
               (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
-              `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and cultivation terms.\n` +
+              `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms.\n` +
               (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
               sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
               `Lines to translate:\n${numberedLines}\n` +
@@ -3652,15 +3653,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         }));
 
         const assertCurrent = this.batchGuard(job,batch);
-        const reviewContext = (this.translationService.localizationContext?.(job,slice) || '') +
+        const reviewContext = JSON.stringify(guidance(slice.map(c=>c.text).join('\n'))) + '\n' + (this.translationService.localizationContext?.(job,slice) || '') +
           '\n' + getTranslationStyleGuide('km',job.translationStyle || 'natural') +
           '\n' + sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\nEvery correction requires correctedKhmer, reason, category, severity (error or warning) and confidence (a numeric estimate from 0 to 1).\n';
         const reviewPrompt =
-          `You are a Senior Chinese-to-Khmer Donghua QA Manager.\n` +
+          `You are a Senior Chinese-to-Khmer QA Manager.\n` +
           reviewContext +
           `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
           `Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
-          `Review every item in this batch. Preserve intentional English technical terms and approved glossary cultivation terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
+          `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
           `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
           (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
           `Batch:\n${JSON.stringify(batchPayload)}`;
@@ -3973,11 +3974,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             khmer: c.translatedText || ''
           }));
           const finalQaPrompt =
-            `You are the Final Khmer Donghua QA Editor (Pass 2 after Gemini Pro Review).\n` +
+            `You are the Final Khmer QA Editor (Pass 2 after Gemini Pro Review).\n` +
             reviewContext +
             `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
             `Act as a native Cambodian movie subtitle editor. Check naturalness, grammar, dialogue flow, personality, emotion, readability and speakability separately. Compare every suggestion to the Chinese and preserve its precise meaning.\n` +
-            `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary cultivation terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
+            `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary context-specific terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
             `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object}]}\n` +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
             `Batch:\n${JSON.stringify(postGeminiPayload)}`;

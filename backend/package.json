@@ -21,6 +21,7 @@
     "setup:voxcpm": "python3.13 -m venv .venv-voxcpm && .venv-voxcpm/bin/python -m pip install -U pip && .venv-voxcpm/bin/python -m pip install mlx-audio soundfile && HF_HUB_DISABLE_XET=1 .venv-voxcpm/bin/hf download mlx-community/VoxCPM2-8bit",
     "test:local": "node test/isolated-suite.js",
     "test:recovery": "node test/isolated-suite.js recovery",
+    "test:universal": "node test/isolated-suite.js universal",
     "test:v3": "node test/isolated-suite.js recovery v3",
     "test:v2": "node test/isolated-suite.js v2",
     "test:studio": "node test/isolated-suite.js studio"
