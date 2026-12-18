@@ -31,7 +31,7 @@ export function JobArchives({openJob}:{openJob:(id:string)=>Promise<void>}) {
   }
   return <section aria-label="Archived jobs" className="space-y-3">
     <p className="text-zinc-400">Restore a saved job without starting translation. Backups contain subtitle revisions and job settings. Keep a separate copy of the source media.</p>
-    {error && <p role="alert" className="text-red-300">{error}</p>}
+    {error && <p role="status" className="text-red-300">{error}</p>}
     {!items && !error && <p>Loading archives…</p>}
     {items?.length===0 && <p>No archived jobs.</p>}
     {items?.map(item=><article key={item.id} className="p-3 rounded border border-zinc-700 space-y-2">

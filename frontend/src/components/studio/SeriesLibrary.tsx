@@ -110,7 +110,7 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
             <nav className="flex flex-wrap gap-2">
               {['Series','Characters','Glossary','Memory','Archives'].map(t=><button key={t} disabled={!series && t!=='Series' && t!=='Archives'} className={button+(tab===t?' text-amber-300 border-amber-400':'')} onClick={()=>setTab(t)}>{t}</button>)}
             </nav>
-            {error && <p role="alert" className="text-red-300">{error}</p>}
+            {error && <p role="status" className="text-red-300">{error}</p>}
             <fieldset disabled={saving} key={series?.id || 'new'} className="space-y-3 min-w-0">
               {tab==='Archives' && <JobArchives openJob={async id=>{await openJob(id); setOpen(false)}}/>}
               {tab==='Series' && <form className="space-y-3" onSubmit={e=>{

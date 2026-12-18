@@ -84,7 +84,7 @@
 .projects section,
 .projects aside,
 .projects .card,
-.projects [role='alert'] {
+.projects [role='status'] {
   margin: 16px 0;
   background: #10151d;
   border: 1px solid var(--line);
@@ -92,7 +92,7 @@
   border-radius: 14px;
   min-width: 0;
 }
-.projects [role='alert'] {
+.projects [role='status'] {
   color: #ffd8d9;
   border-color: #a24b57;
 }

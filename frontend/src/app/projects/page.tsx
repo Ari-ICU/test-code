@@ -22,17 +22,20 @@ function draftKey(project: string, segment: string) {
 
 function Editor({ p, s, save, perform, select }) {
   const key = draftKey(p.id, s.id);
-  const [draft] = useState(() => {
+  const [stored, setStored] = useState(() => {
     try {
       const value = JSON.parse(sessionStorage.getItem(key) || 'null');
-      return value?.revision === p.revision && typeof value.target === 'string' &&
+      return typeof value?.target === 'string' &&
         typeof value.answer === 'string' ? value : null;
     } catch { return null; }
   });
+  const draft = stored?.revision === p.revision ? stored : null;
+  const olderDraft = stored && !draft;
   const [target, setTarget] = useState(draft?.target ?? s.target);
   const [preview, setPreview] = useState<any>();
   const [answer, setAnswer] = useState(draft?.answer ?? '');
   const [storageError, setStorageError] = useState(false);
+  const [reviewer, setReviewer] = useState('');
   const [reviewing, setReviewing] = useState(false);
   const [reopening, setReopening] = useState(false);
   const qa = p.qa.find((x) => x.id === s.id);
@@ -42,10 +45,10 @@ function Editor({ p, s, save, perform, select }) {
   useEffect(() => {
     try {
       if (dirty || answer) sessionStorage.setItem(key, JSON.stringify({revision:p.revision, target, answer}));
-      else sessionStorage.removeItem(key);
+      else if (!olderDraft) sessionStorage.removeItem(key);
       setStorageError(false);
     } catch { setStorageError(true); }
-  }, [key, p.revision, dirty, target, answer]);
+  }, [key, p.revision, dirty, target, answer, olderDraft]);
   function next() {
     const i = p.segments.indexOf(s);
     const item =
@@ -144,6 +147,14 @@ function Editor({ p, s, save, perform, select }) {
           </button>
         )}
       </div>
+      {olderDraft && !dirty && !answer && (
+        <details>
+          <summary>Draft from revision {stored.revision}</summary>
+          <pre>{stored.target}</pre>
+          {stored.answer && <pre>{stored.answer}</pre>}
+          <button onClick={() => setStored(null)}>Discard old draft</button>
+        </details>
+      )}
       {(dirty || answer) && (
         <div className="row">
           <span>{storageError ? 'Draft storage unavailable. Save before leaving.' : 'Unsaved draft in this tab for this revision.'}</span>
@@ -154,14 +165,13 @@ function Editor({ p, s, save, perform, select }) {
       {reviewing && (
         <form className="card" onSubmit={e => {
           e.preventDefault();
-          const reviewer = String(new FormData(e.currentTarget).get('reviewer') || '').trim();
-          if (reviewer) save({action:'review',reviewer});
+          if (reviewer.trim()) save({action:'review',reviewer:reviewer.trim()});
         }}>
           <p>By signing, you confirm you checked the saved Khmer against the available Chinese evidence, reviewed the language and rejected any pending alternative.</p>
-          <label>Reviewer name<input name="reviewer" required maxLength={120} pattern=".*\S.*" autoFocus /></label>
+          <label>Reviewer name<input name="reviewer" value={reviewer} onChange={e=>setReviewer(e.target.value)} maxLength={120} autoFocus /></label>
           <div className="row">
             <button type="button" onClick={()=>setReviewing(false)}>Cancel</button>
-            <button className="primary" disabled={dirty || !!answer || running || qa.errors.length>0}>Sign review</button>
+            <button className="primary" disabled={!reviewer.trim() || dirty || !!answer || running || qa.errors.length>0}>Sign review</button>
           </div>
         </form>
       )}
@@ -384,7 +394,7 @@ export default function Projects() {
         {busy && <span>Working…</span>}
       </header>
       {error && (
-        <div role="alert">
+        <div role="status">
           {error}{' '}
           <button
             onClick={() =>

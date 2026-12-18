@@ -43,6 +43,7 @@ interface JobAutosaveState<TCue> {
   jobId: string;
   latestRevision: number;
   acknowledgedRevision: number;
+  latestSnapshot?: PendingSnapshot<TCue>;
   pending: PendingSnapshot<TCue> | null;
   failedSnapshot: PendingSnapshot<TCue> | null;
   inFlightCount: number;
@@ -189,6 +190,15 @@ export class SubtitleAutosaveController<TCue = any> {
     return null;
   }
 
+  // Include requests already dispatched but still awaiting acknowledgement.
+  public unsavedSnapshots(): PendingSnapshot<TCue>[] {
+    const result: PendingSnapshot<TCue>[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.latestSnapshot && this.hasJobUnsavedData(job)) result.push(job.latestSnapshot);
+    }
+    return result;
+  }
+
   public getFailedSnapshots(): Array<PendingSnapshot<TCue>> {
     const out: Array<PendingSnapshot<TCue>> = [];
     for (const job of this.jobs.values()) {
@@ -280,6 +290,7 @@ export class SubtitleAutosaveController<TCue = any> {
       cues: cues.map((c) => (c && typeof c === 'object' ? { ...(c as any) } : c)),
       revision: rev
     };
+    job.latestSnapshot = job.pending;
     // Newer edit for THIS job supersedes its own earlier failed snapshot (other jobs stay preserved)
     job.failedSnapshot = null;
     job.lastError = null;
@@ -393,6 +404,7 @@ export class SubtitleAutosaveController<TCue = any> {
 
       if (snapshot.revision > job.acknowledgedRevision) {
         job.acknowledgedRevision = snapshot.revision;
+        if (job.latestSnapshot?.revision === snapshot.revision) job.latestSnapshot = undefined;
       }
       if (
         job.acknowledgedRevision >= job.latestRevision &&

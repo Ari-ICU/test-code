@@ -21,8 +21,6 @@ import {
   Video,
   Search,
   Zap,
-  AlertCircle,
-  AlertTriangle,
   CheckCircle2,
   Info,
   Loader2,
@@ -392,28 +390,31 @@ export default function DashboardPage() {
     if(currentJob?.id) autosaveRef.current?.resumeRevision(currentJob.id,currentJob.lastClientRevision || 0);
   },[currentJob?.id,currentJob?.lastClientRevision]);
 
-  // Flush pending subtitle edits safely when tab hides, unmounts, or user leaves page
+  // Keep a local recovery copy while a page is leaving, without blocking navigation.
+  const [draftBackup, setDraftBackup] = useState<string | null>(null);
   useEffect(() => {
+    const key = 'studio:pending-subtitles';
+    try { setDraftBackup(sessionStorage.getItem(key)); } catch {}
     const flushNow = () => {
-      void autosaveRef.current?.flush().catch(() => {});
+      const controller = autosaveRef.current;
+      const pending = controller?.unsavedSnapshots();
+      if (!pending?.length) return;
+      const backup = JSON.stringify(pending);
+      try { sessionStorage.setItem(key, backup); } catch {}
+      void controller.flush().then(() => {
+        if (sessionStorage.getItem(key) === backup) sessionStorage.removeItem(key);
+      }).catch(() => {
+        setDraftBackup(backup);
+      });
     };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        flushNow();
-      }
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') flushNow();
     };
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (autosaveRef.current?.hasUnsavedChanges()) {
-        flushNow();
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', visibility);
     return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', visibility);
       flushNow();
     };
   }, []);
@@ -2267,6 +2268,22 @@ export default function DashboardPage() {
             timingReview.resolve(true);
             setTimingReview(null);
           }}>Apply changes</button>
+        </section>
+      )}
+      {draftBackup && (
+        <section className="studio-decision">
+          <p>Subtitle edits were awaiting a save. Download a copy to compare with the latest saved version.</p>
+          <button onClick={() => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([draftBackup], {type: 'application/json'}));
+            a.download = 'pending-subtitles.json';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+          }}>Download edits</button>
+          <button onClick={() => {
+            try { sessionStorage.removeItem('studio:pending-subtitles'); } catch {}
+            setDraftBackup(null);
+          }}>Discard copy</button>
         </section>
       )}
       <div role="status" className="studio-log">

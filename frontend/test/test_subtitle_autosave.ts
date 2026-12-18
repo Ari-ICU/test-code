@@ -38,6 +38,19 @@ export async function runSubtitleAutosaveTests() {
     pass('Restored revisions advance after a browser reload');
   }
 
+  {
+    const gate = makeDeferred();
+    const ctrl = new SubtitleAutosaveController<MockCue>({ saveFn: () => gate.promise });
+    ctrl.scheduleSave('reload', []);
+    assert.strictEqual(ctrl.unsavedSnapshots()[0].revision, 1);
+    const flushed = ctrl.flush();
+    assert.strictEqual(ctrl.unsavedSnapshots()[0].revision, 1);
+    gate.resolve();
+    await flushed;
+    assert.deepStrictEqual(ctrl.unsavedSnapshots(), []);
+    pass('Navigation backup covers queued and in-flight edits until acknowledged');
+  }
+
   // 1. Debouncing rapid keystrokes avoids unnecessary API calls and persists only the latest edit
   {
     const calls: Array<{ jobId: string; text: string; revision: number }> = [];
