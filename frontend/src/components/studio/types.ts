@@ -6,6 +6,12 @@ export interface StudioCue {
   endMs: number;
   text: string;
   translatedText: string;
+  locked?: boolean;
+  humanApproved?: boolean;
+  originalTranslation?: string;
+  characterId?: string;
+  dubbingText?: string;
+  revisionHistory?: {agent:string;text:string;timestamp:string;reason?:string}[];
   speakerId?: string;
   emotion?: string;
   voiceProfile?: {

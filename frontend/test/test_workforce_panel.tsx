@@ -152,11 +152,12 @@ function runFrontendTests() {
       onRunReviewerOnly: noop,
       onRetryFailed: noop,
       onCancelPipeline: noop,
-      onApproveProposal: noop,
+      onFinding: noop, onApproveProposal: noop,
       onRejectProposal: noop
     })
   );
 
+  for (const room of ['101','102','103']) assert.ok(htmlUnavail.includes('Room '+room));
   assert.ok(htmlUnavail.includes('4 Hydrogen'), 'Translator card must display actual model name 4 Hydrogen');
   assert.ok(htmlUnavail.includes('STANDARD'), 'Translator card must display STANDARD tier');
   assert.ok(htmlUnavail.includes('LIVE'), 'Cards must display LIVE verification source');
@@ -196,7 +197,7 @@ function runFrontendTests() {
       onRunReviewerOnly: noop,
       onRetryFailed: noop,
       onCancelPipeline: noop,
-      onApproveProposal: noop,
+      onFinding: noop, onApproveProposal: noop,
       onRejectProposal: noop
     })
   );
@@ -235,7 +236,7 @@ function runFrontendTests() {
       onRunReviewerOnly: noop,
       onRetryFailed: noop,
       onCancelPipeline: noop,
-      onApproveProposal: noop,
+      onFinding: noop, onApproveProposal: noop,
       onRejectProposal: noop
     })
   );

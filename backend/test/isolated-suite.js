@@ -7,7 +7,9 @@ const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'studio-suite
 const backend = path.join(root, 'backend');
 const source = path.resolve(__dirname, '..');
 try {
-  fs.mkdirSync(backend); fs.cpSync(path.join(source, '..', 'examples'), path.join(root, 'examples'), {recursive:true});
+  fs.mkdirSync(backend);
+  fs.cpSync(path.join(source, '..', 'scripts'), path.join(root, 'scripts'), {recursive:true});
+  fs.cpSync(path.join(source, '..', 'examples'), path.join(root, 'examples'), {recursive:true});
   for (const item of ['src', 'test', 'package.json', 'tsconfig.json', 'scripts']) {
     fs.cpSync(path.join(source, item), path.join(backend, item), {recursive: true});
   }

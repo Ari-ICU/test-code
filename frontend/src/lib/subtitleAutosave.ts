@@ -100,6 +100,14 @@ export class SubtitleAutosaveController<TCue = any> {
     return job;
   }
 
+  resumeRevision(id: string, revision: number) {
+    if (!Number.isSafeInteger(revision) || revision <= 0) return;
+    const job = this.getOrCreateJob(id);
+    if (this.isJobSaving(job) || job.failedSnapshot) return;
+    job.latestRevision = Math.max(job.latestRevision,revision);
+    job.acknowledgedRevision = Math.max(job.acknowledgedRevision,revision);
+  }
+
   private isJobSaving(job: JobAutosaveState<TCue>): boolean {
     return (
       job.pending !== null ||

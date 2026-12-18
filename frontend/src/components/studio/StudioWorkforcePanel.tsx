@@ -301,6 +301,9 @@ export interface WorkforceSnapshotData {
       jobId: string;
       fileName: string;
       approvalStatus: string;
+      startedAt?:string;
+      updatedAt?:string;
+      stageStates?:Record<string,{status:string}>;
       batches: Array<{
         batchIndex: number;
         totalBatches: number;
@@ -322,6 +325,11 @@ export interface WorkforceSnapshotData {
         message: string;
         originalChinese: string;
         originalKhmer: string;
+        subtitleId?:number;
+        confidence?:number;
+        errorCategory?:string;
+        humanApproved?:boolean;
+        reverted?:boolean;
         suggestedKhmer?: string;
         applied: boolean;
       }>;
@@ -540,6 +548,7 @@ interface StudioWorkforcePanelProps {
   onRunReviewerOnly: () => void;
   onRetryFailed: () => void;
   onCancelPipeline: () => void;
+  onFinding: (id:string,action:'approve'|'revert',edited?:string)=>void;
   onApproveProposal: (proposalId: string) => void;
   onRejectProposal: (proposalId: string) => void;
 }
@@ -558,7 +567,7 @@ export function StudioWorkforcePanel({
   onRunReviewerOnly,
   onRetryFailed,
   onCancelPipeline,
-  onApproveProposal,
+  onFinding, onApproveProposal,
   onRejectProposal
 }: StudioWorkforcePanelProps) {
   const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>('queue');
@@ -673,43 +682,25 @@ export function StudioWorkforcePanel({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-        {/* Workflow Stepper */}
-        <div className="rounded-md bg-[#121316] border border-[#2a2e37] px-2.5 py-2 flex items-center justify-between text-[10px] text-zinc-400 overflow-x-auto gap-1.5">
-          <span
-            className={
-              translator?.status === 'WORKING'
-                ? 'text-blue-300 font-semibold'
-                : translator?.status === 'COMPLETED'
-                ? 'text-emerald-400'
-                : ''
-            }
-          >
-            1. Gemini Translator
-          </span>
-          <span className="text-zinc-600">-&gt;</span>
-          <span
-            className={
-              reviewer?.status === 'REVIEWING'
-                ? revIsVerifiedPro
-                  ? 'text-purple-300 font-semibold'
-                  : 'text-amber-300 font-semibold'
-                : reviewer?.status === 'COMPLETED'
-                ? 'text-emerald-400'
-                : reviewer?.status === 'UNAVAILABLE'
-                ? 'text-red-400'
-                : ''
-            }
-          >
-            2. Pro Reviewer
-          </span>
-          <span className="text-zinc-600">-&gt;</span>
-          <span className={(jobState?.timestampIssues?.length || 0) === 0 && jobState ? 'text-emerald-400' : ''}>
-            3. Timing QA
-          </span>
-          <span className="text-zinc-600">-&gt;</span>
-          <span className={jobState?.approvalStatus === 'approved' ? 'text-emerald-400 font-semibold' : ''}>
-            4. Approved
-          </span>
+        <div className="space-y-1.5">
+          {([
+            ['101','Gemini Web','Chinese → Khmer',translator,'bg-emerald-950 text-emerald-200'],
+            ['102','Gemini Pro Web','Chinese meaning verification',reviewer,'bg-blue-950 text-blue-200'],
+            ['103','ChatGPT Web','Khmer proofreading',snapshot?.employees.chatgpt_reviewer,'bg-violet-950 text-violet-200']
+          ] as const).map(([room,provider,title,worker,color])=>{
+            const assigned=worker?.currentJobId===currentJobId;
+            const health=worker?.sessionHealth || worker?.derivedStatus || worker?.connectionStatus;
+            const stage=worker && jobState?.stageStates?.[worker.workerId]?.status;
+            return <div key={room} className={'rounded-md p-2.5 '+color}>
+              <div className="flex justify-between text-[10px] uppercase tracking-wide"><span>Room {room} · {provider}</span><span>{health || 'Offline'}</span></div>
+              <div className="flex justify-between mt-1"><b className="text-white">{title}</b><span>{assigned?worker?.status:stage || 'Waiting'} {assigned?worker?.progress+'%':''}</span></div>
+              {assigned && <div className="text-[10px] mt-1">{worker?.completedCount} completed · {worker?.failedCount} failed · {worker?.retryCount || 0} retries</div>}
+              {assigned && worker?.lastError && <p className="text-red-200">{worker.lastError}</p>}
+            </div>;
+          })}
+          {jobState && <p className="text-zinc-400 px-1">{jobState.batches.filter(b=>b.stage!=='approved' && b.stage!=='failed').length} pending batches · {jobState.timestampIssues.length} timing issues
+            {jobState.startedAt && jobState.updatedAt && ' · '+Math.max(0,Math.floor((Date.parse(jobState.updatedAt)-Date.parse(jobState.startedAt))/1000))+' s'}
+          </p>}
         </div>
 
         {/* Action Controls */}
@@ -1301,17 +1292,28 @@ export function StudioWorkforcePanel({
               jobState.translationFindings.map((f) => (
                 <div key={f.id} className="rounded bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1 text-[11px]">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono text-[10px] text-amber-300">Cue #{f.cueIndex + 1}</span>
+                    <span className="font-mono text-[10px] text-amber-300">Cue #{f.subtitleId ?? f.cueIndex + 1}</span>
                     <span className={`text-[10px] ${f.applied ? 'text-emerald-400' : 'text-red-400'}`}>
-                      {f.applied ? 'Applied' : 'Needs Review'}
+                      {f.humanApproved ? (f.reverted?'Rejected':'Approved') : f.applied ? 'Applied' : 'Needs Review'}
                     </span>
                   </div>
                   <div className="text-zinc-400 text-[10px]">{f.message}</div>
+                  <p>{f.originalChinese}</p>
+                  <p className="text-zinc-400">{f.originalKhmer}</p>
+                  <p>{f.errorCategory || f.category} · {f.severity} · AI estimate {typeof f.confidence==='number'?Math.round(f.confidence*100)+'%':'unavailable'}</p>
                   {f.suggestedKhmer && (
                     <div className="font-khmer text-zinc-100 bg-[#181a1f] rounded px-2 py-1 border border-[#232730]">
                       {f.suggestedKhmer}
                     </div>
                   )}
+                  {!f.humanApproved && !isRunning && <form className="space-y-1" onSubmit={e=>{
+                    e.preventDefault();
+                    onFinding(f.id,'approve',String(new FormData(e.currentTarget).get('edited')));
+                  }}>
+                    <textarea name="edited" className="w-full bg-zinc-900 p-1" aria-label="Edit correction" defaultValue={f.suggestedKhmer || f.originalKhmer}/>
+                    <button disabled={busy} className="text-emerald-300">Accept</button>
+                    <button disabled={busy} className="ml-4 text-red-300" type="button" onClick={()=>onFinding(f.id,'revert')}>Reject</button>
+                  </form>}
                 </div>
               ))
             ) : (
