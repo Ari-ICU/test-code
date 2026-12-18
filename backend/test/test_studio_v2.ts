@@ -64,3 +64,39 @@ test('only complete batch responses become resumable', async () => {
   assert.equal(calls,3);
   assert.deepEqual(cues.map(c=>c.index),[10,21]);
 });
+
+import {Library, approvedGlossary, matches} from '../src/localization/library';
+import {validateStructuredReviewOutput} from '../src/workforce/review-validator';
+
+test('term conflicts require approval and memory stays scoped to context', t=>{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'studio-library-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const lib = new Library(dir);
+  let series = lib.change({action:'profile',title:'山门',genre:'Wuxia',episodeId:'1'});
+  const change = (action:string,extra:any) => series=lib.change({action,id:series.id,revision:series.revision,...extra});
+  change('import',{terms:[{source:'师父',khmer:'លោកគ្រូ'}]});
+  change('approve',{termId:series.terms[0].id});
+  change('import',{terms:[{source:'师父',khmer:'គ្រូ',status:'approved'}]});
+  assert.equal(series.terms[1].conflict,'លោកគ្រូ');
+  assert.throws(()=>change('approve',{termId:series.terms[1].id}));
+  assert.equal(approvedGlossary(lib.get(series.id),'1'),'师父 -> លោកគ្រូ');
+  const job = {id:'one',seriesId:series.id,episodeId:'1',glossaryVersion:series.version};
+  const cue = {subtitleId:43,text:'师父，小心！',translatedText:'លោកគ្រូ ប្រយ័ត្ន!',characterId:'a',emotion:'fear'};
+  lib.remember(job,cue);
+  assert.equal(lib.get(series.id).memory.length,0);
+  lib.remember(job,{...cue,humanApproved:true});
+  series = new Library(dir).get(series.id);
+  assert.equal(matches(series,cue)[0].similarity,1);
+  assert.equal(matches(series,{...cue,text:'师父小心啊'}).length,1);
+  assert.equal(matches(series,{...cue,emotion:'angry'}).length,0);
+  assert.equal(matches(series,{...cue,characterId:'b'}).length,0);
+});
+
+test('review dimensions and confidence estimates are validated',()=>{
+  const item = {id:10,approved:false,correctedKhmer:'កុំទៅ!',reason:'Missing negation',
+    severity:'error',category:'meaning',confidence:.92};
+  const check = (review:any)=>validateStructuredReviewOutput(JSON.stringify({reviews:[review]}),[10]);
+  assert.equal(check(item).reviewsById.get(10)?.confidence,.92);
+  assert.equal(check({...item,confidence:2}).ok,false);
+  assert.equal(check({...item,severity:'ok'}).ok,false);
+});

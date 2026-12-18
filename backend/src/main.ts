@@ -220,6 +220,7 @@ async function bootstrap() {
     bodyParser: false
   });
 
+  app.enableShutdownHooks();
   configureApp(app);
 
   const wsHub = app.get(WsHubService);

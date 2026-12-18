@@ -70,6 +70,7 @@ import {
 } from './workforce.types';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+const { getTranslationStyleGuide } = require('../engine/videoPipeline');
 const { maskEmailAddress } = require('../engine/geminiBrowser');
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -3141,6 +3142,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
             const prompt =
               `You are a professional Chinese-to-Khmer Donghua translator.\n` +
+              getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
+              (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
               `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs [1]..[${slice.length}], character names, and cultivation terms.\n` +
               (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
               (prevCtx ? `Previous context:\n${prevCtx}\n` : '') +
@@ -3635,10 +3638,17 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           khmer: c.translatedText || ''
         }));
 
+        const reviewContext = (this.translationService.localizationContext?.(job,slice) || '') +
+          '\nContext only, do not include these in output: ' + JSON.stringify({
+            previous:job.cues.slice(Math.max(0,batch.startCueIndex-3),batch.startCueIndex).map(c=>c.text),
+            next:job.cues.slice(batch.endCueIndex+1,batch.endCueIndex+4).map(c=>c.text)
+          }) + '\nEvery correction requires correctedKhmer, reason, category, severity (error or warning) and confidence (a numeric estimate from 0 to 1).\n';
         const reviewPrompt =
           `You are a Senior Chinese-to-Khmer Donghua QA Manager.\n` +
+          reviewContext +
+          `Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
           `Review every item in this batch. Preserve intentional English technical terms and approved glossary cultivation terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
-          `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
+          `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
           (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
           `Batch:\n${JSON.stringify(batchPayload)}`;
 
@@ -3780,7 +3790,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
               cueIndex: globalIdx,
               subtitleId: expectedId,
-              severity: !detCheck.ok || !rev.approved ? 'error' : 'warning',
+              confidence:rev.confidence ?? null, errorCategory:rev.category || 'semantic',
+              severity: !detCheck.ok || !rev.approved ? 'error' : rev.severity || 'warning',
               category: !detCheck.ok
                 ? 'invalid_correction'
                 : !rev.approved
@@ -3793,7 +3804,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 ? `[Invalid Khmer suggestion blocked: ${detCheck.reasons.join(', ')}] ${reasonText}`
                 : reasonText,
               originalChinese: cue.originalChinese || cue.text || '',
-              originalKhmer: cue.originalTranslation || cue.translatedText || '',
+              originalKhmer: currentKhmer,
               suggestedKhmer: suggestionText,
               applied: applyRes.applied,
               humanApproved: applyRes.blockedByHumanApproval ? true : undefined,
@@ -3944,8 +3955,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           }));
           const finalQaPrompt =
             `You are the Final Khmer Donghua QA Editor (Pass 2 after Gemini Pro Review).\n` +
+            reviewContext +
+            `Act as a native Cambodian movie subtitle editor. Check naturalness, grammar, dialogue flow, personality, emotion, readability and speakability separately. Compare every suggestion to the Chinese and preserve its precise meaning.\n` +
             `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary cultivation terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
-            `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string}]}\n` +
+            `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number}]}\n` +
             (job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
             `Batch:\n${JSON.stringify(postGeminiPayload)}`;
 
@@ -4176,7 +4189,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     id: `qa2_${job.id}_${expectedId}_${Date.now()}_${i}`,
                     cueIndex: resolvedIdx,
                     subtitleId: expectedId,
-                    severity: !det2.ok || !rev2.approved ? 'error' : 'warning',
+                    confidence:rev2.confidence ?? null, errorCategory:rev2.category || 'language',
+                    severity: !det2.ok || !rev2.approved ? 'error' : rev2.severity || 'warning',
                     category: !det2.ok
                       ? 'invalid_correction'
                       : !rev2.approved
@@ -4185,7 +4199,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     agent: 'chatgpt_reviewer',
                     message: findingMessage,
                     originalChinese: cue.originalChinese || cue.text || '',
-                    originalKhmer: cue.originalTranslation || cue.translatedText || '',
+                    originalKhmer: currentKhmer,
                     suggestedKhmer: suggestionText,
                     applied: apply2.applied,
                     humanApproved: apply2.blockedByHumanApproval ? true : undefined,
@@ -4538,7 +4552,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
    * Human approves a QA finding's suggested Khmer correction and locks it against silent overwrites.
    * Resolves the target cue by stable original subtitleId (never relies solely on array position).
    */
-  public approveTranslationFinding(jobId: string, findingId: string) {
+  public approveTranslationFinding(jobId: string, findingId: string, edited?: string) {
     const job = this.translationService.getJob(jobId);
     const state = this.jobStates.get(jobId);
     if (!job || !state) throw new NotFoundException('Job workforce state not found');
@@ -4550,7 +4564,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const stableId = getStableCueId(cue, arrayIndex + 1);
     finding.subtitleId = stableId;
 
-    const textToApply = finding.suggestedKhmer || cue.translatedText || '';
+    if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
+    if (this.activeJobRuns.has(jobId)) throw new ConflictException('Review still running');
+    const textToApply = typeof edited === 'string' ? edited.trim() : finding.suggestedKhmer || cue.translatedText || '';
+    if (!textToApply || textToApply.length > 4000 || !detectTranslationIssues(cue.text,textToApply,'km',this.buildDeterministicQaOptions(job)).ok)
+      throw new BadRequestException('Correct invalid text before approving');
     applyHumanApproval(cue, textToApply, `Human approved ${finding.agent || 'QA'} suggestion`);
     finding.applied = true;
     finding.reverted = false;
@@ -4570,6 +4588,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
     this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+    this.translationService.library?.remember(job,cue);
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,
@@ -4594,7 +4613,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const stableId = getStableCueId(cue, arrayIndex + 1);
     finding.subtitleId = stableId;
 
-    const restored = revertCueToOriginal(cue, `Human reverted ${finding.agent || 'QA'} suggestion`);
+    if (cue.locked || cue.humanApproved || this.activeJobRuns.has(jobId)) throw new ConflictException('Protected or busy subtitle');
+    const restored = finding.originalKhmer || cue.originalTranslation || cue.translatedText;
+    applyHumanApproval(cue, restored, 'Human rejected correction');
+    this.translationService.library?.remember(job,cue);
     finding.applied = false;
     finding.reverted = true;
     finding.humanApproved = true;

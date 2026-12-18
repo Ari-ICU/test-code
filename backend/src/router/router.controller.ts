@@ -150,7 +150,9 @@ export function attachClientDisconnectTracker(
       return;
     }
     disconnected = true;
-    cleanup();
+    // A close can be followed by a synchronous EPIPE. Keep the response error
+    // listener until the caller cleans up or this event turn has drained.
+    queueMicrotask(cleanup);
     if (!abortController.signal.aborted) {
       abortController.abort();
     }

@@ -45,6 +45,11 @@ function getLanguageName(codeOrName) {
 }
 
 const TRANSLATION_STYLES = {
+  natural: 'Natural everyday Cambodian speech. Choose pronouns by relationship and seniority.',
+  movie: 'Professional film subtitles. Preserve subtext, idioms, jokes and emotion with concise readable phrasing.',
+  historical: 'Historical drama. Respect court rank, social distance and period-appropriate Khmer honorifics.',
+  fantasy: 'Xianxia, Xuanhuan and Wuxia. Distinguish cultivation ranks, techniques, schools and martial titles.',
+  dubbing: 'Voice dubbing. Use speakable rhythm and natural pauses within the allotted time. Preserve meaning.',
   modern: 'Modern Conversational (natural everyday Cambodian)',
   simple: 'Simple & Clear (short easy-to-read lines)',
   dramatic: 'Cinema Dubbing (vivid emotional movie dialogue)'
@@ -60,6 +65,10 @@ function getTranslationStyleGuide(targetLangCode = 'km', style = 'modern') {
     return `Translate into natural, conversational, easy-to-understand ${getLanguageName(targetLangCode)} suitable for spoken Donghua / movie dialogue. Keep proper names, place names, and technical terms consistent.`;
   }
 
+  const principles = 'Translate directly from Chinese into Cambodian Khmer. Preserve negation, agency, relationships, sarcasm, humor and emotion. Never invent facts or smooth away meaning. Follow approved names over examples. Respect intentional foreign dialogue and approved brands.';
+  if (['natural','movie','historical','modern','dubbing'].includes(style)) {
+    return principles + ' ' + TRANSLATION_STYLES[style] + ' Match the scene and genre. Preserve every subtitle ID and timing.';
+  }
   const presetNote =
     style === 'simple'
       ? `TONE (Simple & Crisp): Short, natural spoken Khmer that fits cleanly inside the subtitle duration without extra filler words.`
@@ -69,7 +78,7 @@ function getTranslationStyleGuide(targetLangCode = 'km', style = 'modern') {
 
   return (
     `=== CAMBODIAN DONGHUA / XIANXIA DUBBING GUIDE (FOLLOW STRICTLY) ===\n` +
-    `${presetNote}\n\n` +
+    `${principles} ${presetNote}\n\n` +
     `1. NATURAL SPOKEN KHMER (NO LITERAL WORD-FOR-WORD TRANSLATION):\n` +
     `   - Always check WHO is speaking to WHOM (senior/master vs disciple, enemy vs ally, anger vs respect) and pick natural Khmer pronouns:\n` +
     `     * Supreme elder/master/boss ("本座 / 本尊 / 老夫 / 本宗") -> "យើង" / "តា" / "ម្ចាស់..." addressing juniors/enemies as "ឯង" / "ពួកឯង" / "ក្មេងតូច"\n` +
@@ -305,8 +314,8 @@ function buildSubtitleBatchPrompt(batchCues, options = {}) {
     .join('\n');
 
   return (
-    `You are an elite Cambodian Donghua / Xianxia subtitle & dubbing adapter translating into natural ${targetLang}.\n` +
-    `Translate EVERY SINGLE numbered line below so it sounds like a real Cambodian Donghua voice actor (never stiff literal translation).\n\n` +
+    `You are a professional movie and Donghua subtitle editor translating into natural ${targetLang}.\n` +
+    `Translate every numbered line in the specified register.\n\n` +
     `${styleGuide}\n\n` +
     `STRICT OUTPUT FORMAT (DO NOT BREAK):\n` +
     `1. Keep the EXACT bracketed ID [ID] at the start of EVERY line — 1-to-1 sync, never skip, split, or merge IDs.\n` +
@@ -977,7 +986,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
       const prompt = promptBuilder(batchCues, {
         targetLanguage: targetLang,
         translationStyle: options.translationStyle || 'modern',
-        movieContext: options.movieContext,
+        movieContext: options.batchContext ? [options.movieContext, options.batchContext(batchCues)].join('\n') : options.movieContext,
         previousCues,
         nextCues
       });
@@ -1256,9 +1265,9 @@ async function extractEpisodeGlossaryViaBrowser(sourceLines, geminiBrowser, opti
 
   const prompt =
     `NOVEL / DONGHUA / MOVIE CHARACTER & GLOSSARY ANALYZER (${targetName}):\n` +
-    `1. First, identify the exact Donghua / Chinese Novel / Movie series from the filename and episode dialogue below (e.g. Renegade Immortal / 仙逆, Battle Through the Heavens / 斗破苍穹, Perfect World / 完美世界, Swallowed Star / 吞噬星空, Soul Land / 斗罗大陆, Mortal's Journey / 凡人修仙传, etc.).\n` +
-    `2. Using your knowledge of that exact novel/series, cross-check the dialogue below to fix any OCR homophone typos in character names, titles, clans, sects, realms, artifacts, and signature skills.\n` +
-    `3. Output the canonical glossary for THIS episode so every subtitle chunk uses 100% consistent, accurate ${targetName} names:\n` +
+    `1. Use an explicit title if known, otherwise label UNKNOWN. Do not guess the series. Possible genres include Donghua / Chinese Novel / Movie series from the filename and episode dialogue below (e.g. Renegade Immortal / 仙逆, Battle Through the Heavens / 斗破苍穹, Perfect World / 完美世界, Swallowed Star / 吞噬星空, Soul Land / 斗罗大陆, Mortal's Journey / 凡人修仙传, etc.).\n` +
+    `2. Extract only names, titles, places, ranks and techniques evidenced in the sample. Skip uncertain facts.\n` +
+    `3. Propose a provisional glossary for THIS episode so every subtitle chunk uses 100% consistent, accurate ${targetName} names:\n` +
     `   - First line: SERIES: <Identified Novel / Movie Title>\n` +
     `   - Following lines: SOURCE -> KHMER (character names, titles, clans/sects, places, realms, signature skills)\n\n` +
     `RULES:\n` +
@@ -1286,11 +1295,13 @@ async function extractEpisodeGlossaryViaBrowser(sourceLines, geminiBrowser, opti
     const glossary = parseEpisodeGlossaryResponse(raw, targetLang);
     if (glossary && glossaryCacheFile) {
       try {
+        fs.mkdirSync(options.workDir, {recursive:true});
         fs.writeFileSync(glossaryCacheFile, glossary, 'utf8');
       } catch (_) {}
     }
     return glossary;
-  } catch (_) {
+  } catch (err) {
+    if (options.signal?.aborted || requiresManualRetry(err)) throw err;
     return '';
   }
 }
@@ -1316,11 +1327,12 @@ async function translateSubtitleCuesViaBrowser(cues, geminiBrowser, options = {}
       message: `Analyzing character names & glossary across ${cues.length} subtitle lines...`,
       cues
     });
-    const glossary = await extractEpisodeGlossaryViaBrowser(
+    let glossary = await extractEpisodeGlossaryViaBrowser(
       cues.map((c) => c.text),
       geminiBrowser,
       options
     );
+    if (glossary && options.resolveGlossary) glossary = options.resolveGlossary(glossary);
     if (glossary) {
       effectiveContext = mergeMovieContextWithGlossary(effectiveContext, glossary);
       const count = glossary.split('\n').filter(Boolean).length;
@@ -1506,6 +1518,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         workDir,
         targetLanguage: targetLang
       });
+      if (episodeGlossary && options.resolveGlossary) episodeGlossary = options.resolveGlossary(episodeGlossary);
       if (episodeGlossary) {
         effectiveMovieContext = mergeMovieContextWithGlossary(effectiveMovieContext, episodeGlossary);
         const termCount = episodeGlossary.split('\n').filter(Boolean).length;

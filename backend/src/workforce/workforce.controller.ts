@@ -132,8 +132,8 @@ export class WorkforceController {
 
   @Post('jobs/:jobId/findings/:findingId/approve')
   @HttpCode(200)
-  approveFinding(@Param('jobId') jobId: string, @Param('findingId') findingId: string) {
-    return this.workforceService.approveTranslationFinding(validateJobId(jobId), findingId);
+  approveFinding(@Param('jobId') jobId: string, @Param('findingId') findingId: string, @Body() body?: {edited?:string}) {
+    return this.workforceService.approveTranslationFinding(validateJobId(jobId), findingId, body?.edited);
   }
 
   @Post('jobs/:jobId/findings/:findingId/revert')

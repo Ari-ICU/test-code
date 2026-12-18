@@ -1,6 +1,9 @@
 export interface StructuredReviewItem {
   id: number;
   approved: boolean;
+  category?: string;
+  severity?: 'warning' | 'error';
+  confidence?: number;
   correctedKhmer?: string;
   reason?: string;
   proposedStartMs?: number;
@@ -43,6 +46,7 @@ const ALLOWED_TOP_LEVEL_REVIEW_FIELDS = new Set(['reviews']);
 const ALLOWED_REVIEW_ITEM_FIELDS = new Set([
   'id',
   'approved',
+  'category', 'severity', 'confidence',
   'correctedKhmer',
   'reason',
   'proposedStartMs',
@@ -312,8 +316,14 @@ export function validateStructuredReviewPayload(
       });
     }
 
+    if (hasOwn(item,'confidence') && (typeof item.confidence !== 'number' || !Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1)) {
+      schemaErrors.push({code:'invalid_value',field:'confidence',...idMeta,entryIndex,message:'Confidence must be between 0 and 1'});
+    }
+    if (hasOwn(item,'severity') && (item.severity !== 'warning' && item.severity !== 'error')) {
+      schemaErrors.push({code:'invalid_value',field:'severity',...idMeta,entryIndex,message:'Invalid review severity'});
+    }
     // 4. Validate optional string fields
-    for (const strField of ['correctedKhmer', 'reason', 'timestampEvidence'] as const) {
+    for (const strField of ['correctedKhmer', 'reason', 'category', 'timestampEvidence'] as const) {
       if (hasOwn(item, strField) && item[strField] !== undefined) {
         if (typeof item[strField] !== 'string') {
           schemaErrors.push({
@@ -443,6 +453,9 @@ export function validateStructuredReviewPayload(
         reviewsById.set(validId, {
           id: validId,
           approved: item.approved as boolean,
+          category: typeof item.category === 'string' ? item.category.trim() : undefined,
+          severity: item.severity === 'warning' || item.severity === 'error' ? item.severity : undefined,
+          confidence: typeof item.confidence === 'number' ? item.confidence : undefined,
           correctedKhmer: typeof item.correctedKhmer === 'string' ? item.correctedKhmer.trim() : undefined,
           reason: typeof item.reason === 'string' ? item.reason.trim() : undefined,
           proposedStartMs: validStartMs,

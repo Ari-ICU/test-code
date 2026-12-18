@@ -1023,12 +1023,15 @@ class ChatGPTBrowserController extends GeminiBrowserController {
           await this.page.waitForTimeout(300);
         }
 
+        options.signal?.throwIfAborted();
+        options.submissionAttempted = true;
         if (sendPos) {
           await this.page.clickAt(sendPos.x, sendPos.y);
           await this.page.waitForTimeout(600);
         }
 
         // Attempt 2: Direct DOM click fallback (only if still demonstrably unsent)
+        options.signal?.throwIfAborted();
         if (await isStillUnsent()) {
           await this.page.evaluate(() => {
             const btn =
@@ -1040,6 +1043,7 @@ class ChatGPTBrowserController extends GeminiBrowserController {
         }
 
         // Attempt 3: Refocus editor and press Enter (only if still demonstrably unsent)
+        options.signal?.throwIfAborted();
         if (await isStillUnsent()) {
           await this.page.evaluate(() => {
             const ed =
@@ -1052,6 +1056,7 @@ class ChatGPTBrowserController extends GeminiBrowserController {
           await this.page.waitForTimeout(700);
         }
 
+        options.signal?.throwIfAborted();
         if (await isStillUnsent()) {
           throw new Error('Failed to submit Reviewer QA prompt in ChatGPT Web (message remained unsent)');
         }

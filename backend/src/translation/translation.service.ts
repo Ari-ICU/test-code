@@ -1,3 +1,5 @@
+import { Library, approvedGlossary, contextFor } from '../localization/library';
+import { applyHumanApproval, ensureCueProtectionFields } from '../workforce/review-validator';
 import { Checkpoints, sourceVersion, atomicWrite } from '../jobs/checkpoints';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
@@ -85,6 +87,7 @@ export class TranslationService {
   private readonly muxInFlight = new Map<string, Promise<any>>();
   private readonly sfxInFlight = new Map<string, Promise<string | null>>();
 
+  readonly library = new Library(path.join(this.rootDir, 'backend', 'data', 'series'));
   readonly checkpoints = new Checkpoints(this.rootDir);
   private readonly running = new Set<string>();
   onStop?: (id: string) => void;
@@ -168,6 +171,8 @@ export class TranslationService {
     srtContent?: string;
     targetLanguage?: string;
     translationStyle?: string;
+    seriesId?: string;
+    episodeId?: string;
   }) {
     const targetLang = params.targetLanguage || 'km';
     if (!/^[a-zA-Z_-]{1,20}$/.test(targetLang)) throw new BadRequestException('Invalid language');
@@ -341,6 +346,7 @@ export class TranslationService {
       abortController: new AbortController()
     };
 
+    this.bindSeries(job,params);
     this.activeJobs.set(job.id, job);
     this.wsHub.addLog('system', 'success', job.message);
     this.broadcastJob(job);
@@ -367,7 +373,8 @@ export class TranslationService {
 
   getAllJobs() {
     return Array.from(this.activeJobs.values()).reverse().map((j) => ({
-      id: j.id,
+      id: j.id, seriesId:j.seriesId, episodeId:j.episodeId, glossaryVersion:j.glossaryVersion,
+      cuesVersion:j.cuesVersion, lastClientRevision:j.lastClientRevision, episodeGlossary:j.episodeGlossary,
       fileName: j.fileName,
       inputType: j.inputType,
       targetLanguage: j.targetLanguage,
@@ -387,6 +394,8 @@ export class TranslationService {
     filePath: string;
     targetLanguage?: string;
     translationStyle?: string;
+    seriesId?: string;
+    episodeId?: string;
     movieContext?: string;
     model?: string;
     batchSize?: number;
@@ -410,7 +419,7 @@ export class TranslationService {
       batchSize: Math.max(1, Math.min(100, Math.floor(Number(params.batchSize) || 25))),
       videoMode: params.videoMode || (params.forceAudioMode ? 'audio' : 'auto'),
       forceAudioMode: Boolean(params.forceAudioMode),
-      audioChunkDurationSec: Number(params.audioChunkDurationSec) || 150,
+      audioChunkDurationSec: Math.max(10, Math.min(600, Number(params.audioChunkDurationSec) || 150)),
       status: 'running',
       phase: 'starting',
       percent: 0,
@@ -424,8 +433,48 @@ export class TranslationService {
       'info',
       `Starting translation job for ${params.fileName} (${inputType}, target: ${params.targetLanguage || 'km'})`
     );
+    this.bindSeries(job,params);
     this.startRun(job);
     return job;
+  }
+
+  private bindSeries(job: any, input: any) {
+    if (!input.seriesId) return;
+    const series = this.library.get(input.seriesId);
+    job.seriesId = series.id;
+    job.episodeId = String(input.episodeId || '').trim().slice(0,100);
+    job.glossaryVersion = series.version;
+    job.episodeGlossary = approvedGlossary(series,job.episodeId);
+  }
+
+  changeLibrary(input: any) {
+    const related = [...this.activeJobs.values()].filter(j => j.seriesId && j.seriesId === input?.id);
+    if (related.some(j=>j.status === 'running' || this.reviewing?.(j.id)))
+      throw new ConflictException('Pause processing before changing series context.');
+    const series = this.library.change(input || {});
+    for (const job of related) {
+      if (job.glossaryVersion === series.version) continue;
+      this.bindSeries(job,job);
+      job.cuesVersion = (job.cuesVersion || 0) + 1;
+      job.contextChanged = true;
+      this.invalidateOutputs(job);
+      this.broadcastJob(job);
+    }
+    return series;
+  }
+
+  localizationContext(job: any, cues: any[] = []) {
+    if (!job.seriesId) return job.movieContext || '';
+    return [job.movieContext,contextFor(this.library.get(job.seriesId),job.episodeId,cues)].filter(Boolean).join('\n');
+  }
+
+  private translationOptions(job: any) {
+    const series = job.seriesId ? this.library.get(job.seriesId) : null;
+    return {
+      movieContext: this.localizationContext(job),
+      batchContext: series ? (cues: any[]) => contextFor(series,job.episodeId,cues) : undefined,
+      resolveGlossary: (raw: string) => this.library.suggest(job,raw)
+    };
   }
 
   private startRun(job: any) {
@@ -443,6 +492,7 @@ export class TranslationService {
     const job = this.getJob(id);
     if (!job || !['paused', 'error', 'cancelled'].includes(job.status) || this.running.has(id) || this.reviewing?.(id))
       throw new ConflictException('Wait for this job to stop before resuming.');
+    if (job.contextChanged) throw new ConflictException('Series context changed. Start a fresh translation.');
     if (!job.sourceVersion || !fs.existsSync(job.filePath) || sourceVersion(job.filePath) !== job.sourceVersion)
       throw new ConflictException('Source missing or changed. Start a separate job.');
     if (job.cues.some(c => c.humanApproved || c.locked))
@@ -483,7 +533,7 @@ export class TranslationService {
           {
             targetLanguage: job.targetLanguage,
             translationStyle: job.translationStyle || 'dramatic',
-            movieContext: job.movieContext,
+            ...this.translationOptions(job),
             model: job.model,
             batchSize: job.batchSize,
             videoMode: job.videoMode,
@@ -541,7 +591,7 @@ export class TranslationService {
           workDir: job.workDir,
           targetLanguage: job.targetLanguage,
           translationStyle: job.translationStyle || 'modern',
-          movieContext: job.movieContext,
+          ...this.translationOptions(job),
           model: job.model,
           batchSize: job.batchSize,
           startFreshChat: true,
@@ -602,7 +652,8 @@ export class TranslationService {
     if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
     const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
-      id: safe.id,
+      id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion,
+      lastClientRevision:job.lastClientRevision,
       cuesVersion: job.cuesVersion,
       status: safe.status,
       phase: safe.phase,
@@ -695,6 +746,9 @@ export class TranslationService {
     }
 
     const actor = options.actor || 'human';
+    if (actor !== 'system' && (job.status === 'running' || this.reviewing?.(jobId))) {
+      throw new ConflictException('Wait for active translation and review to finish before editing.');
+    }
     const existingCues = Array.isArray(job.cues) ? job.cues : [];
     const validatedIds = assertValidSubtitleCuesUpdate(cues, {
       existingCues,
@@ -719,7 +773,8 @@ export class TranslationService {
             || c.startMs !== existing.startMs || c.endMs !== existing.endMs || c.text !== existing.text) {
           throw new ConflictException('Protected subtitle #' + stableId + ' cannot be changed.');
         }
-        return existing;
+        return existing.humanApproved && existing.approvedCorrection
+          ? {...existing, translatedText:existing.approvedCorrection} : existing;
       }
       const cleanedTranslated =
         typeof c.translatedText === 'string' && c.translatedText.length > 0
@@ -809,6 +864,15 @@ export class TranslationService {
         baseCue.finalTranslation = cleanedTranslated;
       }
 
+      if (actor === 'human' && existing && baseCue.translatedText !== existing.translatedText) {
+        ensureCueProtectionFields(baseCue,stableId);
+        if (!existing.revisionHistory) {
+          baseCue.originalTranslation = existing.translatedText || '';
+          baseCue.revisionHistory = [{agent:'translator',subtitleId:stableId,text:baseCue.originalTranslation,timestamp:new Date().toISOString()}];
+        }
+        baseCue.finalTranslation = baseCue.translatedText;
+        baseCue.revisionHistory.push({agent:'human',text:baseCue.translatedText,subtitleId:stableId,timestamp:new Date().toISOString()});
+      }
       return baseCue;
     });
 
@@ -828,6 +892,39 @@ export class TranslationService {
     this.wsHub.addLog('system', 'info', `Updated ${cues.length} subtitle cues inline`);
     this.broadcastJob(job);
     return job;
+  }
+
+  reviewCue(id: string, cueId: number, input: any) {
+    const job = this.getJob(id);
+    if (!job || job.status !== 'completed' || this.reviewing?.(id)) throw new ConflictException('Wait for processing to finish');
+    if (input?.version !== job.cuesVersion) throw new ConflictException('Reload to review the latest draft');
+    const idx = job.cues.findIndex((c,i)=>getStableCueId(c,i+1) === cueId);
+    if (idx < 0) throw new BadRequestException('Unknown subtitle');
+    const cue = structuredClone(job.cues[idx]);
+    ensureCueProtectionFields(cue,cueId);
+    const action = input.action;
+    if (action === 'lock' || action === 'unlock') cue.locked = action === 'lock';
+    else if (action === 'dialogue') {
+      const series = job.seriesId && this.library.get(job.seriesId);
+      if (input.characterId && !series?.characters.some(c=>c.id===input.characterId))
+        throw new BadRequestException('Unknown character');
+      cue.characterId = input.characterId || '';
+      cue.dubbingText = String(input.dialogue || '').trim().slice(0,2000);
+      cue.emotion = String(input.emotion || '').trim().slice(0,80);
+    } else {
+      if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
+      const text = action === 'restore' ? cue.revisionHistory[input.revision]?.text : cue.translatedText;
+      if (!text?.trim() || !['approve','restore'].includes(action)) throw new BadRequestException('Invalid subtitle decision');
+      if (action === 'approve') applyHumanApproval(cue,text);
+      else {
+        cue.finalTranslation = cue.translatedText = text;
+        cue.revisionHistory.push({agent:'human',text,subtitleId:cueId,reason:'Restore',timestamp:new Date().toISOString()});
+      }
+    }
+    job.cues[idx] = cue;
+    this.updateCues(id,job.cues,{actor:'system'});
+    if (action === 'approve') this.library.remember(job,cue);
+    return sanitizeJobForClient(job);
   }
 
   invalidateOutputs(job: any) {
@@ -1313,6 +1410,7 @@ export class TranslationService {
       throw new Error('Translation job with subtitles not found');
     }
 
+    if (this.reviewing?.(jobId)) throw new ConflictException('Review in progress');
     if (job.status === 'running') {
       if (job.phase === 'polishing_khmer') {
         return { ok: true, started: true, alreadyRunning: true, jobId: job.id };
@@ -1345,7 +1443,7 @@ export class TranslationService {
 
       const poolRouter = this.browserService.getPoolRouter();
       const targetLang = job.targetLanguage || 'km';
-      const workingCues = job.cues.map((c: any, i: number) => ({ ...c, index: i + 1 }));
+      const workingCues = job.cues.map((c: any) => ({...c}));
 
       this.wsHub.addLog(
         'gemini',
@@ -1368,12 +1466,14 @@ export class TranslationService {
           if (prog?.message) {
             this.wsHub.addLog('gemini', 'info', prog.message, { percent: prog.percent });
           }
-          job.cues = prog?.cues || workingCues;
+          job.abortController.signal.throwIfAborted();
           this.broadcastJob(job);
         }
       });
 
-      const finalCues = Array.isArray(polishedCues) && polishedCues.length > 0 ? polishedCues : workingCues;
+      job.abortController.signal.throwIfAborted();
+      const finalCues = job.cues.map((c,i) => c.locked || c.humanApproved ? c
+        : {...c,translatedText:polishedCues[i].translatedText});
 
       // Sync chunk cache SRTs on disk if counts align so future cache restores keep the modernized Khmer
       try {
@@ -1420,6 +1520,7 @@ export class TranslationService {
       this.updateCues(job.id, finalCues, { actor: 'system' });
       this.wsHub.addLog('system', 'success', job.message);
     } catch (err: any) {
+      if (job.abortController.signal.aborted) return;
       job.status = 'completed';
       job.phase = 'completed';
       job.percent = 100;

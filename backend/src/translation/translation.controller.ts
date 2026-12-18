@@ -68,6 +68,20 @@ export class TranslationController {
     };
   }
 
+  @Get('series')
+  series() { return this.translationService.library.list(); }
+
+  @Get('series/:id')
+  seriesDetail(@Param('id') id: string) { return this.translationService.library.get(id); }
+
+  @Post('series')
+  editSeries(@Body() input: any) { return this.translationService.changeLibrary(input); }
+
+  @Post(':jobId/cues/:cueId/review')
+  reviewCue(@Param('jobId') job: string, @Param('cueId') cue: string, @Body() input: any) {
+    return this.translationService.reviewCue(validateJobId(job),Number(cue),input);
+  }
+
   @Post('find-local')
   findLocal(@Req() req: any, @Body() body: { fileName: string; fileSize?: number }) {
     if (!isDirectLoopbackRequest(req)) {
@@ -177,6 +191,7 @@ export class TranslationController {
       const file = await this.translationService.streamUpload(req, fileName);
       const job = this.translationService.createAndStartJob({
         fileName,
+        seriesId:query.seriesId, episodeId:query.episodeId,
         filePath: file.path,
         targetLanguage,
         translationStyle,
@@ -228,6 +243,7 @@ export class TranslationController {
     const fileName = path.basename(safeFilePath);
     const job = this.translationService.createAndStartJob({
       fileName,
+      seriesId:body.seriesId, episodeId:body.episodeId,
       filePath: safeFilePath,
       targetLanguage,
       translationStyle,
@@ -304,6 +320,7 @@ export class TranslationController {
 
     const job = this.translationService.createAndStartJob({
       fileName: existing.fileName,
+      seriesId:body?.seriesId ?? existing.seriesId, episodeId:body?.episodeId ?? existing.episodeId,
       filePath: existing.filePath,
       targetLanguage,
       translationStyle,
