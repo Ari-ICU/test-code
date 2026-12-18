@@ -1,3 +1,4 @@
+import { sanitizeErrorMessage } from '../security/path-safety';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Server } from 'http';
 import { Socket } from 'net';
@@ -263,6 +264,13 @@ export class WsHubService implements OnModuleDestroy {
     details?: any
   ): LogEntry {
     const now = new Date();
+    message = sanitizeErrorMessage(message,'Studio event');
+    if (details) {
+      const serialized = JSON.stringify(details,(key,value)=>
+        /token|cookie|authorization|password|secret|api.?key/i.test(key) ? '[REDACTED]' :
+        typeof value === 'string' ? sanitizeErrorMessage(value,'') : value);
+      details = serialized && JSON.parse(serialized);
+    }
     const timeStr = now.toLocaleTimeString('en-US', { hour12: false });
     const entry: LogEntry = {
       id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,

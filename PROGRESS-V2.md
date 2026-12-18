@@ -13,3 +13,12 @@
 5. Studio and review controls.
 6. Export and voice dialogue.
 7. Regression, documentation and outstanding verification.
+
+## Implementation checkpoints
+1. Implemented backend/src/jobs/checkpoints.ts, translation service/controller and protected validation errors. An interrupted translation reopens paused. Resume checks source metadata and skips verified subtitle batches. Job-specific media directories and filenames prevent same-name collisions. Clear archives records without deleting raw files. Test coverage includes disjoint cancellation, restart, ID preservation and retry.
+2. Updated geminiBrowser.js, chatgptBrowser.js, videoPipeline.js and workforce service/types. Queued abort handling, submission-aware retry, serialized access to shared reviewers, per-job signals and atomic workforce files. The phase 4 disconnect tests now pass after deferring router cleanup through the current event turn.
+3. Added backend/src/localization/library.ts and jobs/series routes. Series records hold character and episode context, scoped term history and approved translation memory. JSON imports and AI extraction enter pending review. Similar entries are advisory.
+4. Expanded translation styles, review prompts, review-validator.ts and finding metadata. Confidence is an estimate. Legacy responses can omit confidence.
+5. Updated frontend/src/app/page.tsx, SeriesLibrary, StudioSubtitleEditor, StudioWorkforcePanel, types and subtitleAutosave. Added job switching, pause and resume, review edits, locks, history, cast and separate dubbing text. Frontend tests and build passed.
+6. Updated qualityControl.js, subtitleParser.js, subBurner.js and localization/release.ts. Timing changes require review. Final subtitles and dubbing JSON use deterministic gates. FFprobe checks video, duration, audio and soft subtitle presence. Regression fixture upload, mux and download passed.
+7. In progress — final regression, documentation and security checks.

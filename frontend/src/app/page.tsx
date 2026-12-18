@@ -1734,7 +1734,12 @@ export default function DashboardPage() {
     if (!currentJob?.id || repairingTiming) return;
     setRepairingTiming(true);
     try {
-      const data = await jobsService.runQualityCheck<any>(currentJob.id, { autoFix: true });
+      await autosaveRef.current?.flush();
+      let data = await jobsService.runQualityCheck<any>(currentJob.id);
+      if(data.proposedFixes?.length) {
+        if(!confirm(data.proposedFixes.map((f:any)=>f.message).join('\n')+'\nApply these timing changes?')) return;
+        data=await jobsService.runQualityCheck<any>(currentJob.id,{autoFix:true,version:data.cuesVersion});
+      }
       await handleSyncJobs();
       const score = data?.report?.score ?? 100;
       const fixes = data?.fixesApplied?.length ?? 0;
@@ -1742,8 +1747,8 @@ export default function DashboardPage() {
         'Timing & QC Complete',
         fixes > 0
           ? `Applied ${fixes} timing/subtitle repair(s). Quality score: ${score}/100.`
-          : `All subtitles verified clean. Quality score: ${score}/100.`,
-        'success'
+          : `Quality score ${score}/100. ${data.report?.errorCount || 0} errors. ${data.report?.warningCount || 0} warnings. ${data.report?.issues?.slice(0,6).map((i:any)=>i.message).join(' ') || ''}`,
+        data.report?.passed ? 'success' : 'warning'
       );
     } catch (err: any) {
       showPopup('Repair Timing Failed', err?.message || 'Could not run quality check', 'error');
@@ -1867,11 +1872,20 @@ export default function DashboardPage() {
     setAligningVoice(true);
     activeIdxRef.current = -2 as any;
     try {
-      const data = await jobsService.alignVoice<{ ok?: boolean; count?: number; cues?: SubtitleCue[] }>(
+      await autosaveRef.current?.flush();
+      const data = await jobsService.alignVoice<{ ok?: boolean; count?: number; cues?: SubtitleCue[];version:number }>(
         currentJob.id,
         { force: false }
       );
       if (Array.isArray(data.cues) && data.cues.length > 0) {
+        const differences = data.cues.flatMap((c,i)=>{
+          const old=currentJob.cues?.[i];
+          return old && (old.startMs!==c.startMs || old.endMs!==c.endMs) ?
+            ['#'+c.index+'   '+old.startTime+' – '+old.endTime+' → '+c.startTime+' – '+c.endTime] : [];
+        });
+        if(!differences.length) {showToast('No timing changes proposed','info');return}
+        if(!confirm(differences.join('\n')+'\nApply these alignment changes?')) return;
+        await apiRequest('/api/jobs/'+currentJob.id+'/update-cues',{method:'POST',body:{cues:data.cues,version:data.version}});
         cuesRef.current = data.cues;
         setCurrentJob((prev) => (prev ? { ...prev, cues: data.cues } : null));
         setTimingOffsetMs(0);
@@ -1890,6 +1904,7 @@ export default function DashboardPage() {
     if (!currentJob?.cues?.length || deltaMs === 0) return;
     activeIdxRef.current = -2 as any;
     const updated = currentJob.cues.map((c) => {
+      if ((c as any).locked || (c as any).humanApproved) return c;
       const newS = Math.max(0, (c.startMs ?? 0) + deltaMs);
       const dur = Math.max(400, (c.endMs ?? newS + 1500) - (c.startMs ?? 0));
       const newE = newS + dur;

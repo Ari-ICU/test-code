@@ -28,6 +28,16 @@ export async function runSubtitleAutosaveTests() {
 
   console.log('\n[Frontend Autosave Reliability Tests: M-02]');
 
+  {
+    let revision=0;
+    const ctrl=new SubtitleAutosaveController<MockCue>({saveFn:async (_id,_cues,rev)=>{revision=rev}});
+    ctrl.resumeRevision('restored',27);
+    ctrl.scheduleSave('restored',[]);
+    await ctrl.flush();
+    assert.strictEqual(revision,28);
+    pass('Restored revisions advance after a browser reload');
+  }
+
   // 1. Debouncing rapid keystrokes avoids unnecessary API calls and persists only the latest edit
   {
     const calls: Array<{ jobId: string; text: string; revision: number }> = [];

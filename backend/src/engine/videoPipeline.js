@@ -158,6 +158,7 @@ async function probeVideoFile(videoPath) {
 
   return {
     durationSec,
+    hasVideo: streams.some(s=>s.codec_type==='video'),
     subtitleStreams,
     audioStreams,
     formatName: info.format?.format_name || ''
@@ -914,8 +915,19 @@ function selectTranslatorWorkers(geminiBrowser) {
 /**
  * Helper to retry a browser prompt up to maxAttempts times on transient failure
  */
+function saveChunk(file, contents) {
+  const tmp = file + '.part';
+  try {
+    fs.writeFileSync(tmp,contents,{mode:0o600,flush:true});
+    fs.renameSync(tmp,file);
+  } catch (error) {
+    error.checkpointFailed = true;
+    throw error;
+  }
+}
+
 function requiresManualRetry(error) {
-  return !!error?.promptSubmitted || /captcha|challenge|verification|sign[ -]?in|login|quota|cooldown|rate.?limit|too many requests|timed? ?out|session expired|duplicate prompt/i.test(error?.message);
+  return !!error?.checkpointFailed || !!error?.promptSubmitted || /captcha|challenge|verification|sign[ -]?in|login|quota|cooldown|rate.?limit|too many requests|timed? ?out|session expired|duplicate prompt/i.test(error?.message);
 }
 
 async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxAttempts = 3) {
@@ -957,7 +969,7 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
  * Shared multi-worker batch runner used by both subtitle translation and Modern Khmer polishing.
  */
 async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, statusPrefix) {
-  const batchSize = Number(options.batchSize) || 25;
+  const batchSize = Math.max(1, Math.min(100,Math.floor(Number(options.batchSize) || 25)));
   const totalBatches = Math.ceil(cues.length / batchSize);
   const targetLang = options.targetLanguage || 'km';
   const onProgress = options.onProgress || (() => {});
@@ -975,7 +987,8 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
 
       const b = nextBatchIndex++;
       const startIdx = b * batchSize;
-      const batchCues = cues.slice(startIdx, startIdx + batchSize);
+      const batchCues = cues.slice(startIdx, startIdx + batchSize).filter(c=>!c.humanApproved && !c.locked);
+      if (!batchCues.length) {completedBatches++;continue;}
       if (options.phaseName === 'translating_subtitles' && batchCues.every(c => c.batchVerified && c.translatedText)) {
         completedBatches++;
         continue;
@@ -986,7 +999,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
       const prompt = promptBuilder(batchCues, {
         targetLanguage: targetLang,
         translationStyle: options.translationStyle || 'modern',
-        movieContext: options.batchContext ? [options.movieContext, options.batchContext(batchCues)].join('\n') : options.movieContext,
+        movieContext: options.batchContext ? options.batchContext(batchCues) : options.movieContext,
         previousCues,
         nextCues
       });
@@ -1086,6 +1099,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
     const bad = [];
     for (let i = 0; i < cues.length; i++) {
       const cue = cues[i];
+      if (cue.humanApproved || cue.locked) continue;
       cue.index ??= i + 1;
       cue.translatedText = cleanTranslatedSubtitleText(cue.translatedText || '', targetLang);
       const chk = detectTranslationIssues(cue.text, cue.translatedText, targetLang);
@@ -1142,7 +1156,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
         `CRITICAL CLEANUP & TRANSLATION RECOVERY (${targetName}):\n` +
         `The lines below were either left untranslated, missed, or contained broken Unicode / foreign characters (e.g. Thai/Chinese leaked into Khmer).\n` +
         `Translate or repair EVERY [ID] cleanly into pure, natural, modern ${targetName} dialogue.\n\n` +
-        `${styleGuide}\n\n` +
+        `${styleGuide}\n${options.movieContext || ""}\n\n` +
         `OUTPUT ONLY "[ID] clean translated text" lines inside a single code block. Keep every [ID] exact.\n\n` +
         linesBlock;
 
@@ -1170,6 +1184,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
 
   // Final deterministic fallback cleanup: never leave empty translatedText, missing timestamps, or leaked prefixes
   for (let i = 0; i < cues.length; i++) {
+    if (cues[i].humanApproved || cues[i].locked) continue;
     cues[i].index ??= i + 1;
     if (typeof cues[i].startMs === 'number') {
       cues[i].startTime = formatMsToSrtTime(cues[i].startMs);
@@ -1359,9 +1374,7 @@ async function translateSubtitleCuesViaBrowser(cues, geminiBrowser, options = {}
  * across the account pool while keeping original timestamps & source text intact.
  */
 async function polishSubtitlesViaBrowser(cues, geminiBrowser, options = {}) {
-  cues.forEach((c, i) => {
-    c.index = i + 1;
-  });
+  cues.forEach((c, i) => { c.index ??= i + 1; });
   return runBatchedCuePass(
     cues,
     geminiBrowser,
@@ -1694,7 +1707,8 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               const prevNorm = stripPunct(prev.text);
               return dt <= 2500 && prevNorm === curNorm;
             });
-          if (isBoundaryEcho) continue;
+          // Retain both detections for review. Repeated lines can be intentional.
+          if (isBoundaryEcho) cue.possibleBoundaryEcho = true;
           const { _chunkIdx, ...cleanCue } = cue;
           list.push({ ...cleanCue, _chunkIdx });
         }
@@ -1865,9 +1879,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               `${idx + 1}\n${c.startTime} --> ${c.endTime}\nORIGINAL: ${c.text}\nTRANSLATION: ${c.translatedText || ''}`
           );
           cleanedSrt = srtBlocks.join('\n\n') + '\n';
-          try {
-            fs.writeFileSync(chunkSrtFile, cleanedSrt, 'utf8');
-          } catch (_) {}
+          saveChunk(chunkSrtFile,cleanedSrt);
         }
       } else {
         const prompt = buildMediaChunkTranscribeAndTranslatePrompt(chunk, chunks.length, {
@@ -1948,13 +1960,13 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               chunkCues = recCues;
               cleanedSrt = recCleaned;
             }
-          } catch (_) {}
+          } catch (error) {
+            if (requiresManualRetry(error) || options.signal?.aborted) throw error;
+          }
         }
 
-        try {
-          const normalizedToSave = chunkCues.length > 0 ? formatCuesToSrt(chunkCues, { useTranslated: false, bilingual: false }) : cleanedSrt;
-          fs.writeFileSync(chunkSrtFile, normalizedToSave, 'utf8');
-        } catch (_) {}
+        const normalizedToSave = chunkCues.length > 0 ? formatCuesToSrt(chunkCues, { useTranslated: false, bilingual: false }) : cleanedSrt;
+        saveChunk(chunkSrtFile,normalizedToSave);
       }
 
       chunkResults[i] = alignAndShiftChunkCues(chunkCues, chunk.offsetMs, chunk.durationSec * 1000);
@@ -2146,7 +2158,8 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         }
       }
     }
-    allCues[i].index = i + 1;
+    // Chunk-local identities are unique only inside the source clip.
+    allCues[i].index = allCues[i].originalId = allCues[i].subtitleId = i + 1;
     allCues[i].startTime = formatMsToSrtTime(allCues[i].startMs);
     allCues[i].endTime = formatMsToSrtTime(allCues[i].endMs);
   }
@@ -2274,7 +2287,7 @@ async function alignMovieCuesWithVoice(filePath, workDir, existingCues, options 
         }
       }
     }
-    alignedAll[i].index = i + 1;
+    alignedAll[i].index ??= i + 1;
     alignedAll[i].startTime = formatMsToSrtTime(alignedAll[i].startMs);
     alignedAll[i].endTime = formatMsToSrtTime(alignedAll[i].endMs);
   }

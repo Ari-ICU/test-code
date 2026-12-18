@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { assertSafePath, getApprovedMediaRoots, validateJobId } from '../security/path-safety';
+import { assertSafePath, getApprovedMediaRoots, getApprovedOutputRoots, validateJobId } from '../security/path-safety';
 
 export function atomicWrite(file: string, content: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -52,7 +52,7 @@ export class Checkpoints {
           if (key.endsWith('Path') && value) assertSafePath(String(value), [out], {label:'output'});
         }
         for (const media of Object.values<any>(job.muxedFiles || {})) {
-          assertSafePath(media.filePath, [out], {label:'video'});
+          assertSafePath(media.filePath, getApprovedOutputRoots(this.root), {label:'video'});
         }
         job.workDir = path.join(this.folder(job.id), 'media');
         if (job.sfxPath) assertSafePath(job.sfxPath, [job.workDir], {label:'audio'});

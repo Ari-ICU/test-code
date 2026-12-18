@@ -100,3 +100,57 @@ test('review dimensions and confidence estimates are validated',()=>{
   assert.equal(check({...item,confidence:2}).ok,false);
   assert.equal(check({...item,severity:'ok'}).ok,false);
 });
+
+import { createRelease } from '../src/localization/release';
+const {autoRepairCuesForExport,runFullQualityControl} = require('../src/engine/qualityControl');
+const {parseBatchTranslationResponse,formatCuesToSrt} = require('../src/engine/subtitleParser');
+
+test('approved subtitles, timings and separate dialogue survive release',()=>{
+  const cue = {index:81,subtitleId:81,startMs:500,endMs:2100,text:'快撤',translatedText:'ឆាប់ដកថយ!',dubbingText:'ដកថយ!',humanApproved:true};
+  const copy = {...cue};
+  const vtt = createRelease([cue],'vtt');
+  assert.match(vtt,/81\n00:00:00.500 --> 00:00:02.100/);
+  assert.ok(vtt.includes(cue.translatedText));
+  assert.ok(createRelease([cue],'ass').includes(cue.translatedText));
+  assert.equal(JSON.parse(createRelease([cue],'json'))[0].dialogue,cue.dubbingText);
+  assert.equal(JSON.parse(createRelease([cue],'json'))[0].durationMs,1600);
+  assert.deepEqual(cue,copy);
+  assert.ok(formatCuesToSrt([cue],{stableIds:true}).startsWith('81\n'));
+  const overlap = {...cue,index:82,subtitleId:82,startMs:1900,endMs:2000};
+  assert.equal(autoRepairCuesForExport([cue,overlap]).cues[0].endMs,2100);
+  assert.equal(autoRepairCuesForExport([cue,overlap]).cues[1].startMs,1900);
+  assert.equal(runFullQualityControl([cue,cue]).passed,false);
+  assert.equal(runFullQualityControl([{...cue,translatedText:'សួស្តី\u17d2'}]).passed,false);
+  assert.deepEqual(parseBatchTranslationResponse('[81] ដកថយ!\n[81] ទៅ!',[cue],{strict:true}),{});
+});
+
+test('live corrections require evidence, bounded estimates and valid dimensions',()=>{
+  const item={id:5,approved:false,correctedKhmer:'កុំទៅ!'};
+  const validate = extra=>validateStructuredReviewOutput(JSON.stringify({reviews:[{...item,...extra}]}),[5],true);
+  assert.equal(validate({}).ok,false);
+  const detail={reason:'The speaker forbids leaving.',category:'negation',severity:'error',confidence:.91};
+  assert.equal(validate({...detail,scores:{meaning:0}}).ok,false);
+  assert.equal(validate({...detail,scores:{meaning:1}}).reviewsById.get(5)?.scores.meaning,1);
+});
+
+test('subtitle approval is durable and blocks subsequent writes and unapproved export',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'studio-review-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const svc=new TranslationService({} as any,{broadcast(){},addLog(){}} as any);
+  const library=new Library(path.join(root,'series'));
+  const checkpoints=new Checkpoints(root);
+  Object.assign(svc,{library,checkpoints,outputsDir:path.join(root,'data','outputs')});
+  const series=library.change({action:'profile',title:'山门'});
+  const job={id:'test-review',seriesId:series.id,episodeId:'4',glossaryVersion:series.version,
+    fileName:'four.srt',status:'completed',targetLanguage:'km',cuesVersion:1,cues:[
+      {index:33,subtitleId:33,originalId:33,startMs:1000,endMs:3000,text:'快撤',translatedText:'ឆាប់ដកថយ!'}]};
+  svc.activeJobs.set(job.id,job);
+  assert.throws(()=>svc.release(job.id,'vtt'));
+  svc.reviewCue(job.id,33,{version:1,action:'approve'});
+  assert.ok(svc.release(job.id,'vtt').includes(job.cues[0].translatedText));
+  assert.throws(()=>svc.updateCues(job.id,[{...job.cues[0],translatedText:'ទៅ!'}]));
+  assert.equal(library.get(series.id).memory.length,1);
+  const loaded=checkpoints.load(assert.fail)[0];
+  assert.equal(loaded.cues[0].humanApproved,true);
+  assert.equal(loaded.cues[0].revisionHistory.at(-1).agent,'human');
+});

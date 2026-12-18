@@ -301,6 +301,7 @@ export interface WorkforceSnapshotData {
       jobId: string;
       fileName: string;
       approvalStatus: string;
+      linguisticEstimates?: Record<string,Record<string,number>>;
       startedAt?:string;
       updatedAt?:string;
       stageStates?:Record<string,{status:string}>;
@@ -1288,6 +1289,13 @@ export function StudioWorkforcePanel({
 
         {activeTab === 'translation_qa' && (
           <div className="space-y-1.5">
+            {jobState?.linguisticEstimates && <details className="text-[11px] p-2 text-zinc-400">
+              <summary className="cursor-pointer">AI review estimates · 1–5</summary>
+              {Object.entries(jobState.linguisticEstimates).map(([id,scores])=><p key={id} className="py-2">
+                #{id} · {Object.entries(scores).map(([key,value])=>key+' '+value).join(' · ')}
+              </p>)}
+              {!Object.keys(jobState.linguisticEstimates).length && <p>No scores returned</p>}
+            </details>}
             {jobState?.translationFindings?.length ? (
               jobState.translationFindings.map((f) => (
                 <div key={f.id} className="rounded bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1 text-[11px]">
