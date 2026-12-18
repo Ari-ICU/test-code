@@ -385,7 +385,7 @@ export default function WorkforcePage() {
             </h1>
             <p className="text-xs text-zinc-400 mt-0.5">
               Gemini translation, semantic review and final Khmer QA.{' '}
-              <Link className="text-teal-300 hover:underline" href="/accounts#chatgpt">Manage ChatGPT tabs →</Link>
+              <Link className="text-teal-300 hover:underline" href="/accounts#chatgpt">Manage ChatGPT profiles →</Link>
             </p>
           </div>
 

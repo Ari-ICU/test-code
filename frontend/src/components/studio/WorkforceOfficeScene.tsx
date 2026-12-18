@@ -1479,7 +1479,7 @@ export function WorkforceOfficeScene({
             }
             totalCount={Math.max(1, gptList.length)}
           >
-            <a href="/accounts#chatgpt" className="flex justify-center gap-2 items-center rounded-lg text-xs py-2 text-teal-300 border border-dashed border-teal-400/30 hover:bg-teal-400/10">+ Add or switch ChatGPT account</a>
+            <a href="/accounts#chatgpt" className="flex justify-center gap-2 items-center rounded-lg text-xs py-2 text-teal-300 border border-dashed border-teal-400/30 hover:bg-teal-400/10">+ Add ChatGPT profile</a>
             {gptList.length > 0 ? (
               gptList.map((cg, idx) => (
                 <EmployeeDesk

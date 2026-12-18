@@ -25,10 +25,6 @@ export const accountsService = {
     });
   },
 
-  openChatGptTab(accountId: string) {
-    return apiRequest('/api/accounts/' + encodeURIComponent(accountId) + '/chatgpt-tab', { method: 'POST' });
-  },
-
   launchBrowser<T = any>(accountId: string) {
     return apiRequest<T>(`/api/accounts/${encodeURIComponent(accountId)}/launch`, {
       method: 'POST'

@@ -139,8 +139,7 @@ npm run dev
 1. Open `http://localhost:3000/accounts`.
 2. Launch your **Gemini** Chrome window (port `9223`) and sign into your Google account(s).
 3. Choose **New QA profile** for your first ChatGPT reviewer or an additional concurrent reviewer. Sign in manually in that Chrome profile and click **Verify**.
-4. To add a second login in the same Chrome profile, select **Add in new tab** on the ChatGPT row. In the new tab, use ChatGPT’s profile menu to add or switch accounts. Select **Verify** in Studio after signing in. This pauses QA for the profile until verification and keeps the previous conversation tab open. One profile contributes one reviewer. Task totals belong to the profile. [ChatGPT account switching](https://help.openai.com/en/articles/20001068-using-multiple-chatgpt-accounts-on-web-and-mobile) supports two logins and one active account, subject to workspace settings.
-5. Open `http://localhost:3000/workforce` to monitor Room 101 → Room 102 → Room 103 in real time and review/approve QA findings.
+4. Open `http://localhost:3000/workforce` to monitor Room 101 → Room 102 → Room 103 in real time and review/approve QA findings.
 
 ---
 

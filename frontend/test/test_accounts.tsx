@@ -12,11 +12,12 @@ const row = {
 } as PoolAccount;
 const render = (a: PoolAccount) =>
   renderToStaticMarkup(<AccountGroup accounts={[a]} provider={a.provider!} pending={false} run={() => {}} />);
-assert.match(render(row), /Add in new tab/);
+assert.doesNotMatch(render(row), /Add in new tab/);
 assert.match(render(row), /New QA profile/);
 assert(!render({ ...row, provider: 'gemini' }).includes('Add in new tab'));
 const pending = render({ ...row, switchPending: true, status: 'cooldown' });
 assert.match(pending, /QA paused/);
+assert.match(pending, />Verify<\/button>/);
 assert(!pending.includes(row.email));
 assert(!pending.includes('title="Resume"'));
 assert.equal(displayStatus({ ...row, connected: false }), 'Offline');

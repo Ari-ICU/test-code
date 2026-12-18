@@ -6,7 +6,6 @@ import Link from 'next/link';
 import {
   Sparkles,
   Layers,
-  PanelsTopLeft,
   Plus,
   RefreshCw,
   X,
@@ -167,13 +166,6 @@ export function AccountGroup({
           {gpt ? 'New QA profile' : 'Add Gemini'}
         </Button>
       </div>
-      {gpt && (
-        <p className="flex gap-2 px-4 sm:px-6 py-3 text-xs leading-5 text-zinc-300 bg-teal-400/[.04]">
-          <PanelsTopLeft size={16} className="mt-0.5 text-teal-300 shrink-0" />
-          Use Add in new tab to switch between two logins in one Chrome profile. Only one is active. For
-          simultaneous QA, use New QA profile.
-        </p>
-      )}
       {!accounts.length && <p className="p-6 text-sm text-zinc-400">No {title} profiles connected.</p>}
       <div className="divide-y divide-white/[.07]">
         {accounts.map((a, i) => {
@@ -245,28 +237,6 @@ export function AccountGroup({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {gpt && !a.switchPending && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="text-teal-300 border-teal-400/25"
-                      disabled={pending || a.busy}
-                      onClick={() =>
-                        run(async () => {
-                          if (a.connected === false) await accountsService.launchBrowser(a.id);
-                          await accountsService.openChatGptTab(a.id);
-                          return (
-                            'New tab opened in ' +
-                            port +
-                            '. Use the ChatGPT profile menu to add or switch accounts.'
-                          );
-                        })
-                      }
-                    >
-                      <PanelsTopLeft size={14} />
-                      Add in new tab
-                    </Button>
-                  )}
                   <Button
                     size="sm"
                     variant="secondary"
@@ -328,8 +298,7 @@ export function AccountGroup({
               </div>
               {a.switchPending && (
                 <p className="mt-3 text-xs leading-5 text-amber-200">
-                  QA paused. In ChatGPT, open your profile menu and choose Add account or switch accounts.
-                  After sign-in, select Verify here to resume QA with the active login.
+                  QA paused. Sign in to ChatGPT and select Verify to resume QA.
                 </p>
               )}
               {remove === a.id && (
