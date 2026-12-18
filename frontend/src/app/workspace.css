@@ -506,3 +506,34 @@
     min-width: 0;
   }
 }
+
+.studio-timeline {
+  container-type: inline-size;
+}
+@container (max-width: 755px) {
+  .studio-timeline > div:first-child > div:first-child > button > span {
+    display: none;
+  }
+}
+@container (max-width: 565px) {
+  .studio-timeline > div:first-child {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .studio-timeline > div:first-child > div:first-child {
+    gap: 4px;
+  }
+  .studio-timeline > div:first-child > div:first-child > span,
+  .studio-timeline > div:first-child > div:last-child > span {
+    display: none;
+  }
+  .studio-timeline > div:first-child > div:first-child > button {
+    padding-inline: 5px;
+  }
+}
+.cue-stack > [data-idx] > div:first-child > div:first-child {
+  gap: 2px;
+}
+.cue-stack > [data-idx] > div:first-child > div:last-child {
+  margin-left: auto;
+}

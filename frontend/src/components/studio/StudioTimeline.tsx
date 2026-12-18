@@ -10,7 +10,8 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
-import { StudioCue, formatTimecode } from './types';
+import { dragWindow, type TimingAction, type CueWindow } from './timelineTiming';
+import { StudioCue, formatTimecode, formatMsToSrtShort } from './types';
 
 interface StudioTimelineProps {
   fileName: string;
@@ -27,6 +28,8 @@ interface StudioTimelineProps {
   isGeminiReady: boolean;
   onSeek: (sec: number) => void;
   onSelectCue: (cue: StudioCue, idx: number) => void;
+  timingBusy: boolean;
+  onSetTiming: (idx: number, window: CueWindow) => void;
   onShiftTiming: (deltaMs: number) => void;
   onAlignVoice: () => void;
   onRepairTiming: () => void;
@@ -48,6 +51,7 @@ export function StudioTimeline({
   isGeminiReady,
   onSeek,
   onSelectCue,
+  timingBusy, onSetTiming,
   onShiftTiming,
   onAlignVoice,
   onRepairTiming,
@@ -55,6 +59,61 @@ export function StudioTimeline({
 }: StudioTimelineProps) {
   const [pxPerSec, setPxPerSec] = useState(18);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const [preview, setPreview] = useState<(CueWindow & { idx: number }) | null>(null);
+  const gesture = useRef<{
+    id: number; x: number; scroll: number; scale: number; idx: number;
+    action: TimingAction; cue: StudioCue; moved: boolean;
+  } | null>(null);
+  const suppressClick = useRef(false);
+  const canEdit = (cue: StudioCue) => !timingBusy && !cue.locked && !cue.humanApproved;
+  const cancel = () => {
+    if (gesture.current) suppressClick.current = true;
+    gesture.current = null;
+    setPreview(null);
+  };
+  React.useEffect(() => {
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
+    window.addEventListener('keydown', escape);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('blur', cancel);
+    };
+  }, []);
+
+  const begin = (e: React.PointerEvent<HTMLButtonElement>, cue: StudioCue, idx: number) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    suppressClick.current = false;
+    if (!canEdit(cue)) return;
+    const edge = (e.target as HTMLElement).dataset.edge;
+    const action = edge === 'start' || edge === 'end' ? edge : 'move';
+    e.currentTarget.setPointerCapture(e.pointerId);
+    gesture.current = { id: e.pointerId, x: e.clientX, scroll: scrollRef.current?.scrollLeft || 0,
+      idx, action, scale: pxPerSec, cue, moved: false };
+  };
+
+  const drag = (e: React.PointerEvent<HTMLButtonElement>, finish = false) => {
+    const g = gesture.current;
+    if (!g || g.id !== e.pointerId) return;
+    const cue = cues[g.idx];
+    if (!cue || !canEdit(cue) || g.scale !== pxPerSec || cue.index !== g.cue.index ||
+      cue.startMs !== g.cue.startMs || cue.endMs !== g.cue.endMs) return cancel();
+    const dx = e.clientX - g.x + (scrollRef.current?.scrollLeft || 0) - g.scroll;
+    if (Math.abs(dx) >= 2) g.moved = true;
+    if (finish) gesture.current = null;
+    if (!g.moved) return;
+    suppressClick.current = true;
+    const next = dragWindow(cues, g.idx, g.action, dx, g.scale, durationSec);
+    if (!finish) return setPreview({ idx: g.idx, ...next });
+    setPreview(null);
+    if (next.startMs !== cue.startMs || next.endMs !== cue.endMs) onSetTiming(g.idx, next);
+  };
+
+  const geometry = (cue: StudioCue, idx: number) => {
+    const range = preview?.idx === idx ? preview : cue;
+    return { left: range.startMs * pxPerSec / 1000, width: Math.max(3, (range.endMs - range.startMs) * pxPerSec / 1000) };
+  };
 
   const effectiveDuration = useMemo(() => {
     const maxCueSec = cues.reduce((max, c) => Math.max(max, (c.endMs || 0) / 1000), 0);
@@ -93,7 +152,7 @@ export function StudioTimeline({
   };
 
   return (
-    <section className="h-[232px] studio-timeline flex-shrink-0 bg-[#181a1f] border-t border-[#2a2e37] flex flex-col select-none">
+    <section className="h-[232px] studio-timeline relative flex-shrink-0 bg-[#181a1f] border-t border-[#2a2e37] flex flex-col select-none">
       {/* Timeline Toolbar */}
       <div className="h-11 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0 bg-[#15171c]">
         <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
@@ -165,14 +224,17 @@ export function StudioTimeline({
             onClick={onPolishTranslation}
             disabled={polishingTranslation || jobRunning || !isGeminiReady || cues.length === 0}
             title="Polish Khmer phrasing across the episode"
-            className="hidden xl:inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[11px] text-zinc-300 disabled:opacity-40 transition-colors whitespace-nowrap flex-shrink-0"
+            className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[11px] text-zinc-300 disabled:opacity-40 transition-colors whitespace-nowrap flex-shrink-0"
           >
             <Sparkles className={`w-3 h-3 text-teal-400 ${polishingTranslation ? 'animate-spin' : ''}`} />
             <span>{polishingTranslation ? 'Polishing...' : 'Polish Khmer'}</span>
           </button>
         </div>
 
-        {/* Zoom Controls */}
+        {preview && <output className="timeline-readout">
+            #{preview.idx + 1} · {formatMsToSrtShort(preview.startMs)} → {formatMsToSrtShort(preview.endMs)}
+          </output>}
+          {/* Zoom Controls */}
         <div className="flex items-center gap-1 flex-shrink-0">
           <button
             type="button"
@@ -265,75 +327,55 @@ export function StudioTimeline({
               )}
             </div>
 
-            {/* S1: Original Chinese Track */}
-            <div className="h-8 border-b border-[#232730] relative">
-              {cues.map((cue, idx) => {
-                const left = ((cue.startMs || 0) / 1000) * pxPerSec;
-                const width = Math.max(14, (((cue.endMs || 0) - (cue.startMs || 0)) / 1000) * pxPerSec);
-                const active = activeCueIndex === idx;
-                return (
-                  <button
-                    key={`zh-${idx}`}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectCue(cue, idx);
-                    }}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    title={`#${idx + 1} ${cue.text || ''}`}
-                    className={`absolute top-1 h-6 rounded px-1.5 text-left text-[10px] truncate border transition-colors ${
-                      active
-                        ? 'bg-blue-500/40 border-blue-300 text-white z-10'
-                        : 'bg-blue-600/25 border-blue-500/40 text-blue-100/90 hover:bg-blue-500/35'
-                    }`}
-                  >
-                    {cue.text || `#${idx + 1}`}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* S2: Khmer Translation Track */}
-            <div className="h-8 border-b border-[#232730] relative">
-              {cues.map((cue, idx) => {
-                const left = ((cue.startMs || 0) / 1000) * pxPerSec;
-                const width = Math.max(14, (((cue.endMs || 0) - (cue.startMs || 0)) / 1000) * pxPerSec);
-                const active = activeCueIndex === idx;
-                const hasKm = Boolean((cue.translatedText || '').trim());
-                return (
-                  <button
-                    key={`km-${idx}`}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectCue(cue, idx);
-                    }}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    title={`#${idx + 1} ${cue.translatedText || '(Untranslated)'}`}
-                    className={`absolute top-1 h-6 rounded px-1.5 text-left text-[10px] font-khmer truncate border transition-colors ${
-                      active
-                        ? 'bg-teal-500/45 border-teal-300 text-white z-10'
-                        : hasKm
-                        ? 'bg-teal-600/25 border-teal-500/45 text-teal-100 hover:bg-teal-500/35'
-                        : 'bg-red-500/15 border-dashed border-red-400/50 text-red-200/80'
-                    }`}
-                  >
-                    {cue.translatedText || 'Untranslated'}
-                  </button>
-                );
-              })}
-            </div>
+            {(['zh', 'km'] as const).map(language => (
+              <div key={language} className="h-8 border-b border-[#232730] relative">
+                {cues.map((cue, idx) => {
+                  const editable = canEdit(cue);
+                  const active = (preview?.idx ?? activeCueIndex) === idx;
+                  const text = language === 'zh' ? cue.text : cue.translatedText;
+                  const label = text || (language === 'km' ? 'Untranslated' : '#' + (idx + 1));
+                  const hint = editable ? 'Drag to move · Drag edges to trim · Esc to cancel' : 'Timing protected';
+                  return (
+                    <button
+                      key={cue.index}
+                      type="button"
+                      lang={language}
+                      className="timeline-cue"
+                      data-editable={editable}
+                      data-active={active}
+                      data-empty={!text}
+                      style={geometry(cue, idx)}
+                      title={`#${idx+1} ${label} — ${hint}`}
+                      onPointerDown={e => begin(e, cue, idx)}
+                      onPointerMove={e => drag(e)}
+                      onPointerUp={e => drag(e, true)}
+                      onPointerCancel={cancel}
+                      onLostPointerCapture={e => { if (gesture.current?.id === e.pointerId) cancel(); }}
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (!suppressClick.current || e.detail === 0) onSelectCue(cue, idx);
+                        suppressClick.current = false;
+                      }}
+                    >
+                      <span className="block truncate px-2">{label}</span>
+                      {editable && <>
+                        <span data-edge="start" title="Drag to change start time" />
+                        <span data-edge="end" title="Drag to change end time" />
+                      </>}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
 
             {/* A1: Khmer Voiceover Track */}
             <div className="h-7 border-b border-[#232730] relative">
               {cues.map((cue, idx) => {
                 if (!(cue.translatedText || '').trim()) return null;
-                const left = ((cue.startMs || 0) / 1000) * pxPerSec;
-                const width = Math.max(10, (((cue.endMs || 0) - (cue.startMs || 0)) / 1000) * pxPerSec);
                 return (
                   <div
                     key={`vo-${idx}`}
-                    style={{ left: `${left}px`, width: `${width}px` }}
+                    style={geometry(cue, idx)}
                     className="absolute top-1.5 h-4 rounded-sm bg-violet-500/25 border border-violet-400/35"
                     title={`Voice segment #${idx + 1}${cue.speakerId ? ` (${cue.speakerId})` : ''}`}
                   />
