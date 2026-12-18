@@ -1,4 +1,5 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { atomicWrite } from '../jobs/checkpoints';
+import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserService } from '../browser/browser.service';
@@ -30,6 +31,10 @@ export interface PoolAccount {
   lastActive: string;
   isPrimary?: boolean;
   sharedChrome?: boolean;
+  switchPending?: boolean;
+  switchRevision?: number;
+  connected?: boolean;
+  busy?: boolean;
   googleAccountIndex?: number;
   debugPort: number;
   profileDir: string;
@@ -281,7 +286,13 @@ export class AccountsService {
       this.saveAccounts(accounts);
     }
 
-    const readyCount = accounts.filter((a) => a.status === 'ready').length;
+    // Connection data is transient. Never report a closed saved profile as online.
+    for (const account of accounts) {
+      if (!this.browserService?.isBrowserConnected) continue;
+      account.connected = this.browserService.isBrowserConnected(account.id);
+      account.busy = this.browserService.isAccountBusy?.(account.id) ?? false;
+    }
+    const readyCount = accounts.filter((a) => a.status === 'ready' && a.connected !== false && !a.switchPending).length;
     const activeRequests = accounts.reduce((acc, a) => acc + (a.inFlight || 0), 0);
     const totalServed = accounts.reduce((acc, a) => acc + (a.requestsServed || 0), 0);
     const cooldownCount = accounts.filter((a) => a.status === 'cooldown').length;
@@ -450,6 +461,7 @@ export class AccountsService {
         if ((info && info.email) || (provider === 'chatgpt' && status?.status === 'ready')) {
           const summary = await this.getPoolSummary();
           const target = summary.accounts.find((a) => a.id === accountId);
+          if (target?.switchPending) { clearInterval(interval); return; }
           if (target) {
             const duplicateGeminiOwner =
               provider !== 'chatgpt' && info?.email
@@ -484,6 +496,43 @@ export class AccountsService {
     }, 4000);
   }
 
+  private readonly openingTabs = new Set<string>();
+
+  async openChatGptTab(id: string) {
+    if (!this.browserService || this.openingTabs.has(id)) throw new ConflictException('Chrome is unavailable or opening a tab.');
+    this.openingTabs.add(id);
+    try {
+      const { accounts } = await this.getPoolSummary();
+      const target = accounts.find(a => a.id === id && a.provider === 'chatgpt');
+      if (!target) throw new ConflictException('Choose an existing ChatGPT profile.');
+      const ctrl = this.browserService.getController(id);
+      if (!ctrl || ctrl.provider !== 'chatgpt' || !target.connected)
+        throw new ConflictException('Open this ChatGPT profile first.');
+      if (target.busy || ctrl.queue?.length || ctrl.isLaunching)
+        throw new ConflictException('Wait for the current QA task to finish.');
+      // Exclude this profile from routing before the active identity can change.
+      target.status = 'cooldown';
+      target.switchPending = true;
+      target.switchRevision = (target.switchRevision || 0) + 1;
+      target.lastActive = 'Verify the active ChatGPT account';
+      target.plan = target.tier = 'UNKNOWN';
+      target.planLabel = 'Awaiting verification';
+      target.planVerified = false;
+      target.availableModels = [];
+      target.model = 'Unavailable';
+      this.saveAccounts(accounts, id);
+      this.browserService.invalidateAccountCache(id);
+      try {
+        await ctrl.openAccountTab();
+      } catch {
+        throw new ConflictException('Could not open the new tab. Check Chrome and verify the active account to resume QA.');
+      }
+      return { id, switchPending: true };
+    } finally {
+      this.openingTabs.delete(id);
+    }
+  }
+
   async launchAccountBrowser(id: string) {
     const summary = await this.getPoolSummary();
     const target = summary.accounts.find((a) => a.id === id);
@@ -492,6 +541,7 @@ export class AccountsService {
     if (this.browserService) {
       target.lastActive = 'Opening Chrome...';
       const res = await this.browserService.launchBrowserForAccount(target);
+      if (target.switchPending) return target;
       target.status = res.status === 'ready' ? 'ready' : 'login_required';
       target.lastActive = res.status === 'ready' ? 'Active now' : 'Waiting for sign-in';
       if (res.status === 'ready') {
@@ -513,7 +563,7 @@ export class AccountsService {
    * Automatically detect live subscription plan & unlocked models for a specific account's Chrome session.
    */
   async detectAccountLive(target: PoolAccount): Promise<void> {
-    if (!this.browserService) return;
+    if (!this.browserService || target.switchPending) return;
     const ctrl = this.browserService.getOrCreateController(
       target.id,
       target.debugPort || 9223,
@@ -624,6 +674,7 @@ export class AccountsService {
   }
 
   async checkAccountAuth(id: string) {
+    if (this.openingTabs.has(id)) throw new ConflictException('Wait for the new tab to open.');
     const summary = await this.getPoolSummary();
     const target = summary.accounts.find((a) => a.id === id);
     if (!target) return null;
@@ -637,6 +688,15 @@ export class AccountsService {
         target.googleAccountIndex || 0
       );
 
+      const switching = target.switchPending;
+      if (switching) {
+        if (status?.status !== 'ready' || !info?.email)
+          throw new ConflictException('Sign in and open your ChatGPT profile menu, then verify again.');
+        if (summary.accounts.some(a => a.id !== id && a.provider === 'chatgpt' && a.email.toLowerCase() === info.email.toLowerCase()))
+          throw new ConflictException('That ChatGPT account already has a QA profile. Select a different account.');
+        delete target.switchPending;
+        delete target.name;
+      }
       const duplicateGeminiOwner =
         (target.provider || 'gemini') !== 'chatgpt' && info?.email
           ? summary.accounts.find(
@@ -675,7 +735,12 @@ export class AccountsService {
         target.status = 'disconnected';
         target.lastActive = 'Chrome closed';
       }
-      this.saveAccounts(summary.accounts);
+      if (switching) {
+        if (target.status !== 'ready') throw new ConflictException('Sign in and verify the account again.');
+        target.switchRevision++;
+        this.saveAccounts(summary.accounts, id);
+        this.browserService.clearAccountFailed(id);
+      } else this.saveAccounts(summary.accounts);
       return { account: target, status, info };
     }
 
@@ -686,6 +751,7 @@ export class AccountsService {
     const summary = await this.getPoolSummary();
     const target = summary.accounts.find((a) => a.id === id);
     if (!target) return null;
+    if (target.switchPending) throw new ConflictException('Verify the new ChatGPT tab before resuming.');
     target.status = target.status === 'ready' ? 'cooldown' : 'ready';
     this.saveAccounts(summary.accounts);
     return target;
@@ -699,13 +765,24 @@ export class AccountsService {
       await this.browserService.closeBrowserForAccount(id);
     }
     // Never delete existing Chrome profile data on disk — preserve user sessions for safe recovery.
-    this.saveAccounts(filtered);
+    this.saveAccounts(filtered, undefined, id);
     return { ok: true, remaining: filtered.length };
   }
 
-  private saveAccounts(accounts: PoolAccount[]) {
-    try {
-      fs.writeFileSync(this.storagePath, JSON.stringify(accounts, null, 2), 'utf8');
-    } catch (_) {}
+  private saveAccounts(accounts: PoolAccount[], switchingId?: string, deletedId?: string) {
+    // Ignore stale detection results from before a profile switch.
+    const saved: PoolAccount[] = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
+    const rows = accounts.map(({connected, busy, ...row}) => {
+      const prior = saved.find(a => a.id === row.id);
+      if (row.id === switchingId) {
+        if (!prior || (prior.switchRevision || 0) + 1 !== row.switchRevision)
+          throw new ConflictException('Profile changed. Refresh accounts and try again.');
+      } else if (prior && (prior.switchPending || prior.switchRevision !== row.switchRevision)) return prior;
+      return row;
+    });
+    for (const previous of saved) {
+      if (previous.id !== deletedId && !rows.some(a => a.id === previous.id)) rows.push(previous);
+    }
+    atomicWrite(this.storagePath, JSON.stringify(rows, null, 2));
   }
 }

@@ -248,7 +248,7 @@ function EmployeeDesk({
   const isCompleted = status === 'COMPLETED' && !isUnavailableOrError;
   const isSleeping = !isWorking && !isUnavailableOrError;
 
-  const accentHex = isOfflineOrError
+  const accentHex = derivedStatus === 'OFFLINE' ? '#64748b' : isOfflineOrError
     ? '#ef4444'
     : isWaitingAttention
     ? '#f59e0b'
@@ -262,7 +262,7 @@ function EmployeeDesk({
     ? '#a855f7'
     : '#f59e0b';
 
-  const cardRing = isOfflineOrError
+  const cardRing = derivedStatus === 'OFFLINE' ? 'border-slate-700/50' : isOfflineOrError
     ? 'border-red-500/40'
     : isWaitingAttention
     ? 'border-amber-500/40'
@@ -316,7 +316,7 @@ function EmployeeDesk({
       : derivedStatus === 'OFFLINE'
       ? {
           label: 'OFFLINE',
-          cls: 'bg-red-500/15 text-red-300 border-red-500/35'
+          cls: 'bg-slate-500/10 text-slate-300 border-slate-500/30'
         }
       : derivedStatus === 'WAITING_FOR_SIGN_IN'
       ? {
@@ -383,7 +383,7 @@ function EmployeeDesk({
       <motion.div
         aria-hidden="true"
         className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-56 h-32 rounded-full blur-3xl"
-        style={{ backgroundColor: accentHex }}
+        style={{ backgroundColor: isWorking ? accentHex : 'transparent' }}
         animate={isWorking ? { opacity: [0.14, 0.3, 0.14] } : { opacity: 0.04 }}
         transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
       />
@@ -455,7 +455,7 @@ function EmployeeDesk({
 
         <svg
           viewBox="0 0 360 185"
-          className={`w-full ${compact ? 'h-[135px]' : 'h-[160px]'} select-none`}
+          className={`w-full ${derivedStatus === 'OFFLINE' ? 'hidden' : compact ? 'h-[105px]' : 'h-[135px]'} select-none`}
           role="img"
           aria-label={`${displayName} ${isWorking ? 'working' : 'sleeping'} at desk`}
         >
@@ -1260,7 +1260,7 @@ export function WorkforceOfficeScene({
             ? 'Stage 3 active — ChatGPT polishing final QA...'
             : anyTranslatorCompleted
             ? 'Drafts ready — click "Review Drafts" to run QA'
-            : 'All employees sleeping — ready for next episode'}
+            : 'No active batch'}
         </span>
       </div>
 
@@ -1268,14 +1268,14 @@ export function WorkforceOfficeScene({
       <div className="rounded-2xl bg-[#090b10] border border-[#1d2230] p-3.5">
         <div className="flex items-center justify-between mb-3 px-1">
           <span className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500">
-            Studio Floorplan · 3 Department Rooms
+            Studio rooms
           </span>
           <span className="text-[10px] text-zinc-500">
-            Room 101 → Room 102 → Room 103
+            Room 101 → 102 → 103
           </span>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-[1fr_auto_1fr_auto_1fr] gap-3 items-stretch">
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-stretch">
           {/* ROOM 101: Translation Room (Gemini Free Translators) */}
           <StudioRoom
             roomNumber="ROOM 101"
@@ -1479,6 +1479,7 @@ export function WorkforceOfficeScene({
             }
             totalCount={Math.max(1, gptList.length)}
           >
+            <a href="/accounts#chatgpt" className="flex justify-center gap-2 items-center rounded-lg text-xs py-2 text-teal-300 border border-dashed border-teal-400/30 hover:bg-teal-400/10">+ Add or switch ChatGPT account</a>
             {gptList.length > 0 ? (
               gptList.map((cg, idx) => (
                 <EmployeeDesk

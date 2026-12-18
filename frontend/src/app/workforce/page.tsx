@@ -310,25 +310,26 @@ export default function WorkforcePage() {
   return (
     <div className="min-h-screen bg-[#0b0d11] text-zinc-100 flex flex-col font-sans">
       {/* Studio Top Bar */}
-      <header className="h-11 px-4 border-b border-[#232732] bg-[#12141a] flex items-center justify-between gap-3 sticky top-0 z-30">
+      <header className="min-h-14 flex-wrap py-2 px-4 border-b border-[#232732] bg-[#12141a] flex items-center justify-between gap-3 sticky top-0 z-30">
         <div className="flex items-center gap-3 min-w-0">
           <Link href="/" className="flex items-center gap-2 flex-shrink-0">
-            <img src="/logo.svg" alt="Donghua Studio" className="w-6 h-6 rounded" />
+            <img src="/logo.svg" alt="Khmer Studio" className="w-6 h-6 rounded" />
             <span className="text-[13px] font-semibold tracking-tight text-zinc-100 hidden sm:inline">
-              Donghua Studio
+              Khmer Studio
             </span>
           </Link>
 
           <div className="h-4 w-px bg-[#2a2e37]" />
 
-          <nav className="flex items-center gap-1 text-xs">
+          <nav className="flex flex-wrap items-center gap-1 text-xs">
             <Link
               href="/"
               className="px-2.5 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
             >
               Workspace
             </Link>
-            <span className="px-2.5 py-1 rounded bg-[#232730] text-amber-300 font-medium inline-flex items-center gap-1.5">
+            <Link href="/projects" className="px-2 py-1 text-zinc-400 hover:text-white">Projects</Link>
+            <span className="px-2.5 py-1.5 rounded-md bg-teal-400/10 text-teal-300 font-medium inline-flex items-center gap-1.5">
               <Bot className="w-3.5 h-3.5" />
               AI Workforce
             </span>
@@ -374,8 +375,8 @@ export default function WorkforcePage() {
         {/* Top Action & Job Selector Bar */}
         <section className="rounded-xl bg-[#12141a] border border-[#232732] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
-              AI Workforce Studio Floor
+            <h1 className="text-xl font-semibold text-zinc-100 flex flex-wrap items-center gap-2">
+              AI Workforce
               {jobState?.approvalStatus && (
                 <span className="text-[11px] px-2 py-0.5 rounded bg-[#1b1f29] border border-[#2a2e37] text-zinc-300 capitalize font-normal">
                   {jobState.approvalStatus.replace(/_/g, ' ')}
@@ -383,7 +384,8 @@ export default function WorkforcePage() {
               )}
             </h1>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Automatic Gemini account &amp; capability detection — both employees configure themselves from your live signed-in session.
+              Gemini translation, semantic review and final Khmer QA.{' '}
+              <Link className="text-teal-300 hover:underline" href="/accounts#chatgpt">Manage ChatGPT tabs →</Link>
             </p>
           </div>
 
@@ -392,7 +394,7 @@ export default function WorkforcePage() {
               aria-label="Select episode job"
               value={selectedJobId}
               onChange={(e) => setSelectedJobId(e.target.value)}
-              className="h-8 min-w-[200px] rounded-md bg-[#181b23] border border-[#2a2e37] px-2.5 text-xs text-zinc-200"
+              className="h-8 max-w-full min-w-0 sm:min-w-[200px] rounded-md bg-[#181b23] border border-[#2a2e37] px-2.5 text-xs text-zinc-200"
             >
               {jobs.length === 0 ? (
                 <option value="">No loaded episodes yet</option>
@@ -411,7 +413,7 @@ export default function WorkforcePage() {
                   type="button"
                   onClick={() => handleJobAction('start', { batchSize: 20 })}
                   disabled={!selectedJobId || cuesCount === 0 || busy}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs disabled:opacity-40 transition-colors"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-teal-300 hover:bg-teal-200 text-black font-semibold text-xs disabled:opacity-40 transition-colors"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   Run Full Pipeline

@@ -29,6 +29,11 @@ export class AccountsController {
     return await this.accountsService.launchNewAccount(body);
   }
 
+  @Post(':id/chatgpt-tab')
+  openChatGptTab(@Param('id') id: string) {
+    return this.accountsService.openChatGptTab(validateAccountId(id));
+  }
+
   @Post(':id/launch')
   async launchAccountBrowser(@Param('id') id: string) {
     return await this.accountsService.launchAccountBrowser(validateAccountId(id));

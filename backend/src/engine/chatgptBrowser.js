@@ -299,14 +299,34 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     return super.clearQueue(reason);
   }
 
-  async findOrCreateChatGptTab() {
-    const targets = await this.fetchJson(`http://127.0.0.1:${this.debugPort}/json/list`);
+  async openAccountTab() {
+    if (this.isProcessingQueue || this.queue.length || this.status === 'busy' || this.isLaunching)
+      throw new Error('Wait for the current ChatGPT task to finish.');
+    const previous = this.page;
+    const page = await this.findOrCreateChatGptTab(true);
+    this.page = page;
+    // Detach the old controller without closing the user's previous conversation.
+    previous?.ws?.close();
+    this.observedModel = null;
+    this.observedPlan = 'UNKNOWN';
+    this.observedPlanLabel = 'Unknown';
+    this.observedPlanVerified = false;
+    this.observedModelDetectionStatus = 'UNKNOWN';
+    this.observedAccountKey = null;
+    this.setStatus('login_required', 'Verify the active ChatGPT account in Accounts');
+    await page.bringToFront();
+  }
+
+  async findOrCreateChatGptTab(fresh = false) {
+    const targets = fresh ? [] : await this.fetchJson(`http://127.0.0.1:${this.debugPort}/json/list`);
     const pages = (targets || []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
 
     // Never reuse a Gemini or unrelated tab on a shared Chrome port — only match ChatGPT/OpenAI or open a new tab
-    let target =
-      pages.find((t) => (t.url || '').includes('chatgpt.com')) ||
-      pages.find((t) => (t.url || '').includes('auth.openai.com'));
+    const matchesSite = (tab, origin) => {
+      try { return new URL(tab.url).origin === origin; } catch { return false; }
+    };
+    let target = pages.find(t => matchesSite(t, 'https://chatgpt.com')) ||
+      pages.find(t => matchesSite(t, 'https://auth.openai.com'));
 
     if (!target) {
       target = await new Promise((resolve, reject) => {
@@ -325,6 +345,7 @@ class ChatGPTBrowserController extends GeminiBrowserController {
             });
           }
         );
+        req.setTimeout(8000, () => req.destroy(new Error('Chrome tab creation timed out')));
         req.on('error', reject);
         req.end();
       });

@@ -4,7 +4,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const suites = {
-  studio: 'test_studio_v2.ts', parser: 'test_parser.js', chatgpt: 'workforce-chatgpt.test.js',
+  tabs: 'test_account_tabs.ts', studio: 'test_studio_v2.ts', parser: 'test_parser.js', chatgpt: 'workforce-chatgpt.test.js',
   'status-sync': 'workforce-status-sync.test.js', qa: 'test_security_and_qa.ts',
   phase1: 'test_phase1_security.ts', phase2: 'test_phase2_cue_validation.ts',
   phase4: 'test_phase4_router_ws_chatgpt.ts', phase6: 'test_phase6_low_priority.ts',

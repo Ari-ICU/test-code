@@ -1010,3 +1010,27 @@ test('Automatic Pro reviewer detection: verified Google AI Pro auto-selects deep
     cleanup();
   }
 });
+
+test('Room 103 keeps a switching profile paused despite a ready runtime record', async () => {
+  const {wf, controllers, cleanup} = createSyncHarness();
+  try {
+    const accountId = 'acc_chatgpt_switch';
+    controllers.set(accountId, {connected:true, provider:'chatgpt', debugPort:9235});
+    await wf.syncChatGptAccount(accountId, {
+      accountId, debugPort:9235, signedIn:true, sessionExpired:false, plan:'FREE',
+      planVerified:true, sessionHealth:'healthy', lastCheckedAt:new Date().toISOString()
+    });
+    const dir = path.join(wf.rootDir, 'backend', 'data');
+    fs.mkdirSync(dir, {recursive:true});
+    fs.writeFileSync(path.join(dir,'accounts.json'),JSON.stringify([{
+      id:accountId, provider:'chatgpt', debugPort:9235, status:'cooldown', switchPending:true
+    }]));
+    const reviewers = wf.getSnapshot().chatgptReviewers.filter(row=>row.accountId===accountId);
+    assert.equal(reviewers.length,1);
+    assert.equal(reviewers[0].ready,false);
+    assert.equal(reviewers[0].derivedStatus,'WAITING_FOR_SIGN_IN');
+    assert.match(reviewers[0].statusReason,/Verify/);
+  } finally {
+    cleanup();
+  }
+});

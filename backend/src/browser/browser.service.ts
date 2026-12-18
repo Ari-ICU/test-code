@@ -309,6 +309,7 @@ export class BrowserService {
     for (const [id, ctrl] of this.controllers.entries()) {
       const accMeta = accountsList.find((a) => a.id === id);
       const isPaused =
+        accMeta?.switchPending ||
         accMeta?.status === 'cooldown' ||
         accMeta?.status === 'error' ||
         accMeta?.status === 'login_required' ||

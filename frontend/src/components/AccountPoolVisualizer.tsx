@@ -2,9 +2,11 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { motion, AnimatePresence } from 'framer-motion';
+
 import {
-  Film,
+  Sparkles,
+  Layers,
+  PanelsTopLeft,
   Plus,
   RefreshCw,
   X,
@@ -12,7 +14,7 @@ import {
   Pause,
   Play,
   Globe,
-  AlertCircle
+  Bot
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { accountsService } from '@/services';
@@ -28,7 +30,13 @@ export interface PoolAccount {
   inFlight: number;
   model: string;
   tier: 'FREE' | 'PLUS' | 'PRO' | 'ULTRA' | 'WORKSPACE' | 'UNKNOWN';
-  plan?: 'FREE' | 'GOOGLE_AI_PLUS' | 'GOOGLE_AI_PRO' | 'GOOGLE_AI_ULTRA' | 'WORKSPACE_OR_ORGANIZATION' | 'UNKNOWN';
+  plan?:
+    | 'FREE'
+    | 'GOOGLE_AI_PLUS'
+    | 'GOOGLE_AI_PRO'
+    | 'GOOGLE_AI_ULTRA'
+    | 'WORKSPACE_OR_ORGANIZATION'
+    | 'UNKNOWN';
   planLabel?: string;
   planVerified?: boolean;
   availableModels?: string[];
@@ -38,6 +46,9 @@ export interface PoolAccount {
   lastActive: string;
   isPrimary?: boolean;
   sharedChrome?: boolean;
+  connected?: boolean;
+  busy?: boolean;
+  switchPending?: boolean;
   googleAccountIndex?: number;
   debugPort?: number;
   profileDir?: string;
@@ -83,439 +94,417 @@ function formatLatency(ms?: number) {
   return `${Math.round(ms)}ms`;
 }
 
-export default function AccountPoolVisualizer() {
-  const [data, setData] = useState<PoolSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isLaunchingChrome, setIsLaunchingChrome] = useState(false);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [detectingAll, setDetectingAll] = useState(false);
-  const autoDetectedRef = React.useRef(false);
+type Provider = 'gemini' | 'chatgpt';
+const labels = {
+  cooldown: 'Paused',
+  error: 'Error',
+  login_required: 'Sign in',
+  ready: 'Ready',
+  in_flight: 'Working',
+  disconnected: 'Offline'
+};
+export function displayStatus(a: PoolAccount) {
+  if (a.switchPending) return 'Verify account';
+  if (a.status === 'cooldown' || a.status === 'error') return labels[a.status];
+  if (a.connected === false) return 'Offline';
+  if (a.busy) return 'Working';
+  return labels[a.status] || 'Unknown';
+}
 
-  const fetchPoolData = async () => {
-    try {
-      const json = await accountsService.getPool<PoolSummary>();
-      setData(json);
-      const needsDetect =
-        !autoDetectedRef.current &&
-        Array.isArray(json?.accounts) &&
-        json.accounts.some((a) => !a.lastDetectedAt || a.model === 'Detecting...' || a.model === 'Unavailable');
-      if (needsDetect) {
-        autoDetectedRef.current = true;
-        setDetectingAll(true);
-        accountsService
-          .detectAll<PoolSummary>()
-          .then((updated) => {
-            if (updated) setData(updated);
-          })
-          .catch(() => {})
-          .finally(() => setDetectingAll(false));
-      }
-    } catch (_) {
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchPoolData();
-    const interval = setInterval(fetchPoolData, 5000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const handleLaunchNewChrome = async (provider: 'gemini' | 'chatgpt' = 'gemini') => {
-    setIsLaunchingChrome(true);
-    setActionMessage(
-      provider === 'chatgpt'
-        ? 'Opening ChatGPT Free tab in Chrome…'
-        : 'Opening new Gemini account tab in Chrome…'
-    );
-    try {
-      const acc = await accountsService.launchNew({ provider });
-      setActionMessage(
-        provider === 'chatgpt'
-          ? `Opened ChatGPT tab in Chrome :${acc.debugPort}. Sign in to ChatGPT (Reviewer QA only).`
-          : `Opened Gemini /u/${acc.googleAccountIndex ?? 0} tab in Chrome :${acc.debugPort}. Use "Add another account" in Google if needed.`
-      );
-      await fetchPoolData();
-    } catch (err: any) {
-      setActionMessage(`Failed to open tab: ${err.message}`);
-    } finally {
-      setIsLaunchingChrome(false);
-    }
-  };
-
-  const handleLaunchAccountChrome = async (accountId: string) => {
-    try {
-      setActionMessage('Bringing Chrome window to front…');
-      await accountsService.launchBrowser(accountId);
-      await fetchPoolData();
-      setTimeout(() => setActionMessage(null), 3500);
-    } catch (_) {}
-  };
-
-  const handleCheckAccountAuth = async (accountId: string) => {
-    try {
-      setActionMessage('Verifying Google session…');
-      const json = await accountsService.checkAuth(accountId);
-      if (json.info?.email) {
-        setActionMessage(`Verified: ${json.info.email}`);
-      } else if (json.status?.status === 'ready') {
-        setActionMessage('Session is active and ready.');
-      } else {
-        setActionMessage('Sign-in required inside the opened Chrome window.');
-      }
-      await fetchPoolData();
-      setTimeout(() => setActionMessage(null), 4500);
-    } catch (_) {}
-  };
-
-  const handleToggleStatus = async (id: string) => {
-    try {
-      await accountsService.toggleStatus(id);
-      await fetchPoolData();
-    } catch (_) {}
-  };
-
-  const confirmDeleteAccount = async () => {
-    if (!confirmDeleteId) return;
-    const id = confirmDeleteId;
-    setConfirmDeleteId(null);
-    try {
-      await accountsService.deleteAccount(id);
-      await fetchPoolData();
-    } catch (_) {}
-  };
-
-  const accounts = data?.accounts || [];
-  const core = data?.core || {
-    name: 'Core',
-    status: 'ready',
-    message: 'all accounts ready',
-    activeRequests: 0,
-    totalServed: 0,
-    readyCount: accounts.length,
-    poolCount: accounts.length,
-    cooldownCount: 0,
-    errorCount: 0,
-    mode: 'Round-Robin'
-  };
-
+export function AccountGroup({
+  provider,
+  accounts,
+  pending,
+  run
+}: {
+  provider: Provider;
+  accounts: PoolAccount[];
+  pending: boolean;
+  run: (task: () => Promise<string>) => void;
+}) {
+  const [remove, setRemovalId] = useState('');
+  const gpt = provider === 'chatgpt';
+  const Icon = gpt ? Bot : Sparkles;
+  const title = gpt ? 'ChatGPT' : 'Gemini';
+  const color = gpt ? 'text-teal-300 bg-teal-400/10' : 'text-violet-300 bg-violet-400/10';
+  const ready = accounts.filter((a) => ['Ready', 'Working'].includes(displayStatus(a))).length;
   return (
-    <div className="min-h-screen bg-[#08090c] text-zinc-100 flex flex-col font-sans">
-      {/* Minimalist Top Bar (Matches Translate Studio) */}
-      <header className="h-14 border-b border-white/[0.06] bg-[#08090c]/85 backdrop-blur-xl sticky top-0 z-40 px-5 sm:px-8 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-6">
-          <Link href="/" className="flex items-center gap-2.5">
-            <img src="/logo.svg" alt="Studio" className="w-7 h-7 rounded-lg" />
-            <span className="text-sm font-semibold tracking-tight text-white">Studio</span>
-          </Link>
-
-          <nav className="flex items-center gap-1 text-xs">
-            <Link
-              href="/"
-              className="px-2.5 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] transition-colors"
-            >
-              Translate
-            </Link>
-            <Link
-              href="/workforce"
-              className="px-2.5 py-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] transition-colors"
-            >
-              AI Workforce
-            </Link>
-            <span className="px-2.5 py-1 rounded-md bg-white/[0.08] text-white font-medium">
-              Accounts
+    <section
+      id={provider}
+      className="rounded-2xl border border-white/10 bg-[#12151b] overflow-hidden scroll-mt-16"
+    >
+      <div className="flex items-center flex-wrap gap-3 px-4 sm:px-6 py-4 border-b border-white/[.07]">
+        <span className={'rounded-xl p-2.5 ' + color}>
+          <Icon size={19} />
+        </span>
+        <div className="flex-1 min-w-[160px]">
+          <h2 className="font-semibold text-base">
+            {title}{' '}
+            <span className="ml-2 text-xs font-normal text-zinc-400">
+              {ready} / {accounts.length} online
             </span>
-          </nav>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.07] text-[11px] text-zinc-300">
-            <span className={`w-1.5 h-1.5 rounded-full ${core.readyCount > 0 ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
-            <span>
-              {core.readyCount} / {core.poolCount} ready
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={fetchPoolData}
-            className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
-            title="Refresh accounts"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-
-          <Button
-            size="sm"
-            onClick={() => handleLaunchNewChrome('chatgpt')}
-            disabled={isLaunchingChrome}
-            className="h-8 px-3 text-xs gap-1.5 bg-teal-500/15 text-teal-200 border border-teal-500/35 hover:bg-teal-500/25 rounded-lg font-medium"
-            title="Add a ChatGPT Free Chrome session dedicated to Reviewer QA only"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add ChatGPT (QA)
-          </Button>
-
-          <Button
-            size="sm"
-            onClick={() => handleLaunchNewChrome('gemini')}
-            disabled={isLaunchingChrome}
-            className="h-8 px-3.5 text-xs gap-1.5 bg-white text-black hover:bg-zinc-200 rounded-lg font-medium"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {isLaunchingChrome ? 'Opening…' : 'Add Gemini'}
-          </Button>
-        </div>
-      </header>
-
-      {/* Subtle Toast-style Status Strip */}
-      <AnimatePresence>
-        {actionMessage && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="border-b border-white/[0.06] bg-white/[0.03] px-5 sm:px-8 py-2 text-xs text-zinc-300 flex items-center justify-between"
-          >
-            <span>{actionMessage}</span>
-            <button
-              type="button"
-              onClick={() => setActionMessage(null)}
-              className="text-zinc-500 hover:text-zinc-200 p-0.5"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <main className="flex-1 w-full max-w-[1000px] mx-auto px-4 sm:px-8 py-8 flex flex-col gap-6">
-        {/* Page Heading */}
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-white">Accounts</h1>
-          <p className="text-xs text-zinc-500 mt-1">
-            All Gemini (/u/0, /u/1, /u/2…) and ChatGPT QA sessions run as tabs inside one shared Chrome window.
+          </h2>
+          <p className="text-xs text-zinc-400">
+            {gpt ? 'Room 103 · Final Khmer review' : 'Rooms 101 & 102 · Translation and semantic review'}
           </p>
         </div>
-
-        {/* Unified Calm Metric Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 rounded-2xl border border-white/[0.08] bg-[#101216] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06] overflow-hidden">
-          <div className="px-5 py-4">
-            <span className="text-[11px] text-zinc-500 block">Online</span>
-            <span className="text-lg font-semibold text-white font-mono mt-1 block">
-              {core.readyCount} <span className="text-xs font-normal text-zinc-500">/ {core.poolCount}</span>
-            </span>
-          </div>
-          <div className="px-5 py-4">
-            <span className="text-[11px] text-zinc-500 block">In-Flight</span>
-            <span className="text-lg font-semibold text-white font-mono mt-1 block">
-              {core.activeRequests || 0}
-            </span>
-          </div>
-          <div className="px-5 py-4">
-            <span className="text-[11px] text-zinc-500 block">Served</span>
-            <span className="text-lg font-semibold text-white font-mono mt-1 block">
-              {core.totalServed || 0}
-            </span>
-          </div>
-          <div className="px-5 py-4">
-            <span className="text-[11px] text-zinc-500 block">Routing</span>
-            <span className="text-sm font-medium text-zinc-200 mt-1.5 block">
-              Round-Robin
-            </span>
-          </div>
-        </div>
-
-        {/* Clean Account Rows */}
-        <div className="rounded-2xl border border-white/[0.08] bg-[#101216] overflow-hidden divide-y divide-white/[0.05]">
-          {accounts.map((acc) => {
-            const isFlight = acc.status === 'in_flight' || (acc.inFlight || 0) > 0;
-            const isReady = acc.status === 'ready';
-            const isLoginReq = acc.status === 'login_required';
-
-            const dotClass = isFlight
-              ? 'bg-blue-400 animate-pulse'
-              : isReady
-              ? 'bg-emerald-400'
-              : isLoginReq
-              ? 'bg-amber-400 animate-pulse'
-              : 'bg-zinc-600';
-
-            return (
-              <div
-                key={acc.id}
-                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
-              >
-                {/* Left: Identity & Status */}
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="relative w-9 h-9 rounded-full bg-white/[0.06] flex items-center justify-center text-xs font-semibold text-zinc-200 flex-shrink-0">
-                    {acc.email.charAt(0).toUpperCase()}
-                    <span
-                      className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#101216] ${dotClass}`}
-                    />
-                  </div>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={pending}
+          className={color}
+          onClick={() =>
+            run(async () => {
+              const a = await accountsService.launchNew({ provider });
+              if (a.status === 'error') throw Error('Chrome could not start. Use Open to retry.');
+              return gpt
+                ? 'New Chrome profile opened. Sign in to ChatGPT and select Verify.'
+                : 'Sign in to Google in the new Gemini tab, then select Verify.';
+            })
+          }
+        >
+          <Plus size={15} />
+          {gpt ? 'New QA profile' : 'Add Gemini'}
+        </Button>
+      </div>
+      {gpt && (
+        <p className="flex gap-2 px-4 sm:px-6 py-3 text-xs leading-5 text-zinc-300 bg-teal-400/[.04]">
+          <PanelsTopLeft size={16} className="mt-0.5 text-teal-300 shrink-0" />
+          Use Add in new tab to switch between two logins in one Chrome profile. Only one is active. For
+          simultaneous QA, use New QA profile.
+        </p>
+      )}
+      {!accounts.length && <p className="p-6 text-sm text-zinc-400">No {title} profiles connected.</p>}
+      <div className="divide-y divide-white/[.07]">
+        {accounts.map((a, i) => {
+          const status = displayStatus(a);
+          const active = status === 'Ready' || status === 'Working';
+          const port = a.debugPort ? 'Chrome :' + a.debugPort : 'Chrome';
+          const model =
+            a.model && !['UNKNOWN', 'Unavailable', 'Detecting...'].includes(a.model) ? a.model : null;
+          return (
+            <article key={a.id} className="px-4 sm:px-6 py-4 hover:bg-white/[.015]">
+              <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+                <div className="flex gap-3 items-start flex-1 min-w-0">
+                  <span
+                    className={
+                      'mt-0.5 rounded-full text-xs font-mono w-9 h-9 grid place-items-center shrink-0 ' +
+                      color
+                    }
+                  >
+                    {gpt ? 'Q' : 'G'}
+                    {i + 1}
+                  </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-medium text-white truncate">
-                        {acc.email}
-                      </span>
-                      {acc.isPrimary && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400">
-                          Primary
-                        </span>
-                      )}
-                      {acc.provider === 'chatgpt' && (
-                        <span className="text-[10px] px-2 py-0.5 rounded border font-medium bg-teal-500/15 text-teal-300 border-teal-500/35">
-                          ChatGPT · Reviewer QA Only
-                        </span>
-                      )}
+                    <div className="flex items-center flex-wrap gap-2">
+                      <h3 className="font-medium text-sm break-all">
+                        {a.switchPending ? 'Confirm active account' : a.email}
+                      </h3>
+                      {a.isPrimary && <span className="text-xs text-zinc-400">Primary</span>}
                       <span
-                        className={`text-[10px] px-2 py-0.5 rounded border font-medium ${getPlanBadgeClasses(acc.plan, acc.planVerified)}`}
+                        className={
+                          'text-xs ' +
+                          (active
+                            ? 'text-emerald-300'
+                            : status === 'Offline'
+                              ? 'text-zinc-400'
+                              : 'text-amber-300')
+                        }
                       >
-                        {detectingAll && !acc.lastDetectedAt
-                          ? 'Detecting...'
-                          : `${acc.planLabel || (acc.tier === 'FREE' ? 'Free' : 'Unknown')}${acc.planVerified ? ' · Verified' : ''}`}
+                        ● {status}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 font-mono mt-1">
-                      <span>:{acc.debugPort || 9223}</span>
-                      {acc.provider !== 'chatgpt' && typeof acc.googleAccountIndex === 'number' && (
-                        <>
-                          <span>·</span>
-                          <span>/u/{acc.googleAccountIndex}</span>
-                        </>
-                      )}
-                      <span>·</span>
-                      <span className="capitalize font-sans">
-                        {acc.status.replace('_', ' ')}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs text-zinc-400">
+                      <span className="font-mono">
+                        {port}
+                        {!gpt ? ' · /u/' + (a.googleAccountIndex ?? 0) : ''}
                       </span>
-                      <span>·</span>
-                      <span>{acc.requestsServed || 0} tasks</span>
-                      <span>·</span>
-                      <span>{formatLatency(acc.latencyMs)}</span>
-                      {acc.model && acc.model !== 'Unavailable' && acc.model !== 'Detecting...' && (
-                        <>
-                          <span>·</span>
-                          <span className="font-sans text-zinc-300">Active: {acc.model}</span>
-                        </>
+                      {!a.switchPending && (
+                        <span
+                          className={
+                            'text-[11px] border rounded-md px-1.5 py-0.5 ' +
+                            getPlanBadgeClasses(a.plan, a.planVerified)
+                          }
+                        >
+                          {a.planLabel || a.tier}
+                          {a.planVerified ? (active ? ' · Verified' : ' · Last seen') : ''}
+                        </span>
                       )}
+                      <span>{a.requestsServed || 0} tasks</span>
+                      <span>{formatLatency(a.latencyMs)}</span>
+                      {model && <span>{model}</span>}
                     </div>
-                    {Array.isArray(acc.availableModels) && acc.availableModels.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 mt-1.5">
-                        {acc.availableModels.map((mName) => (
-                          <span
-                            key={mName}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-zinc-300"
-                          >
-                            {mName}
-                          </span>
-                        ))}
-                      </div>
+                    {!!a.availableModels?.length && (
+                      <details className="mt-1.5 text-xs text-zinc-400">
+                        <summary className="cursor-pointer">
+                          {a.availableModels.length} available models
+                        </summary>
+                        <p className="mt-1 break-words">{a.availableModels.join(' · ')}</p>
+                      </details>
                     )}
                   </div>
                 </div>
-
-                {/* Right: Quiet Action Controls */}
-                <div className="flex items-center gap-1.5 flex-shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleLaunchAccountChrome(acc.id)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.08] transition-colors"
-                    title="Bring Chrome window to front"
-                  >
-                    <Globe className="w-3.5 h-3.5 text-zinc-400" />
-                    Open
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCheckAccountAuth(acc.id)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] border border-white/[0.06] transition-colors"
-                    title="Verify Google sign-in"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Verify
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStatus(acc.id)}
-                    className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors"
-                    title={acc.status === 'ready' ? 'Pause account' : 'Resume account'}
-                  >
-                    {acc.status === 'ready' ? (
-                      <Pause className="w-3.5 h-3.5" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 text-emerald-400" />
-                    )}
-                  </button>
-                  {!acc.isPrimary && (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(acc.id)}
-                      className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-red-400 hover:bg-white/[0.05] transition-colors"
-                      title="Remove account"
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {gpt && !a.switchPending && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-teal-300 border-teal-400/25"
+                      disabled={pending || a.busy}
+                      onClick={() =>
+                        run(async () => {
+                          if (a.connected === false) await accountsService.launchBrowser(a.id);
+                          await accountsService.openChatGptTab(a.id);
+                          return (
+                            'New tab opened in ' +
+                            port +
+                            '. Use the ChatGPT profile menu to add or switch accounts.'
+                          );
+                        })
+                      }
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      <PanelsTopLeft size={14} />
+                      Add in new tab
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={pending}
+                    onClick={() =>
+                      run(async () => {
+                        await accountsService.launchBrowser(a.id);
+                        return port + ' opened.';
+                      })
+                    }
+                  >
+                    <Globe size={14} />
+                    Open
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={a.switchPending ? 'success' : 'secondary'}
+                    disabled={pending || a.busy}
+                    onClick={() =>
+                      run(async () => {
+                        const result = await accountsService.checkAuth(a.id);
+                        return result?.status?.status === 'ready'
+                          ? 'Verified ' + (result.info?.email || title)
+                          : 'Check sign-in in ' + port + ' and verify again.';
+                      })
+                    }
+                  >
+                    <RefreshCw size={13} />
+                    Verify
+                  </Button>
+                  {!a.switchPending && ['ready', 'cooldown'].includes(a.status) && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title={a.status === 'ready' ? 'Pause' : 'Resume'}
+                      disabled={pending}
+                      onClick={() =>
+                        run(async () => {
+                          await accountsService.toggleStatus(a.id);
+                          return a.status === 'ready' ? 'Profile paused.' : 'Profile resumed.';
+                        })
+                      }
+                    >
+                      {a.status === 'ready' ? <Pause size={14} /> : <Play size={14} />}
+                    </Button>
+                  )}
+                  {!a.isPrimary && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Remove profile"
+                      disabled={pending || a.busy}
+                      onClick={() => setRemovalId(a.id)}
+                    >
+                      <Trash2 size={14} />
+                    </Button>
                   )}
                 </div>
               </div>
-            );
-          })}
+              {a.switchPending && (
+                <p className="mt-3 text-xs leading-5 text-amber-200">
+                  QA paused. In ChatGPT, open your profile menu and choose Add account or switch accounts.
+                  After sign-in, select Verify here to resume QA with the active login.
+                </p>
+              )}
+              {remove === a.id && (
+                <div className="flex items-center flex-wrap gap-2 mt-3 text-xs">
+                  Remove this profile from Studio and close its managed Chrome window?
+                  <Button variant="secondary" size="sm" onClick={() => setRemovalId('')}>
+                    Cancel
+                  </Button>
+                  <Button
+                    disabled={pending}
+                    size="sm"
+                    variant="destructive"
+                    onClick={() =>
+                      run(async () => {
+                        await accountsService.deleteAccount(a.id);
+                        setRemovalId('');
+                        return 'Profile removed from Studio.';
+                      })
+                    }
+                  >
+                    Remove
+                  </Button>
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
-          <button
-            type="button"
-            onClick={() => handleLaunchNewChrome('gemini')}
-            disabled={isLaunchingChrome}
-            className="w-full px-5 py-3.5 text-xs text-zinc-400 hover:text-white hover:bg-white/[0.03] transition-colors flex items-center justify-center gap-2"
+export default function AccountPoolVisualizer() {
+  const [data, set] = useState<PoolSummary | null>(null);
+  const [pending, lock] = useState(false);
+  const [message, notify] = useState('');
+  const [offline, failed] = useState(false);
+  const detected = React.useRef(false);
+  const sequence = React.useRef(0);
+  async function refresh() {
+    const request = ++sequence.current;
+    try {
+      const pool = await accountsService.getPool<PoolSummary>();
+      if (request === sequence.current) {
+        set(pool);
+        failed(false);
+        if (
+          !detected.current &&
+          pool.accounts.some((a) => a.connected && !a.switchPending && !a.busy && !a.lastDetectedAt)
+        ) {
+          detected.current = true;
+          void accountsService
+            .detectAll()
+            .then(() => refresh())
+            .catch(() => notify('Automatic checks failed. Use Check all profiles to retry.'));
+        }
+      }
+    } catch {
+      if (request === sequence.current) failed(true);
+    }
+  }
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, []);
+  async function run(task: () => Promise<string>) {
+    lock(true);
+    notify('Updating Chrome profiles…');
+    try {
+      notify(await task());
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Could not update profiles.');
+    } finally {
+      await refresh();
+      lock(false);
+    }
+  }
+  const accounts = data?.accounts || [];
+  return (
+    <>
+      <header className="border-b border-white/10 bg-[#12141a] px-4 sm:px-6 py-3 flex flex-wrap items-center gap-4 text-xs">
+        <Link href="/" className="flex items-center gap-2 font-semibold text-sm">
+          <img src="/logo.svg" alt="" className="w-6 h-6" />
+          Khmer Studio
+        </Link>
+        <nav className="flex gap-1 items-center flex-wrap text-zinc-400">
+          {[
+            ['/', 'Workspace'],
+            ['/projects', 'Projects'],
+            ['/workforce', 'AI Workforce']
+          ].map(([url, text]) => (
+            <Link key={url} href={url} className="px-2 py-1 hover:text-white">
+              {text}
+            </Link>
+          ))}
+          <span aria-current="page" className="px-2.5 py-1.5 rounded-md bg-teal-400/10 text-teal-300">
+            Accounts
+          </span>
+        </nav>
+        <Link
+          className="ml-auto hidden sm:inline-flex items-center gap-2 text-zinc-400 hover:text-teal-300"
+          href="/workforce"
+        >
+          <Layers size={14} />
+          View rooms →
+        </Link>
+      </header>
+      <main className="w-full max-w-[1200px] mx-auto p-4 sm:p-8 space-y-5">
+        <div className="flex gap-3 flex-wrap items-center justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Accounts</h1>
+            <p className="text-sm text-zinc-400 mt-1">Manage browser profiles for translation and review.</p>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={pending}
+            onClick={() =>
+              run(async () => {
+                await accountsService.detectAll();
+                return 'Profile checks complete.';
+              })
+            }
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{isLaunchingChrome ? 'Opening Chrome window…' : 'Connect another Google account'}</span>
-          </button>
+            <RefreshCw className={pending ? 'animate-spin' : ''} size={14} />
+            Check all profiles
+          </Button>
         </div>
-      </main>
-
-      {/* Clean Delete Confirmation Modal */}
-      <AnimatePresence>
-        {confirmDeleteId && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setConfirmDeleteId(null)}
-            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.96, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.96, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-2xl border border-white/[0.1] bg-[#12141a] p-5 shadow-2xl space-y-4"
-            >
-              <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 flex-shrink-0">
-                  <AlertCircle className="w-4 h-4" />
-                </div>
-                <div className="space-y-1">
-                  <h3 className="text-sm font-semibold text-white">Remove account?</h3>
-                  <p className="text-xs text-zinc-400 leading-relaxed">
-                    Removes this account from the pool and closes its Chrome window.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2">
-                <Button size="sm" variant="secondary" onClick={() => setConfirmDeleteId(null)}>
-                  Cancel
-                </Button>
-                <Button size="sm" variant="destructive" onClick={confirmDeleteAccount}>
-                  Remove
-                </Button>
-              </div>
-            </motion.div>
-          </motion.div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[
+            ['Online', data?.core.readyCount],
+            ['Working', data && accounts.filter((a) => a.busy).length],
+            ['Tasks served', data?.core.totalServed],
+            [
+              'Need verification',
+              data && accounts.filter((a) => a.switchPending || a.status === 'login_required').length
+            ]
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-xl bg-[#12151b] border border-white/[.08] px-4 py-3">
+              <div className="text-xs text-zinc-400">{label}</div>
+              <strong className="text-xl font-medium tabular-nums">{value ?? '—'}</strong>
+            </div>
+          ))}
+        </div>
+        {offline && (
+          <p role="status" className="text-amber-300 text-sm">
+            Cannot refresh accounts. Showing the last available status.
+          </p>
         )}
-      </AnimatePresence>
-    </div>
+        {message && (
+          <div
+            role="status"
+            className="flex justify-between items-center bg-white/5 px-4 py-3 rounded-lg text-sm"
+          >
+            {message}
+            <button aria-label="Dismiss" onClick={() => notify('')}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {!data && !offline ? (
+          <p>Loading profiles…</p>
+        ) : (
+          (['chatgpt', 'gemini'] as const).map((provider) => (
+            <AccountGroup
+              key={provider}
+              provider={provider}
+              accounts={accounts.filter((a) => (a.provider || 'gemini') === provider)}
+              pending={pending || offline}
+              run={run}
+            />
+          ))
+        )}
+      </main>
+    </>
   );
 }

@@ -1510,9 +1510,22 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
         if (Array.isArray(parsed)) {
           chatgptReviewers = parsed
-            .filter((a: any) => a && a.id && a.provider === 'chatgpt' && a.status !== 'cooldown')
-            .map((a: any) => {
+            .filter((a: any) => {
+              if (!a?.id || a.provider !== 'chatgpt') return false;
+              // A cached runtime record must not reintroduce paused reviewers as ready.
               seenChatGptIds.add(a.id);
+              return a.switchPending || a.status !== 'cooldown';
+            })
+            .map((a: any) => {
+              if (a.switchPending) {
+                return {
+                  accountId: a.id, emailMasked: 'Account switch pending', debugPort: a.debugPort,
+                  status: 'cooldown', ready: false, sessionHealth: 'verification_pending',
+                  browserStatus: this.browserService.isBrowserConnected(a.id) ? 'CONNECTED' : 'DISCONNECTED',
+                  authStatus: 'UNKNOWN', derivedStatus: 'WAITING_FOR_SIGN_IN',
+                  statusReason: 'QA paused. Verify the active tab in Accounts.'
+                } as NonNullable<WorkforceSnapshot['chatgptReviewers']>[number];
+              }
               const runtime = this.accountStatuses.get(a.id);
               const ctrl = this.browserService.getController(a.id);
               const ctrlConnected = Boolean(ctrl?.page && !ctrl.page.isClosed());
