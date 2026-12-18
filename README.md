@@ -1,4 +1,18 @@
-# Donghua Localization Studio (Gemini Browser + ChatGPT Chrome Browser)
+# Universal Chinese-to-Khmer Localization Studio
+
+## V4 engineering preview
+
+Run `npm run dev` and open [Projects](http://localhost:3000/projects) to import a novel or Chinese subtitles. Review source and context, preview the 4.0 batch, compare the three room outputs and approve each segment. The [media workspace](http://localhost:3000/) handles video and audio. Keep browser debugging local.
+
+**Human quality remains unverified.** See the [implementation report](docs/v4/RELEASE-NOTES.md), [checks](docs/v4/TEST-REPORT.md) and [limitations](docs/v4/KNOWN-LIMITATIONS.md). Read [migration and backup](docs/v4/DATA-SAFETY.md) before upgrading. The backend defaults to loopback. Use one backend process.
+
+- [Architecture](docs/v4/ARCHITECTURE.md), [prompt contract](docs/v4/PROMPT-SPECIFICATION.md) and [Khmer editorial standard](docs/v4/KHMER-LINGUISTIC-STANDARD.md)
+- [Novel workflow](docs/v4/NOVEL-WORKFLOW.md) and [provider recovery](docs/v4/BROWSER-RELIABILITY.md)
+- [Human benchmark import](docs/v4/BENCHMARK-METHODOLOGY.md) and [results](docs/v4/BENCHMARK-RESULTS.md)
+
+Run `npm --prefix backend run test:v4` for isolated project checks or `npm test` for all suites. Avoid running individual backend fixtures against local data.
+
+## Browser providers
 
 Chinese-to-Khmer Donghua subtitle localization studio powered by real Google Chrome sessions via Chrome DevTools Protocol (CDP):
 
