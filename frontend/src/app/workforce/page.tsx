@@ -477,8 +477,9 @@ export default function WorkforcePage() {
         {/* Bottom Workspace Grid: Queue & QA (Left) + Automatic Account & Capability Status (Right) */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Left 2 cols: Batch Queue, Translation QA, Timing QA, Live Activity */}
-          <div className="lg:col-span-2 rounded-xl bg-[#12141a] border border-[#232732] p-4 flex flex-col space-y-3">
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-[#232732] pb-3 text-xs">
+          {/* On desktop the sidebar can stretch this panel. Long lists scroll inside the remaining space. */}
+          <div className="lg:col-span-2 min-w-0 h-[clamp(24rem,75dvh,48rem)] lg:h-auto lg:min-h-[max(28rem,100dvh-6rem)] lg:[contain:size] rounded-xl bg-[#12141a] border border-[#232732] p-4 flex flex-col gap-3">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[#232732] pb-3 text-xs">
               {(
                 [
                   { id: 'queue', label: `Batch Queue (${jobState?.batches?.length || 0})`, icon: Layers },
@@ -500,6 +501,7 @@ export default function WorkforcePage() {
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={activeTab === tab.id}
                     onClick={() => setActiveTab(tab.id)}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium transition-colors ${
                       activeTab === tab.id
@@ -515,7 +517,7 @@ export default function WorkforcePage() {
             </div>
 
             {activeTab === 'queue' && (
-              <div className="space-y-2.5">
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5">
                 {jobState?.batches?.length ? (() => {
                   const batches = jobState.batches;
                   const approvedCnt = batches.filter((b) => b.stage === 'approved').length;
@@ -526,7 +528,7 @@ export default function WorkforcePage() {
                   ).length;
                   return (
                     <>
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#161922] border border-[#242936] px-3 py-2 text-[11px]">
+                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-[#161922] border border-[#242936] px-3 py-2 text-[11px]">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-emerald-400 font-medium">{approvedCnt} Approved</span>
                           <span className="text-zinc-600">·</span>
@@ -556,7 +558,7 @@ export default function WorkforcePage() {
                           </button>
                         )}
                       </div>
-                      <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                      <div role="region" aria-label="Batch queue" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
                         {batches.map((b) => {
                           const st = getBatchBadge(b.stage);
                           return (
@@ -602,7 +604,7 @@ export default function WorkforcePage() {
             )}
 
             {activeTab === 'translation_qa' && (
-              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+              <div role="region" aria-label="Translation QA" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
                 {jobState?.translationFindings?.length ? (
                   jobState.translationFindings.map((f: any) => (
                     <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-2 text-xs">
@@ -686,7 +688,7 @@ export default function WorkforcePage() {
             )}
 
             {activeTab === 'timestamp_qa' && (
-              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+              <div role="region" aria-label="Timing QA" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
                 {jobState?.timestampProposals?.length ? (
                   jobState.timestampProposals.map((p) => (
                     <div key={p.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-1.5 text-xs">
@@ -727,7 +729,7 @@ export default function WorkforcePage() {
             )}
 
             {activeTab === 'activity' && (
-              <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1 font-mono text-[11px]">
+              <div role="region" aria-label="Live activity" tabIndex={0} className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400 font-mono text-[11px]">
                 {snapshot?.activityLog?.length ? (
                   [...snapshot.activityLog]
                     .reverse()
