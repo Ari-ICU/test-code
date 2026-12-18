@@ -537,3 +537,62 @@
 .cue-stack > [data-idx] > div:first-child > div:last-child {
   margin-left: auto;
 }
+
+.timeline-cue {
+  --track: #68a5ff;
+  position: absolute;
+  top: 4px;
+  height: 24px;
+  border-radius: 5px;
+  font-size: 10px;
+  text-align: left;
+  color: #e1eeff;
+  background: color-mix(in srgb, var(--track) 22%, #101520);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--track) 60%, transparent);
+  overflow: hidden;
+}
+.timeline-cue[lang="km"] {
+  --track: #35ddc2;
+  font-family: "Noto Sans Khmer", sans-serif;
+}
+.timeline-cue[data-empty="true"] { --track: #fb7185; }
+.timeline-cue[data-active="true"], .timeline-cue:hover {
+  z-index: 10;
+  color: white;
+  background: color-mix(in srgb, var(--track) 42%, #101520);
+  box-shadow: inset 0 0 0 1px var(--track);
+}
+.timeline-cue[data-editable="true"] { cursor: grab; touch-action: pan-y; }
+.timeline-cue[data-editable="true"]:active { cursor: grabbing; }
+.timeline-cue [data-edge] {
+  position: absolute;
+  inset-block: 0;
+  width: min(7px, 25%);
+  cursor: ew-resize;
+}
+.timeline-cue [data-edge="start"] { left: 0; }
+.timeline-cue [data-edge="end"] { right: 0; }
+.timeline-cue [data-edge]::after {
+  content: "";
+  display: block;
+  margin: 6px auto;
+  width: min(2px, 85%);
+  height: 12px;
+  background: currentColor;
+  border-radius: 1px;
+  opacity: .42;
+}
+.timeline-cue:hover [data-edge]::after { opacity: 1; }
+.timeline-cue [data-edge]:hover { background: #ffffff33; }
+.timeline-readout {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  color: var(--mint);
+  background: #132329;
+  font: 12px ui-monospace, monospace;
+  z-index: 30;
+  pointer-events: none;
+}

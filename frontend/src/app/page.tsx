@@ -1623,6 +1623,28 @@ export default function DashboardPage() {
     });
   };
 
+  const timingBusy = currentJob?.status !== 'completed' || aligningVoice || repairingTiming ||
+    polishingTranslation || currentJob?.phase === 'polishing_khmer' ||
+    workforceSnapshot?.jobs?.[currentJob?.id || '']?.approvalStatus === 'in_progress';
+
+  const handleTimelineTiming = (idx: number, window: {startMs:number;endMs:number}) => {
+    const cue = currentJob?.cues?.[idx];
+    if (timingBusy || !cue || (cue as StudioCue).locked || (cue as StudioCue).humanApproved) return;
+    const updated = [...currentJob.cues];
+    updated[idx] = {
+      ...cue, ...window,
+      startTime: formatMsToSrtShort(window.startMs),
+      endTime: formatMsToSrtShort(window.endMs)
+    };
+    cuesRef.current = updated;
+    setCurrentJob({ ...currentJob, cues: updated });
+    videoRef.current?.pause();
+    handleSeekVideo((window.startMs + 1) / 1000);
+    setActiveCueIndex(idx);
+    autosaveRef.current?.scheduleSave(currentJob.id, updated);
+    void autosaveRef.current?.flush().catch(() => {});
+  };
+
   const handleCueTimestampChange = (index: number, field: 'start' | 'end', newMs: number) => {
     setCurrentJob((prev) => {
       if (!prev || !prev.cues || index < 0 || index >= prev.cues.length) return prev;
@@ -2601,6 +2623,9 @@ export default function DashboardPage() {
 
             {/* Bottom Multi-Track Editing Timeline */}
             <StudioTimeline
+              key={currentJob?.id || 'preview'}
+              timingBusy={timingBusy}
+              onSetTiming={handleTimelineTiming}
               fileName={currentJob?.fileName || selectedFile?.name || 'Episode'}
               durationSec={videoDurationSec}
               currentTimeSec={currentTimeSec}
