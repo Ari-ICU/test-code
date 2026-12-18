@@ -1320,6 +1320,30 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async projectPrompt(stage:string, prompt:string, idempotencyKey:string, signal:AbortSignal) {
+    const previous=this.reviewQueue;
+    let release:()=>void;
+    this.reviewQueue=new Promise<void>(done=>{release=done;});
+    try {
+      await previous;
+      signal.throwIfAborted();
+      const options={newChat:true,idempotencyKey,signal,statusLabel:'Localization '+stage};
+      if(stage==='103'){
+        const worker=this.browserService.getReadyWorkers().find(w=>w.provider==='chatgpt');
+        if(!worker) throw new ConflictException('Connect ChatGPT for Room 103');
+        return await this.browserService.enqueuePrompt(prompt,{...options,accountId:worker.id});
+      }
+      const models=await this.verifyModels(true);
+      const room=stage==='101'?models.translator:models.reviewer;
+      if(!room.available||!room.model)throw new ConflictException(room.reason||'Gemini unavailable');
+      signal.throwIfAborted();
+      const verified=await this.switchAndVerifyModel(stage==='101'?'gemini_translator':'gemini_pro_reviewer',room.model,this.getDefaultExecutor());
+      if(!verified.ok)throw new ConflictException(verified.error||'Model unavailable');
+      signal.throwIfAborted();
+      return await this.browserService.enqueuePrompt(prompt,{...options,model:room.model,accountId:'acc_primary'});
+    } finally {release();}
+  }
+
   private getDefaultExecutor(): PromptExecutor {
     return {
       getAvailableModels: (refresh = false) => this.browserService.getAvailableModels(refresh),
@@ -3649,6 +3673,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           startMs: c.startMs,
           endMs: c.endMs,
           chinese: c.text || '',
+          proposedEditForVerification: c.pendingLanguageEdit,
           khmer: c.translatedText || ''
         }));
 
@@ -3660,7 +3685,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           `You are a Senior Chinese-to-Khmer QA Manager.\n` +
           reviewContext +
           `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
-          `Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
+          `Verify any proposedEditForVerification against Chinese before adopting it in correctedKhmer. Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
           `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
           `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
           (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
@@ -3797,6 +3822,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             const detCheck = detectTranslationIssues(cue.text, cleanedSuggestion, 'km', qaOptions);
             const suggestionText = cleanedSuggestion || rawSuggestion;
             const reasonText = rev.reason || (rev.approved ? 'Senior QA Khmer phrasing correction' : 'Rejected by Gemini Pro QA');
+            delete cue.pendingLanguageEdit;
             const applyRes = recordAgentSuggestion(cue, {
               agent: 'gemini_pro_reviewer',
               suggestedKhmer: suggestionText,
@@ -3837,6 +3863,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               bRejected++;
             }
           } else if (rev.approved) {
+            delete cue.pendingLanguageEdit;
             const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
             if (det.ok) {
               bApproved++;
@@ -4202,9 +4229,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     reason: !det2.ok
                       ? `[Blocked by deterministic Khmer QA: ${det2.reasons.join(', ')}] ${reasonText}`
                       : reasonText,
-                    autoApply: det2.ok
+                    autoApply: det2.ok && !requireDetails
                   });
 
+                  if (requireDetails && det2.ok && !cue.humanApproved && !cue.locked) {
+                    cue.pendingLanguageEdit = suggestionText;
+                  }
                   const findingMessage = !det2.ok
                     ? `[ChatGPT Final QA — invalid Khmer suggestion blocked: ${det2.reasons.join(', ')}] ${reasonText}`
                     : apply2.blockedByHumanApproval

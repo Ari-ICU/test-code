@@ -2096,7 +2096,7 @@ export default function DashboardPage() {
           <div className="flex items-center gap-2 flex-shrink-0">
             <img src="/logo.svg" alt="Donghua Studio" className="w-6 h-6 rounded" />
             <span className="text-[13px] font-semibold tracking-tight text-zinc-100 hidden sm:inline">
-              Donghua Studio
+              Khmer Studio
             </span>
           </div>
 
@@ -2106,6 +2106,7 @@ export default function DashboardPage() {
             <span className="px-2 py-1 rounded bg-[#232730] text-zinc-100 font-medium">
               Workspace
             </span>
+            <Link href="/projects" className="px-2 py-1 rounded text-teal-300 hover:bg-[#1f2229]">Projects</Link>
             <Link
               href="/workforce"
               className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"

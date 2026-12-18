@@ -1,3 +1,5 @@
+import { ProjectsService } from '../projects/projects.service';
+import { ProjectsController } from '../projects/projects.controller';
 import { Module } from '@nestjs/common';
 import { BrowserModule } from '../browser/browser.module';
 import { EventsModule } from '../events/events.module';
@@ -8,8 +10,8 @@ import { WorkforceService } from './workforce.service';
 
 @Module({
   imports: [EventsModule, BrowserModule, TranslationModule],
-  controllers: [WorkforceController],
-  providers: [GeminiAccountDetectionService, WorkforceService],
+  controllers: [WorkforceController, ProjectsController],
+  providers: [GeminiAccountDetectionService, WorkforceService, ProjectsService],
   exports: [GeminiAccountDetectionService, WorkforceService]
 })
 export class WorkforceModule {}

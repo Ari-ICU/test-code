@@ -1,0 +1,193 @@
+.projects {
+  --line: #2b333f;
+  max-width: 1370px;
+  margin: auto;
+  padding: 0 clamp(14px, 4vw, 60px) 80px;
+  color: #e7edf4;
+  line-height: 1.65;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.projects .dashboard {
+  max-width: 900px;
+  margin: 0 auto;
+}
+.projects header,
+.projects .row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.projects header {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 32px;
+  gap: 20px;
+}
+.projects h1 {
+  flex: 1;
+  font-size: clamp(21px, 3vw, 32px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.projects h2 {
+  font-size: 20px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.projects h3,
+.projects strong {
+  font-weight: 600;
+}
+.projects p,
+.projects span {
+  color: #a6b3c2;
+  font-size: 13px;
+  margin: 7px 0;
+}
+.projects p.warning {
+  color: #efbf7c;
+}
+.projects a,
+.projects summary {
+  cursor: pointer;
+  color: #85ded4;
+}
+.projects button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 9px;
+  background: #1b222c;
+  padding: 8px 13px;
+  border: 1px solid var(--line);
+  font-weight: 500;
+  font-size: 13px;
+}
+.projects button[aria-pressed='true'],
+.projects button:hover:enabled {
+  background: #113338;
+  color: #9ff5e9;
+  border-color: #347971;
+}
+.projects button.primary {
+  background: #86e7d4;
+  color: #052525;
+  font-weight: 600;
+}
+.projects button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.projects article,
+.projects section,
+.projects aside,
+.projects .card,
+.projects [role='alert'] {
+  margin: 16px 0;
+  background: #10151d;
+  border: 1px solid var(--line);
+  padding: clamp(14px, 2vw, 24px);
+  border-radius: 14px;
+  min-width: 0;
+}
+.projects [role='alert'] {
+  color: #ffd8d9;
+  border-color: #a24b57;
+}
+.projects .workspace {
+  display: grid;
+  grid-template-columns: minmax(230px, 26%) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.projects .panel {
+  padding-top: 16px;
+  min-width: 0;
+}
+.projects label {
+  display: block;
+  font-size: 13px;
+  color: #b7c5d4;
+  margin: 12px 0;
+  min-width: 0;
+  text-transform: capitalize;
+}
+.projects input:not([type='checkbox']),
+.projects textarea,
+.projects select,
+.projects .source,
+.projects pre {
+  display: block;
+  background: #0a0e14;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 11px;
+  color: #eef2f8;
+  margin: 6px 0;
+  width: 100%;
+  text-transform: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.projects input[type='checkbox'],
+.projects progress {
+  accent-color: #70d6bf;
+}
+.projects progress {
+  width: 100%;
+  height: 6px;
+}
+.projects [lang='km'] {
+  font:
+    17px/2 'Noto Sans Khmer',
+    sans-serif;
+}
+.projects .source {
+  font-size: 17px;
+  min-height: 160px;
+}
+.projects .pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.projects details {
+  margin: 14px 0;
+}
+.projects .scroll {
+  max-height: 58vh;
+  overflow: auto;
+  margin: 10px 0;
+}
+.projects .scroll button {
+  width: 100%;
+  margin: 3px 0;
+  text-align: left;
+  display: block;
+  line-height: 1.9;
+}
+.projects fieldset {
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .projects .workspace,
+  .projects .pair {
+    display: block;
+  }
+  .projects aside .scroll {
+    max-height: 145px;
+  }
+  .projects header {
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .projects .source {
+    min-height: 0;
+  }
+  .projects .panel {
+    padding-top: 0;
+  }
+}

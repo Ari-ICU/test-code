@@ -373,11 +373,12 @@ function parseBatchTranslationResponse(responseText, batchCues, options = {}) {
   const bracketRegex = /(?:^|\n)\s*(?:[-*•]\s*|\d+[.):]\s+)?(?:\*{1,2})?\[(\d+)\](?:\*{1,2})?\s*[:\-–—]?\s*([\s\S]*?)(?=\n\s*(?:[-*•]\s*|\d+[.):]\s+)?(?:\*{1,2})?\[\d+\](?:\*{1,2})?|\s*$)/g;
   let match;
   let bracketMatches = 0;
+  const expected = i => resolveStableSubtitleId(batchCues[i] || {},i+1);
   while ((match = bracketRegex.exec(cleaned)) !== null) {
     const id = parseInt(match[1], 10);
     const trans = stripLeadingBatchId(match[2]);
     if (!isNaN(id) && trans) {
-      if (options.strict && resultMap[id]) return {};
+      if (options.strict && (resultMap[id] || id!==expected(bracketMatches))) return {};
       resultMap[id] = trans;
       bracketMatches++;
     }
@@ -393,8 +394,9 @@ function parseBatchTranslationResponse(responseText, batchCues, options = {}) {
     if (jsonStart !== -1 && jsonEnd > jsonStart) {
       const parsed = JSON.parse(cleaned.slice(jsonStart, jsonEnd + 1));
       if (Array.isArray(parsed)) {
-        for (const item of parsed) {
+        for (const [position,item] of parsed.entries()) {
           const id = parseInt(item.id ?? item.index, 10);
+          if(options.strict && (id!==expected(position) || String(id)!==String(item.id??item.index)))return {};
           const text = stripLeadingBatchId(item.translation ?? item.translatedText ?? item.text ?? '');
           if (!isNaN(id) && text) {
             if (options.strict && resultMap[id]) return {};
