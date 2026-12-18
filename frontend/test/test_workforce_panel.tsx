@@ -248,3 +248,17 @@ function runFrontendTests() {
 }
 
 runFrontendTests();
+
+import { batchStatus, BatchReviewResults, getBatchBadge } from '../src/components/studio/BatchReviewResults';
+
+const correctedBatch = {
+  stage: 'approved', correctedCount: 1,
+  geminiReview: {status: 'completed', approved: 3, corrected: 1, retries: 2},
+  chatgptReview: {status: 'failed', retries: 1, error: 'Invalid scores'}
+} as const;
+assert.equal(getBatchBadge(batchStatus(correctedBatch)).label, 'Failed');
+assert.equal(getBatchBadge(batchStatus({...correctedBatch, chatgptReview: undefined})).label, 'AI Corrected');
+assert.equal(getBatchBadge(batchStatus({stage: 'changes_requested', correctedCount: 1})).label, 'Needs Human Review');
+const reviewMarkup = renderToStaticMarkup(<BatchReviewResults batch={correctedBatch} />);
+assert.match(reviewMarkup, /Gemini.*3 approved · 1 corrected.*2 retry requests/);
+assert.match(reviewMarkup, /ChatGPT.*Failed.*Invalid scores/);
