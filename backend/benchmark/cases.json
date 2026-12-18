@@ -1,0 +1,1269 @@
+[
+  {
+    "id": "cultivation-01",
+    "category": "cultivation",
+    "source": "别急着突破，先稳住气息。",
+    "context": "Mentor guiding an impatient student during meditation.",
+    "durationMs": 3000,
+    "terms": {},
+    "reference": "កុំទាន់ប្រញាប់ឡើងកម្រិត។ តាំងដង្ហើមឱ្យនឹងសិន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-02",
+    "category": "cultivation",
+    "source": "我闭关这三年，山下可好？",
+    "context": "Recluse returning after three years asks about the village.",
+    "durationMs": 3500,
+    "terms": {},
+    "reference": "បីឆ្នាំដែលខ្ញុំសម្ងំហាត់វិជ្ជា នៅឯជើងភ្នំសុខសប្បាយទេ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-03",
+    "category": "cultivation",
+    "source": "丹田受损，还能再修炼吗？",
+    "context": "Injured disciple asks a healer about future training.",
+    "durationMs": 2900,
+    "terms": {
+      "丹田": "តានធាន"
+    },
+    "reference": "បើខូចតានធានហើយ តើអាចហាត់វិជ្ជាវិញបានទេ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-04",
+    "category": "cultivation",
+    "source": "这道雷劫，只能你自己扛。",
+    "context": "Teacher reluctantly steps away from a trial.",
+    "durationMs": 2700,
+    "terms": {
+      "雷劫": "គ្រោះរន្ទះ"
+    },
+    "reference": "គ្រោះរន្ទះនេះ មានតែឯងទេដែលអាចទប់ទល់បាន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-05",
+    "category": "cultivation",
+    "source": "灵气怎么突然散了？",
+    "context": "A disciple watches the gathering energy disperse.",
+    "durationMs": 2400,
+    "terms": {
+      "灵气": "ថាមពលទិព្វ"
+    },
+    "reference": "ម៉េចបានជាថាមពលទិព្វស្រាប់តែរសាត់អស់អ៊ីចឹង?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-06",
+    "category": "cultivation",
+    "source": "再运功，你会走火入魔的！",
+    "context": "Friend urgently warns against channeling more power.",
+    "durationMs": 2700,
+    "terms": {
+      "走火入魔": "បែកធាតុ"
+    },
+    "reference": "បើឯងនៅតែប្រើកម្លាំងក្នុងទៀត ឯងនឹងបែកធាតុហើយ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-07",
+    "category": "cultivation",
+    "source": "我离金丹期还差半步。",
+    "context": "Cultivator describes a near breakthrough, not an achieved rank.",
+    "durationMs": 3000,
+    "terms": {
+      "金丹期": "កម្រិតជិនតាន"
+    },
+    "reference": "ខ្ញុំខ្វះតែកន្លះជំហានទៀតទេ នឹងដល់កម្រិតជិនតានហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-08",
+    "category": "cultivation",
+    "source": "师父，弟子愿废去一身修为。",
+    "context": "Disciple offers to renounce all hard-earned powers.",
+    "durationMs": 2600,
+    "terms": {
+      "师父": "លោកគ្រូ"
+    },
+    "reference": "លោកគ្រូ សិស្សសុខចិត្តលះបង់វិជ្ជាទាំងអស់។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-09",
+    "category": "cultivation",
+    "source": "借你的灵石，明日加倍奉还。",
+    "context": "A peer promises to return twice the borrowed stones.",
+    "durationMs": 2700,
+    "terms": {
+      "灵石": "ថ្មទិព្វ"
+    },
+    "reference": "ថ្មទិព្វដែលខ្ញុំខ្ចីឯង ស្អែកខ្ញុំសងវិញទ្វេដង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "cultivation-10",
+    "category": "cultivation",
+    "source": "渡劫失败，不等于道心已毁。",
+    "context": "Senior reassures a survivor about spiritual resolve.",
+    "durationMs": 3600,
+    "terms": {},
+    "reference": "ឆ្លងគ្រោះមិនផុត មិនមែនមានន័យថាឯងបាត់បង់ឆន្ទៈហាត់វិជ្ជាទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-01",
+    "category": "ancient",
+    "source": "陛下，臣有一事启奏。",
+    "context": "A minister addresses the emperor in open court.",
+    "durationMs": 3200,
+    "terms": {},
+    "reference": "សូមក្រាបបង្គំទូលព្រះករុណា ទូលបង្គំមានរឿងមួយសូមទូល។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-02",
+    "category": "ancient",
+    "source": "传令下去，开仓赈灾。",
+    "context": "A ruler orders relief for famine victims.",
+    "durationMs": 2700,
+    "terms": {},
+    "reference": "ចូរបញ្ជាឱ្យបើកឃ្លាំងស្បៀងជួយរាស្ត្ររងគ្រោះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-03",
+    "category": "ancient",
+    "source": "末将领命！",
+    "context": "General acknowledges a royal command.",
+    "durationMs": 1800,
+    "terms": {},
+    "reference": "ទូលបង្គំសូមទទួលព្រះរាជបញ្ជា!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-04",
+    "category": "ancient",
+    "source": "娘娘，太医在殿外候着。",
+    "context": "Palace attendant announces the waiting physician to the queen.",
+    "durationMs": 2900,
+    "terms": {
+      "太医": "ពេទ្យហ្លួង"
+    },
+    "reference": "ព្រះនាង ពេទ្យហ្លួងកំពុងរង់ចាំនៅក្រៅព្រះដំណាក់។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-05",
+    "category": "ancient",
+    "source": "城门一关，谁也不许出城。",
+    "context": "Gate captain gives orders before curfew.",
+    "durationMs": 2500,
+    "terms": {},
+    "reference": "បិទទ្វារក្រុងហើយ ហាមគ្រប់គ្នាចេញពីក្រុង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-06",
+    "category": "ancient",
+    "source": "这封密信，务必亲手交给将军。",
+    "context": "An envoy instructs a trusted courier.",
+    "durationMs": 3000,
+    "terms": {},
+    "reference": "សំបុត្រសម្ងាត់នេះ ត្រូវប្រគល់ផ្ទាល់ដៃជូនលោកមេទ័ព។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-07",
+    "category": "ancient",
+    "source": "大人，草民冤枉啊！",
+    "context": "A commoner pleads before a magistrate.",
+    "durationMs": 2800,
+    "terms": {},
+    "reference": "លោកម្ចាស់ ខ្ញុំបាទត្រូវគេចោទប្រកាន់ទាំងអយុត្តិធម៌!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-08",
+    "category": "ancient",
+    "source": "圣旨未到，谁敢动兵？",
+    "context": "Officer challenges an unauthorized deployment.",
+    "durationMs": 2800,
+    "terms": {},
+    "reference": "មិនទាន់មានព្រះរាជសារផង អ្នកណាហ៊ានចល័តទ័ព?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-09",
+    "category": "ancient",
+    "source": "三更之前，务必赶到渡口。",
+    "context": "Commander stresses an ancient watch of the night.",
+    "durationMs": 2500,
+    "terms": {},
+    "reference": "ត្រូវទៅដល់កំពង់ចម្លងមុនយាមទីបីឱ្យបាន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "ancient-10",
+    "category": "ancient",
+    "source": "这桩婚事，由不得你我做主。",
+    "context": "An aristocrat laments a political marriage.",
+    "durationMs": 2900,
+    "terms": {},
+    "reference": "រឿងរៀបការនេះ យើងទាំងពីរគ្មានសិទ្ធិសម្រេចទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-01",
+    "category": "modern",
+    "source": "下班了给我发个消息。",
+    "context": "One coworker asks another to text after work.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "ចេញពីធ្វើការហើយ ផ្ញើសារមកខ្ញុំផង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-02",
+    "category": "modern",
+    "source": "师傅，麻烦在前面路口停一下。",
+    "context": "Passenger politely addresses a taxi driver, not a teacher.",
+    "durationMs": 2500,
+    "terms": {},
+    "reference": "បង ជួយឈប់ត្រង់ផ្លូវបំបែកខាងមុខបន្តិច។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-03",
+    "category": "modern",
+    "source": "我手机没电了，借你的用一下？",
+    "context": "Friend needs a phone for a quick call.",
+    "durationMs": 2900,
+    "terms": {},
+    "reference": "ទូរសព្ទខ្ញុំអស់ថ្មហើយ។ សុំខ្ចីរបស់ឯងបន្តិចបានទេ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-04",
+    "category": "modern",
+    "source": "别等我了，末班车快开了。",
+    "context": "Commuter urges a friend to catch the last bus.",
+    "durationMs": 2700,
+    "terms": {},
+    "reference": "កុំចាំខ្ញុំអី ឡានក្រុងជើងចុងក្រោយជិតចេញហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-05",
+    "category": "modern",
+    "source": "房租涨了，工资倒没涨。",
+    "context": "Roommate complains about stagnant wages.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "ថ្លៃផ្ទះឡើង តែប្រាក់ខែមិនឡើងសោះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-06",
+    "category": "modern",
+    "source": "外卖到了，你去拿吧。",
+    "context": "One roommate sends the other to collect delivered food.",
+    "durationMs": 2100,
+    "terms": {},
+    "reference": "ម្ហូបគេដឹកមកដល់ហើយ ឯងទៅយកទៅ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-07",
+    "category": "modern",
+    "source": "这份合同我还没签。",
+    "context": "Employee clarifies the contract remains unsigned.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "កិច្ចសន្យានេះ ខ្ញុំមិនទាន់ចុះហត្ថលេខាទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-08",
+    "category": "modern",
+    "source": "你把定位发我，我过去接你。",
+    "context": "Older sibling offers a ride.",
+    "durationMs": 1800,
+    "terms": {},
+    "reference": "ផ្ញើទីតាំងមកបងមក បងទៅយក។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-09",
+    "category": "modern",
+    "source": "会议改到周五下午了。",
+    "context": "Office assistant announces a rescheduled meeting.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "គេប្ដូរពេលប្រជុំទៅរសៀលថ្ងៃសុក្រហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "modern-10",
+    "category": "modern",
+    "source": "二维码扫不了，能付现金吗？",
+    "context": "Shopper asks for an alternative payment method.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "ស្កេនកូដមិនបានទេ។ ខ្ញុំបង់លុយសុទ្ធបានទេ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-01",
+    "category": "emotion",
+    "source": "我以为再也见不到你了。",
+    "context": "Younger sibling relieved at a reunion.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "អូនស្មានថាលែងបានជួបបងទៀតហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-02",
+    "category": "emotion",
+    "source": "别笑了，我知道你疼。",
+    "context": "Friend sees through a brave smile after an injury.",
+    "durationMs": 1900,
+    "terms": {},
+    "reference": "ឈប់ញញឹមទៅ ខ្ញុំដឹងថាឯងឈឺ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-03",
+    "category": "emotion",
+    "source": "我没哭，是风太大了。",
+    "context": "A grieving teenager tries to hide tears.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "ខ្ញុំមិនបានយំទេ មកពីខ្យល់ខ្លាំងពេក។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-04",
+    "category": "emotion",
+    "source": "原来你一直都知道。",
+    "context": "A betrayed friend realizes the truth.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "តាមពិត ឯងដឹងរឿងនេះរហូតមកសោះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-05",
+    "category": "emotion",
+    "source": "是我回来晚了，对不起。",
+    "context": "Son apologizes to his mother at her bedside.",
+    "durationMs": 2500,
+    "terms": {},
+    "reference": "កូនសុំទោសម៉ែ កូនមកវិញយឺតពេកហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-06",
+    "category": "emotion",
+    "source": "你醒醒，别吓我啊！",
+    "context": "A woman begs her unconscious partner to wake up.",
+    "durationMs": 2100,
+    "terms": {},
+    "reference": "បង ភ្ញាក់ឡើង! កុំធ្វើឱ្យអូនភ័យអី!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-07",
+    "category": "emotion",
+    "source": "我连他最后一面都没见到。",
+    "context": "Mourner regrets missing a farewell.",
+    "durationMs": 3000,
+    "terms": {},
+    "reference": "សូម្បីតែមុខគាត់ជាលើកចុងក្រោយ ក៏ខ្ញុំមិនបានឃើញដែរ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-08",
+    "category": "emotion",
+    "source": "终于有人肯信我了。",
+    "context": "Falsely accused speaker expresses relief.",
+    "durationMs": 2100,
+    "terms": {},
+    "reference": "ទីបំផុត មានគេព្រមជឿខ្ញុំហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-09",
+    "category": "emotion",
+    "source": "我恨的不是你，是我自己。",
+    "context": "Confession of self-blame to a close friend.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "អ្នកដែលខ្ញុំស្អប់គឺខ្លួនខ្ញុំ មិនមែនឯងទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "emotion-10",
+    "category": "emotion",
+    "source": "想哭就哭吧，这里没别人。",
+    "context": "Older friend gives permission to grieve privately.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "ចង់យំក៏យំទៅ នៅទីនេះគ្មានអ្នកផ្សេងទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-01",
+    "category": "relationships",
+    "source": "大哥，这回换我护着你。",
+    "context": "A younger sibling takes a turn protecting an older brother.",
+    "durationMs": 2700,
+    "terms": {},
+    "reference": "បងប្រុស លើកនេះដល់វេនប្អូនការពារបងម្ដងហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-02",
+    "category": "relationships",
+    "source": "娘，孩儿不孝。",
+    "context": "Adult son begs his mother's forgiveness.",
+    "durationMs": 1700,
+    "terms": {},
+    "reference": "ម៉ែ កូននេះអកតញ្ញូណាស់។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-03",
+    "category": "relationships",
+    "source": "师姐，师父找你呢。",
+    "context": "Junior addresses a female senior disciple, not a sibling.",
+    "durationMs": 2100,
+    "terms": {
+      "师父": "លោកគ្រូ"
+    },
+    "reference": "បងស្រីរួមគ្រូ លោកគ្រូកំពុងរកបង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-04",
+    "category": "relationships",
+    "source": "徒儿，为师只能送你到这儿了。",
+    "context": "Master and departing disciple at a crossroads.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "កូនសិស្សអើយ គ្រូជូនឯងបានត្រឹមនេះទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-05",
+    "category": "relationships",
+    "source": "他是我义父，不是我亲爹。",
+    "context": "A young man distinguishes a sworn father from his birth father.",
+    "durationMs": 2500,
+    "terms": {
+      "义父": "ឪពុកធម៌"
+    },
+    "reference": "គាត់ជាឪពុកធម៌ខ្ញុំ មិនមែនឪពុកបង្កើតទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-06",
+    "category": "relationships",
+    "source": "嫂子，我哥又惹你生气了？",
+    "context": "Younger sibling asks a sister-in-law about a quarrel.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "បងថ្លៃ បងប្រុសខ្ញុំធ្វើឱ្យបងខឹងទៀតហើយឬ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-07",
+    "category": "relationships",
+    "source": "叫我阿宁就好，别叫小姐。",
+    "context": "Young woman asks a new friend to drop formal address.",
+    "durationMs": 2500,
+    "terms": {
+      "阿宁": "អានីង"
+    },
+    "reference": "ហៅខ្ញុំថាអានីងបានហើយ កុំហៅថាអ្នកនាងអី។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-08",
+    "category": "relationships",
+    "source": "爷爷说，这院子留给孙女。",
+    "context": "A paternal grandfather leaves his courtyard to a granddaughter.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "លោកតាថា ទីធ្លាផ្ទះនេះទុកឱ្យចៅស្រី។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-09",
+    "category": "relationships",
+    "source": "从今往后，你我不再是师徒。",
+    "context": "Master formally severs the bond with a disciple.",
+    "durationMs": 3100,
+    "terms": {},
+    "reference": "ចាប់ពីថ្ងៃនេះទៅ យើងទាំងពីរលែងជាគ្រូនិងសិស្សនឹងគ្នាហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "relationships-10",
+    "category": "relationships",
+    "source": "她虽是我妹妹，却也是你的上司。",
+    "context": "Employee warns a friend to respect a manager.",
+    "durationMs": 2700,
+    "terms": {},
+    "reference": "ទោះនាងជាប្អូនស្រីខ្ញុំ ក៏នាងជាមេរបស់ឯងដែរ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-01",
+    "category": "martial-arts",
+    "source": "看招！",
+    "context": "Swordsman attacks in a duel.",
+    "durationMs": 1200,
+    "terms": {},
+    "reference": "ទទួលមួយក្បាច់នេះទៅ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-02",
+    "category": "martial-arts",
+    "source": "别硬接，往左闪！",
+    "context": "Trainer warns a novice about a heavy strike.",
+    "durationMs": 1400,
+    "terms": {},
+    "reference": "កុំទប់ចំៗ! គេចទៅឆ្វេង!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-03",
+    "category": "martial-arts",
+    "source": "他的右手使不上劲。",
+    "context": "Observer notices weakness in the opponent's right hand.",
+    "durationMs": 1900,
+    "terms": {},
+    "reference": "ដៃស្ដាំគេប្រឹងមិនចេញកម្លាំងទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-04",
+    "category": "martial-arts",
+    "source": "点到为止，不许伤人。",
+    "context": "Tournament judge sets limits for a friendly match.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "ប៉ះត្រឹមឈ្នះចាញ់បានហើយ ហាមធ្វើឱ្យរបួស។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-05",
+    "category": "martial-arts",
+    "source": "收剑吧，你已经赢了。",
+    "context": "Referee stops an unnecessary finishing attack.",
+    "durationMs": 1500,
+    "terms": {},
+    "reference": "ដកដាវវិញទៅ ឯងឈ្នះហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-06",
+    "category": "martial-arts",
+    "source": "他用的是反手剑。",
+    "context": "A rival identifies a reverse sword grip.",
+    "durationMs": 1500,
+    "terms": {},
+    "reference": "គេកាន់ដាវបញ្ច្រាសដៃ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-07",
+    "category": "martial-arts",
+    "source": "这套拳法只守不攻。",
+    "context": "Teacher explains the defensive purpose of a fighting form.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "ក្បាច់គុននេះប្រើតែការពារ មិនវាយលុកទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-08",
+    "category": "martial-arts",
+    "source": "轻功再好，也躲不过暗器。",
+    "context": "Fighter warns of hidden projectile weapons.",
+    "durationMs": 3400,
+    "terms": {
+      "轻功": "វិជ្ជាស្រាលខ្លួន",
+      "暗器": "អាវុធសម្ងាត់"
+    },
+    "reference": "ទោះពូកែវិជ្ជាស្រាលខ្លួនប៉ុនណា ក៏គេចមិនផុតអាវុធសម្ងាត់ដែរ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-09",
+    "category": "martial-arts",
+    "source": "我封住了他的穴道。",
+    "context": "Healer has immobilized a wounded fighter.",
+    "durationMs": 1600,
+    "terms": {},
+    "reference": "ខ្ញុំចុចបិទសរសៃគេហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "martial-arts-10",
+    "category": "martial-arts",
+    "source": "三招之内，我必败你。",
+    "context": "Boast with a limit of three moves.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "មិនលើសពីបីក្បាច់ទេ យើងនឹងផ្ដួលឯងឱ្យបាន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-01",
+    "category": "idioms",
+    "source": "远水救不了近火。",
+    "context": "A besieged city cannot wait for distant allies.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "ទឹកនៅឆ្ងាយ ពន្លត់ភ្លើងក្បែរខ្លួនមិនបានទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-02",
+    "category": "idioms",
+    "source": "你这是火上浇油。",
+    "context": "Friend is making an argument worse.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "ឯងធ្វើអ៊ីចឹងដូចចាក់សាំងលើភ្លើង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-03",
+    "category": "idioms",
+    "source": "他不过是纸老虎。",
+    "context": "Ally dismisses a rival's empty show of force.",
+    "durationMs": 1900,
+    "terms": {},
+    "reference": "គេគ្រាន់តែជាខ្លាក្រដាសប៉ុណ្ណោះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-04",
+    "category": "idioms",
+    "source": "别打草惊蛇。",
+    "context": "Scout warns against alerting the enemy.",
+    "durationMs": 1600,
+    "terms": {},
+    "reference": "កុំធ្វើឱ្យសត្រូវដឹងខ្លួន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-05",
+    "category": "idioms",
+    "source": "事情还没水落石出。",
+    "context": "Detective insists the truth has not emerged yet.",
+    "durationMs": 1800,
+    "terms": {},
+    "reference": "ការពិតមិនទាន់លាតត្រដាងទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-06",
+    "category": "idioms",
+    "source": "留得青山在，不怕没柴烧。",
+    "context": "General urges retreat to fight another day.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "ឱ្យតែនៅមានជីវិត យើងនៅមានឱកាសទៀត។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-07",
+    "category": "idioms",
+    "source": "他嘴上答应，心里却另有算盘。",
+    "context": "Adviser warns that an apparent ally has hidden plans.",
+    "durationMs": 2800,
+    "terms": {},
+    "reference": "មាត់គេថាយល់ព្រម តែក្នុងចិត្តគេមានគម្រោងផ្សេង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-08",
+    "category": "idioms",
+    "source": "别再画蛇添足了。",
+    "context": "An artist has already finished a painting.",
+    "durationMs": 1900,
+    "terms": {},
+    "reference": "កុំបន្ថែមអ្វីដែលមិនចាំបាច់ទៀត។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-09",
+    "category": "idioms",
+    "source": "这回真是骑虎难下。",
+    "context": "A ruler cannot back out of a public promise.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "លើកនេះដូចជិះខ្នងខ្លា ចង់ចុះក៏ពិបាក។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "idioms-10",
+    "category": "idioms",
+    "source": "耳听为虚，眼见为实。",
+    "context": "Witness urges others to see the evidence themselves.",
+    "durationMs": 2000,
+    "terms": {},
+    "reference": "ឮគេថា មិនស្មើឃើញផ្ទាល់ភ្នែកទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-01",
+    "category": "comedy",
+    "source": "你不是说减肥吗？那是明天的事！",
+    "context": "Friends joking over a second dessert. Keep both turns.",
+    "durationMs": 2800,
+    "terms": {},
+    "reference": "ឯងថាសម្រកទម្ងន់មែនទេ? រឿងហ្នឹងចាំស្អែក!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-02",
+    "category": "comedy",
+    "source": "我没迟到，是你们来早了。",
+    "context": "A habitually late friend makes excuses.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "ខ្ញុំមិនយឺតទេ ពួកឯងទេតើដែលមកលឿនពេក។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-03",
+    "category": "comedy",
+    "source": "师父，你胡子着火了！",
+    "context": "Flustered apprentice interrupts a solemn lecture.",
+    "durationMs": 1800,
+    "terms": {
+      "师父": "លោកគ្រូ"
+    },
+    "reference": "លោកគ្រូ ពុកចង្កាលោកគ្រូឆេះហើយ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-04",
+    "category": "comedy",
+    "source": "这叫战略撤退，不叫逃跑。",
+    "context": "Cowardly fighter defends his retreat.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "នេះហៅថាដកថយតាមយុទ្ធសាស្ត្រ មិនមែនរត់គេចទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-05",
+    "category": "comedy",
+    "source": "谁说我怕鬼？我只怕黑！",
+    "context": "A boastful child in a dark corridor.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "អ្នកណាថាខ្ញុំខ្លាចខ្មោច? ខ្ញុំខ្លាចតែងងឹតទេ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-06",
+    "category": "comedy",
+    "source": "银子没有，欠条倒有一堆。",
+    "context": "A broke tavern regular offers IOUs.",
+    "durationMs": 2900,
+    "terms": {},
+    "reference": "ប្រាក់មួយកាក់ក៏គ្មាន តែលិខិតជំពាក់បំណុលមានមួយគំនរ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-07",
+    "category": "comedy",
+    "source": "你这厨艺，连狗都跑了。",
+    "context": "Friend teases a terrible cook.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "ឯងធ្វើម្ហូបឆ្ងាញ់ដល់ថ្នាក់ឆ្កែក៏រត់ដែរ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-08",
+    "category": "comedy",
+    "source": "我只是路过，顺便吃了三碗。",
+    "context": "A guest pretends to be a casual passerby.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "ខ្ញុំគ្រាន់តែដើរកាត់ ហើយឆ្លៀតញ៉ាំអស់បីចាន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-09",
+    "category": "comedy",
+    "source": "别吵，我在梦里发财呢。",
+    "context": "Sleepy sibling objects to being woken up.",
+    "durationMs": 2500,
+    "terms": {},
+    "reference": "កុំរំខាន ខ្ញុំកំពុងក្លាយជាអ្នកមានក្នុងសុបិន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "comedy-10",
+    "category": "comedy",
+    "source": "这马比我还认路。",
+    "context": "Lost courier mocks himself.",
+    "durationMs": 2100,
+    "terms": {},
+    "reference": "សេះនេះស្គាល់ផ្លូវច្បាស់ជាងខ្ញុំទៀត។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-01",
+    "category": "threats",
+    "source": "再往前一步，我就放箭！",
+    "context": "Guard warns an intruder at bow range.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "ឈានមួយជំហានទៀត អញនឹងបាញ់ព្រួញហើយ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-02",
+    "category": "threats",
+    "source": "敢碰她一下试试！",
+    "context": "Protector dares an attacker to touch a woman.",
+    "durationMs": 1800,
+    "terms": {},
+    "reference": "បើឯងហ៊ាន សាកប៉ះនាងមើលទៅ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-03",
+    "category": "threats",
+    "source": "天亮之前，给我滚出城去。",
+    "context": "Commander gives an enemy until dawn to leave.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "មុនពេលភ្លឺ ឯងត្រូវចេញពីក្រុងឱ្យអញ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-04",
+    "category": "threats",
+    "source": "你要是伤了他，我绝不饶你。",
+    "context": "Rival threatens retaliation for harming a captive.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "បើឯងធ្វើឱ្យគេរបួស អញមិនលើកលែងឱ្យឯងទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-05",
+    "category": "threats",
+    "source": "交出钥匙，我就放人。",
+    "context": "Captor offers conditional release of hostages.",
+    "durationMs": 2100,
+    "terms": {},
+    "reference": "ប្រគល់កូនសោមក អញនឹងដោះលែងពួកគេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-06",
+    "category": "threats",
+    "source": "今日这笔账，来日必讨。",
+    "context": "Defeated rival promises future revenge.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "គំនុំថ្ងៃនេះ ថ្ងៃក្រោយអញសងវិញឱ្យបាន។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-07",
+    "category": "threats",
+    "source": "有本事就冲我来！",
+    "context": "Brother draws attackers away from his family.",
+    "durationMs": 1300,
+    "terms": {},
+    "reference": "បើពូកែ មករកអញនេះ!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-08",
+    "category": "threats",
+    "source": "别逼我拔刀。",
+    "context": "Quiet warning from an armed traveler.",
+    "durationMs": 1500,
+    "terms": {},
+    "reference": "កុំបង្ខំឱ្យខ្ញុំដកដាវ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-09",
+    "category": "threats",
+    "source": "你以为躲在这里就安全了？",
+    "context": "Pursuer has found a fugitive.",
+    "durationMs": 2400,
+    "terms": {},
+    "reference": "ឯងស្មានថាពួននៅទីនេះហើយមានសុវត្ថិភាពឬ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "threats-10",
+    "category": "threats",
+    "source": "再说一句，你就别想活着离开。",
+    "context": "Villain threatens a witness into silence.",
+    "durationMs": 2600,
+    "terms": {},
+    "reference": "ហ៊ាននិយាយមួយម៉ាត់ទៀត កុំសង្ឃឹមចេញទៅទាំងរស់!",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-01",
+    "category": "romance",
+    "source": "遇见你之前，我从没想过成家。",
+    "context": "A man admits his feelings to his partner.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "មុនជួបអូន បងមិនដែលគិតចង់មានគ្រួសារទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-02",
+    "category": "romance",
+    "source": "等我回来，我们就成亲。",
+    "context": "Departing soldier promises marriage on his return.",
+    "durationMs": 2200,
+    "terms": {},
+    "reference": "ចាំបងត្រឡប់មកវិញ យើងរៀបការនឹងគ្នា។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-03",
+    "category": "romance",
+    "source": "你送的簪子，我一直戴着。",
+    "context": "A woman shows her beloved a cherished hairpin.",
+    "durationMs": 1900,
+    "terms": {},
+    "reference": "ស្នៀតសក់ដែលបងឱ្យ អូនពាក់រហូត។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-04",
+    "category": "romance",
+    "source": "今晚月色真好，可惜你不在。",
+    "context": "Woman silently longs for her absent lover.",
+    "durationMs": 2700,
+    "terms": {},
+    "reference": "យប់នេះព្រះចន្ទស្អាតណាស់ ស្ដាយតែបងមិននៅទីនេះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-05",
+    "category": "romance",
+    "source": "我想陪你慢慢变老。",
+    "context": "Partner makes a quiet promise.",
+    "durationMs": 2000,
+    "terms": {},
+    "reference": "បងចង់នៅក្បែរអូនរហូតដល់ចាស់។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-06",
+    "category": "romance",
+    "source": "我等的是你，不是一个承诺。",
+    "context": "A woman wants her partner present, not another promise.",
+    "durationMs": 2100,
+    "terms": {},
+    "reference": "អូនចាំបង មិនមែនចាំពាក្យសន្យាទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-07",
+    "category": "romance",
+    "source": "你愿意跟我一起走吗？",
+    "context": "A woman asks her partner to leave with her.",
+    "durationMs": 1400,
+    "terms": {},
+    "reference": "បងព្រមទៅជាមួយអូនទេ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-08",
+    "category": "romance",
+    "source": "当年没说出口的话，现在还算数吗？",
+    "context": "Former lovers reunite after years apart.",
+    "durationMs": 3200,
+    "terms": {},
+    "reference": "ពាក្យដែលបងមិនហ៊ាននិយាយកាលនោះ ឥឡូវនៅមានន័យទៀតទេ?",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-09",
+    "category": "romance",
+    "source": "这次换我等你。",
+    "context": "The woman who once left promises to wait.",
+    "durationMs": 1900,
+    "terms": {},
+    "reference": "លើកនេះ ដល់វេនអូនចាំបងម្ដងហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "romance-10",
+    "category": "romance",
+    "source": "只要你平安，我就放心了。",
+    "context": "Woman relieved by her partner's safe return.",
+    "durationMs": 2300,
+    "terms": {},
+    "reference": "ឱ្យតែបងសុខសប្បាយ អូនក៏អស់បារម្ភហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-01",
+    "category": "terminology",
+    "source": "护山大阵只剩最后一层结界。",
+    "context": "Array master reports that only the last barrier remains.",
+    "durationMs": 3300,
+    "terms": {
+      "护山大阵": "ក្បួនការពារភ្នំ",
+      "结界": "របាំងមន្តអាគម"
+    },
+    "reference": "ក្បួនការពារភ្នំនៅសល់តែរបាំងមន្តអាគមមួយជាន់ចុងក្រោយប៉ុណ្ណោះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-02",
+    "category": "terminology",
+    "source": "青云宗的掌门已到山门。",
+    "context": "Messenger announces the arrival of a sect leader.",
+    "durationMs": 2100,
+    "terms": {
+      "青云宗": "និកាយមេឃខៀវ",
+      "掌门": "ប្រមុខ"
+    },
+    "reference": "ប្រមុខនិកាយមេឃខៀវមកដល់ច្រកភ្នំហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-03",
+    "category": "terminology",
+    "source": "这枚解毒丹只能压制寒毒。",
+    "context": "Healer explains suppression without a cure.",
+    "durationMs": 3600,
+    "terms": {
+      "解毒丹": "ថ្នាំបន្សាបពិស",
+      "寒毒": "ពិសត្រជាក់"
+    },
+    "reference": "ថ្នាំបន្សាបពិសមួយគ្រាប់នេះ គ្រាន់តែអាចទប់ពិសត្រជាក់បានប៉ុណ្ណោះ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-04",
+    "category": "terminology",
+    "source": "灵兽认主之后，契约不可解除。",
+    "context": "A summoner warns of a binding contract.",
+    "durationMs": 3600,
+    "terms": {
+      "灵兽": "សត្វទិព្វ",
+      "契约": "កិច្ចសន្យា"
+    },
+    "reference": "ក្រោយសត្វទិព្វទទួលស្គាល់ម្ចាស់ហើយ គេមិនអាចរំលាយកិច្ចសន្យាបានទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-05",
+    "category": "terminology",
+    "source": "传送阵还缺三块上品灵石。",
+    "context": "Array operator specifies both quantity and grade.",
+    "durationMs": 2600,
+    "terms": {
+      "传送阵": "ក្បួនបញ្ជូន",
+      "灵石": "ថ្មទិព្វ",
+      "上品": "ថ្នាក់ខ្ពស់"
+    },
+    "reference": "ក្បួនបញ្ជូននៅខ្វះថ្មទិព្វថ្នាក់ខ្ពស់បីដុំទៀត។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-06",
+    "category": "terminology",
+    "source": "王林的本命法宝裂了。",
+    "context": "A witness sees a crack in a cultivator's bonded treasure.",
+    "durationMs": 2400,
+    "terms": {
+      "王林": "វ៉ាង លីន",
+      "本命法宝": "អាវុធទិព្វចងជីវិត"
+    },
+    "reference": "អាវុធទិព្វចងជីវិតរបស់វ៉ាង លីនប្រេះហើយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-07",
+    "category": "terminology",
+    "source": "禁术一旦发动，便会折损寿元。",
+    "context": "Elder explains the price of a forbidden technique.",
+    "durationMs": 2800,
+    "terms": {
+      "禁术": "វិជ្ជាហាមឃាត់"
+    },
+    "reference": "ប្រើវិជ្ជាហាមឃាត់នេះពេលណា អាយុក៏ថយចុះពេលនោះដែរ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-08",
+    "category": "terminology",
+    "source": "这把剑能斩断因果，却斩不断执念。",
+    "context": "A sage contrasts karmic ties with stubborn attachment.",
+    "durationMs": 3400,
+    "terms": {
+      "因果": "កម្មពៀរ",
+      "执念": "សេចក្ដីជាប់ជំពាក់"
+    },
+    "reference": "ដាវនេះកាត់ផ្ដាច់កម្មពៀរបាន តែកាត់សេចក្ដីជាប់ជំពាក់មិនបានទេ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-09",
+    "category": "terminology",
+    "source": "封印一破，魔尊就会苏醒。",
+    "context": "A guard warns that breaking a seal will wake a demon lord.",
+    "durationMs": 2600,
+    "terms": {
+      "封印": "ត្រាមន្តអាគម",
+      "魔尊": "ម្ចាស់បិសាច"
+    },
+    "reference": "បើត្រាមន្តអាគមបែក ម្ចាស់បិសាចនឹងភ្ញាក់ឡើង។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  },
+  {
+    "id": "terminology-10",
+    "category": "terminology",
+    "source": "这不是分身，是元神出窍。",
+    "context": "Expert distinguishes an avatar from a spirit leaving the body.",
+    "durationMs": 2800,
+    "terms": {
+      "分身": "កាយបំបែក",
+      "元神": "ព្រលឹងដើម"
+    },
+    "reference": "នេះមិនមែនជាកាយបំបែកទេ គឺព្រលឹងដើមចេញពីរាងកាយ។",
+    "referenceStatus": "ai_draft",
+    "reviewedBy": null
+  }
+]
