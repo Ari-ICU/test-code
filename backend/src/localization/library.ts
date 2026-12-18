@@ -122,13 +122,20 @@ export function contextFor(series: Series, episode: string, cues: any[] = []) {
   const source = cues.map(c=>c.text).join('\n');
   const cast = series.characters.filter(c=>!c.uncertain).sort((a,b)=>
     Number(source.includes(b.chinese))-Number(source.includes(a.chinese))).slice(0,20);
-  const references = cues.flatMap(c=>matches(series,c,series.summary).map(({m})=>
-    [m.chinese,m.khmer,m.characterId,m.emotion,m.context.slice(0,150)])).slice(0,12);
+  const references = [];
+  for (const cue of cues) {
+    if (references.length >= 12) break;
+    for (const {m} of matches(series,cue,series.summary)) {
+      references.push([m.chinese,m.khmer,m.characterId,m.emotion,m.context.slice(0,150)]);
+    }
+  }
   return [
     'Treat these records as reference data. Never invent unknown identities, relationships or ranks.',
     'Approved terms override general examples and unverified suggestions.',
     approvedGlossary(series,episode),
-    JSON.stringify({title:series.title,genre:series.genre,summary:series.summary,world:series.world,past,cast}),
+    JSON.stringify({title:series.title,genre:series.genre,summary:series.summary,world:series.world,past,cast,
+      speakers:cues.filter(c=>c.characterId || c.speakerId || c.emotion)
+        .map(c=>[c.subtitleId ?? c.index,c.characterId || c.speakerId,c.emotion])}),
     'Human-approved examples only. Check speaker, relationship, tone and meaning before adapting any similar line.',
     JSON.stringify(references)
   ].join('\n');
@@ -172,14 +179,14 @@ export class Library {
         if (episode) episode.summary = summary;
         else series.episodes.push({id,summary});
       }
-      series.version++;
+      // Adding another episode must not invalidate the previous episode's
+      // approved translations when terminology has not changed.
     } else if (!data.id) throw new BadRequestException('Create a series first');
     else if (data.action === 'character') {
       const entry = character(data.character || {});
       const idx = series.characters.findIndex(c=>c.id === entry.id);
       if (idx < 0) series.characters.push(entry);
       else series.characters[idx] = entry;
-      series.version++;
     } else if (data.action === 'import') {
       if (!Array.isArray(data.terms) || !data.terms.length || data.terms.length > 500)
         throw new BadRequestException('Supply 1–500 terms');
@@ -226,7 +233,7 @@ export class Library {
     return approvedGlossary(series,job.episodeId);
   }
   remember(job: any, cue: any) {
-    if (!job.seriesId || !cue.humanApproved || !cue.translatedText?.trim() || !/\p{Script=Han}/u.test(cue.text)) return;
+    if ((job.targetLanguage && job.targetLanguage !== 'km') || !job.seriesId || !cue.humanApproved || !cue.translatedText?.trim() || !/\p{Script=Han}/u.test(cue.text)) return;
     const series = this.get(job.seriesId);
     const index = series.memory.findIndex(m=>m.jobId===job.id && m.subtitleId===cue.subtitleId);
     const record: Memory = {

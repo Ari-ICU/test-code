@@ -154,3 +154,15 @@ test('subtitle approval is durable and blocks subsequent writes and unapproved e
   assert.equal(loaded.cues[0].humanApproved,true);
   assert.equal(loaded.cues[0].revisionHistory.at(-1).agent,'human');
 });
+
+test('meaning benchmark rejects always-accept and excludes unsigned references',()=>{
+  const fixtures = require('./fixtures/meaning_contrasts.json');
+  const {evaluateMeaning} = require('./meaning-evaluation');
+  const decisions = fixtures.map(row=>({...row,judgments:[
+    {text:row.reference,preservesMeaning:true},{text:row.contrast,preservesMeaning:true}
+  ]}));
+  assert.equal(evaluateMeaning(fixtures,decisions).accuracy,null);
+  assert.equal(evaluateMeaning(fixtures,decisions,true).accuracy,0);
+  decisions[0].judgments[1].preservesMeaning=false;
+  assert.equal(evaluateMeaning(fixtures,decisions,true).correct,1);
+});

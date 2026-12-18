@@ -4581,6 +4581,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.subtitleId = stableId;
 
     if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
+    if (finding.originalChinese && finding.originalChinese !== cue.text)
+      throw new ConflictException('The Chinese source changed. Run a fresh review.');
     if (this.activeJobRuns.has(jobId)) throw new ConflictException('Review still running');
     const textToApply = typeof edited === 'string' ? edited.trim() : finding.suggestedKhmer || cue.translatedText || '';
     if (!textToApply || textToApply.length > 4000 || !detectTranslationIssues(cue.text,textToApply,'km',this.buildDeterministicQaOptions(job)).ok)
@@ -4589,6 +4591,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.applied = true;
     finding.reverted = false;
     finding.humanApproved = true;
+    // One explicit human decision establishes the final wording for the line.
+    for (const other of state.translationFindings) {
+      if (other!==finding && other.subtitleId===stableId && !other.humanApproved) other.reverted=true;
+    }
 
     for (const batch of state.batches) {
       if (this.findingBelongsToBatch(batch, finding) && batch.stage === 'changes_requested') {
@@ -4630,12 +4636,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     finding.subtitleId = stableId;
 
     if (cue.locked || cue.humanApproved || this.activeJobRuns.has(jobId)) throw new ConflictException('Protected or busy subtitle');
-    const restored = finding.originalKhmer || cue.originalTranslation || cue.translatedText;
+    const restored = finding.applied && cue.translatedText===finding.suggestedKhmer
+      ? finding.originalKhmer || cue.originalTranslation || cue.translatedText : cue.translatedText;
     applyHumanApproval(cue, restored, 'Human rejected correction');
-    this.translationService.library?.remember(job,cue);
     finding.applied = false;
     finding.reverted = true;
     finding.humanApproved = true;
+    // One explicit human decision establishes the final wording for the line.
+    for (const other of state.translationFindings) {
+      if (other!==finding && other.subtitleId===stableId && !other.humanApproved) other.reverted=true;
+    }
 
     for (const batch of state.batches) {
       if (this.findingBelongsToBatch(batch, finding) && batch.stage === 'changes_requested') {
@@ -4651,6 +4661,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.recomputeWorkflowOutcome(state, { humanActed: true });
     this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+    this.translationService.library?.remember(job,cue);
     this.persistJobState(state);
     this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
       jobId,

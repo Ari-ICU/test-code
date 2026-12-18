@@ -247,7 +247,7 @@ export class TranslationService {
       job.message = `Loaded ${job.cues.length} subtitles from ${sourceLabel} — ready to export!`;
 
       const baseName = path.basename(job.fileName, path.extname(job.fileName));
-      const srtFileName = `${baseName}.${job.targetLanguage || targetLang}.srt`;
+      const srtFileName = `${baseName}.${job.id}.${job.targetLanguage || targetLang}.srt`;
       const srtOutputPath = job.outputs?.srtPath || path.join(this.outputsDir, srtFileName);
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
@@ -293,7 +293,7 @@ export class TranslationService {
     }
     params.filePath = safeVideoPath;
 
-    const fileName = params.fileName || path.basename(params.filePath);
+    const fileName = validateSimpleFileName(params.fileName || path.basename(params.filePath));
     const baseName = path.basename(fileName, path.extname(fileName));
     const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
     const id = 'job_' + crypto.randomUUID();
@@ -451,6 +451,7 @@ export class TranslationService {
     job.seriesId = series.id;
     job.episodeId = String(input.episodeId || '').trim().slice(0,100);
     job.glossaryVersion = series.version;
+    job.seriesRevision = series.revision;
     job.episodeGlossary = approvedGlossary(series,job.episodeId);
   }
 
@@ -460,7 +461,7 @@ export class TranslationService {
       throw new ConflictException('Pause processing before changing series context.');
     const series = this.library.change(input || {});
     for (const job of related) {
-      if (job.glossaryVersion === series.version) continue;
+      if (job.glossaryVersion === series.version && !['profile','character'].includes(input.action)) continue;
       this.bindSeries(job,job);
       job.cuesVersion = (job.cuesVersion || 0) + 1;
       job.contextChanged = true;
@@ -583,6 +584,7 @@ export class TranslationService {
         );
 
         signal.throwIfAborted();
+        if (!result.cues?.length) throw new Error('No dialogue was extracted. Check the source track and recognition settings.');
         job.cues = result.cues;
         job.modeUsed = result.mode;
         job.workDir = result.workDir;
@@ -662,7 +664,7 @@ export class TranslationService {
     if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
     const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
-      id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion,
+      id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion, seriesRevision:job.seriesRevision,
       lastClientRevision:job.lastClientRevision,
       cuesVersion: job.cuesVersion,
       status: safe.status,
@@ -894,11 +896,7 @@ export class TranslationService {
     job.cuesVersion = (job.cuesVersion || 0) + 1;
     this.invalidateOutputs(job);
     if (job.outputs?.srtPath) {
-      fs.writeFileSync(
-        job.outputs.srtPath,
-        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(job.outputs.srtPath,formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true}));
       job.outputs.srtStage = 'draft';
     }
     this.wsHub.addLog('system', 'info', `Updated ${cues.length} subtitle cues inline`);
@@ -925,6 +923,15 @@ export class TranslationService {
       cue.emotion = String(input.emotion || '').trim().slice(0,80);
     } else {
       if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
+      const wf = this.getWorkforceStateForJob(id);
+      if (action==='approve' && wf?.translationFindings?.some(f=>
+        (f.subtitleId ? f.subtitleId===cueId : f.cueIndex===idx) && !f.humanApproved && !f.reverted &&
+        (!f.applied || f.category==='reviewer_rejected'))) {
+        throw new ConflictException('Resolve this line in Workforce → Translation QA before approval.');
+      }
+      if (action==='approve' && wf?.timestampProposals?.some(p=>
+        (p.subtitleId ? p.subtitleId===cueId : p.cueIndex===idx) && p.status==='proposed'))
+        throw new ConflictException('Resolve proposed timing before approving this subtitle.');
       const text = action === 'restore' ? cue.revisionHistory[input.revision]?.text : cue.translatedText;
       if (!text?.trim() || !['approve','restore'].includes(action)) throw new BadRequestException('Invalid subtitle decision');
       if (action === 'approve') {
@@ -1029,8 +1036,11 @@ export class TranslationService {
     const workforceState = this.getWorkforceStateForJob(jobId);
     const exportGate = evaluateExportSafety({ qualityReport: report, workforceState });
     if (job.status === 'running' || this.reviewing?.(jobId)) exportGate.blockingReasons.push('Processing is still active');
-    if (job.seriesId && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
-      exportGate.blockingReasons.push('Approve every series subtitle before release');
+    if (job.sourceVersion && job.status !== 'completed') exportGate.blockingReasons.push('Finish translation before release');
+    if (job.seriesId && this.library.get(job.seriesId).version !== job.glossaryVersion)
+      exportGate.blockingReasons.push('Series terminology changed. Refresh the job before release.');
+    if ((job.seriesId || (job.sourceVersion && job.targetLanguage==='km')) && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
+      exportGate.blockingReasons.push('Approve every spoken subtitle before release');
     if (job.seriesId && report.checks.glossary.mismatchCount)
       exportGate.blockingReasons.push('Resolve approved glossary mismatches');
     exportGate.allowed = !exportGate.blockingReasons.length;
@@ -1668,11 +1678,7 @@ export class TranslationService {
 
     // Flush latest inline edits/modernizations to SRT before embedding into video
     if (job.outputs?.srtPath) {
-      fs.writeFileSync(
-        job.outputs.srtPath,
-        formatCuesToSrt(job.cues, { useTranslated: true, bilingual: false }),
-        'utf8'
-      );
+      atomicWrite(job.outputs.srtPath,formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true}));
     }
 
     const burn = format === 'mp4' ? options.burnSubtitles !== false : Boolean(options.burnSubtitles);
@@ -1729,7 +1735,7 @@ export class TranslationService {
       return readyPayload;
     }
 
-    const lockKey = `${job.id}:${cacheKey}`;
+    const lockKey = `${job.id}:${currentCuesVersion}:${cacheKey}`;
     let task = this.muxInFlight.get(lockKey);
     if (!task) {
       const broadcastProgress = (

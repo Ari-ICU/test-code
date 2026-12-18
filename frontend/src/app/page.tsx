@@ -73,6 +73,7 @@ interface TranslationJob {
   fileName: string;
   inputType: 'video' | 'subtitle';
   targetLanguage: string;
+  seriesRevision?: number;
   seriesId?: string;
   episodeId?: string;
   lastClientRevision?: number;
@@ -261,7 +262,7 @@ export default function DashboardPage() {
     if(currentJob?.seriesId) apiRequest('/api/jobs/series/'+currentJob.seriesId)
       .then(s=>{if(active)setCast(s.characters)}).catch(()=>{});
     return ()=>{active=false};
-  },[currentJob?.seriesId,(currentJob as any)?.glossaryVersion]);
+  },[currentJob?.seriesId,currentJob?.seriesRevision]);
   const [isTranslating, setIsTranslating] = useState(false);
   const [existingSrtInfo, setExistingSrtInfo] = useState<{
     srtPath: string;
@@ -840,9 +841,10 @@ export default function DashboardPage() {
 
   const handleSyncJobs = async () => {
     try {
+      await autosaveRef.current?.flush();
       const [data, modelsData] = await Promise.all([
         jobsService.listJobs(),
-        browserService.getModels(true)
+        browserService.getModels(true).catch(()=>({models:[]}))
       ]);
       if (Array.isArray(data.jobs) && data.jobs.length > 0) {
         const activeOrLast = data.jobs.find((j:any)=>j.id===visibleId.current) || data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
@@ -863,8 +865,12 @@ export default function DashboardPage() {
   // Remove all active & cached jobs on backend and reset Studio to clean state
   const handleClearAllJobs = async () => {
     try {
+      await autosaveRef.current?.flush();
       await jobsService.clearAllJobs();
-    } catch (_) {}
+    } catch (error:any) {
+      showPopup('Could not archive jobs',error.message,'error');
+      return;
+    }
     cuesRef.current = [];
     activeIdxRef.current = null;
     setCurrentJob(null);
