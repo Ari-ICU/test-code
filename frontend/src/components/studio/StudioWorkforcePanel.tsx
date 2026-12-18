@@ -1,5 +1,6 @@
 'use client';
 
+import { BatchReviewResults, batchStatus, getBatchBadge, type ReviewResult } from './BatchReviewResults';
 import React, { useState } from 'react';
 import Link from 'next/link';
 import {
@@ -318,6 +319,9 @@ export interface WorkforceSnapshotData {
         approvedCount: number;
         rejectedCount: number;
         correctedCount: number;
+        reviewedByChatGpt?: boolean;
+        geminiReview?: ReviewResult;
+        chatgptReview?: ReviewResult;
         timestampIssuesCount: number;
         lastError: string | null;
       }>;
@@ -499,26 +503,6 @@ export function getVerificationBadgeClasses(source: VerificationSource | undefin
   }
 }
 
-function getBatchStageLabel(stage: string): { label: string; cls: string } {
-  switch (stage) {
-    case 'translating':
-      return { label: 'Translating', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35' };
-    case 'translation_completed':
-      return { label: 'Translation completed', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
-    case 'reviewing':
-      return { label: 'Reviewing', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
-    case 'changes_requested':
-      return { label: 'Changes requested', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
-    case 'rechecking':
-      return { label: 'Rechecking', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
-    case 'approved':
-      return { label: 'Approved', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
-    case 'failed':
-      return { label: 'Failed', cls: 'bg-red-500/15 text-red-300 border-red-500/35' };
-    default:
-      return { label: 'Waiting', cls: 'bg-zinc-700/30 text-zinc-400 border-zinc-600/40' };
-  }
-}
 
 function formatShortTime(iso: string | null | undefined): string {
   if (!iso) return 'Never';
@@ -1260,7 +1244,7 @@ export function StudioWorkforcePanel({
           <div className="space-y-1.5">
             {jobState?.batches?.length ? (
               jobState.batches.map((b) => {
-                const st = getBatchStageLabel(b.stage);
+                const st = getBatchBadge(batchStatus(b));
                 return (
                   <div
                     key={b.batchIndex}
@@ -1276,6 +1260,8 @@ export function StudioWorkforcePanel({
                       <div className="text-[10px] text-zinc-500">
                         Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
                       </div>
+                      <BatchReviewResults batch={b} />
+                      {b.lastError && <div className="text-red-400 break-words">{b.lastError}</div>}
                     </div>
                     <span className={`px-2 py-0.5 rounded border text-[10px] font-medium ${st.cls}`}>
                       {st.label}

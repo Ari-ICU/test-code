@@ -147,7 +147,20 @@ export interface EmployeeState {
   statusReason?: string | null;
 }
 
+export interface ReviewResult {
+  status: 'running' | 'completed' | 'failed' | 'skipped';
+  retries: number;
+  approved?: number;
+  corrected?: number;
+  suggested?: number;
+  rejected?: number;
+  missing?: number;
+  error?: string;
+}
+
 export interface BatchRecord {
+  geminiReview?: ReviewResult;
+  chatgptReview?: ReviewResult;
   batchIndex: number;
   totalBatches: number;
   startCueIndex: number;

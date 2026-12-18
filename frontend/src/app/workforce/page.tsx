@@ -1,5 +1,6 @@
 'use client';
 
+import { BatchReviewResults, batchStatus, getBatchBadge } from '@/components/studio/BatchReviewResults';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import GeminiAccountCard from '@/components/studio/GeminiAccountCard';
@@ -72,27 +73,6 @@ function getDetectionStatusClasses(status: DetectionOverallStatus): string {
     case 'ERROR':
     default:
       return 'bg-red-500/15 text-red-300 border-red-500/35';
-  }
-}
-
-function getBatchBadge(stage: string): { label: string; cls: string } {
-  switch (stage) {
-    case 'translating':
-      return { label: 'Translating', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35' };
-    case 'translation_completed':
-      return { label: 'Draft Ready', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
-    case 'reviewing':
-      return { label: 'Reviewing', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
-    case 'changes_requested':
-      return { label: 'Changes Requested', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
-    case 'rechecking':
-      return { label: 'Rechecking', cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35' };
-    case 'approved':
-      return { label: 'Approved', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
-    case 'failed':
-      return { label: 'Failed', cls: 'bg-red-500/15 text-red-300 border-red-500/35' };
-    default:
-      return { label: 'Waiting', cls: 'bg-zinc-700/30 text-zinc-400 border-zinc-600/40' };
   }
 }
 
@@ -294,7 +274,7 @@ export default function WorkforcePage() {
 
   const allDiscoveredModels = detection?.models?.discovered || [];
   const selectableModels = detection?.models?.verifiedSelectable || snapshot?.discoveredModels || [];
-  const approvedBatches = (jobState?.batches || []).filter((b) => b.stage === 'approved').length;
+  const approvedBatches = (jobState?.batches || []).filter((b) => status === 'approved' || status === 'ai_corrected').length;
 
   const reviewerModelAccessStatus: AccessStatusValue | null = useMemo(() => {
     if (!reviewer?.actualModel) return 'UNAVAILABLE';
@@ -428,8 +408,8 @@ export default function WorkforcePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleJobAction('retry', { batchSize: 20 })}
-                  disabled={!selectedJobId || cuesCount === 0 || busy}
+                  onClick={() => handleJobAction('retry', {})}
+                  disabled={busy || !jobState?.batches.some(b => batchStatus(b) === 'failed')}
                   className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-[#1c202a] hover:bg-[#252a37] border border-[#2d3343] text-zinc-300 text-xs disabled:opacity-40 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -520,12 +500,13 @@ export default function WorkforcePage() {
               <div className="flex min-h-0 flex-1 flex-col gap-2.5">
                 {jobState?.batches?.length ? (() => {
                   const batches = jobState.batches;
-                  const approvedCnt = batches.filter((b) => b.stage === 'approved').length;
+                  const statuses = batches.map(batchStatus);
+                  const approvedCnt = statuses.filter(s => s === 'approved').length;
+                  const correctedCnt = statuses.filter(s => s === 'ai_corrected').length;
+                  const humanCnt = statuses.filter(s => s === 'changes_requested').length;
                   const draftCnt = batches.filter((b) => b.stage === 'translation_completed').length;
-                  const failedCnt = batches.filter((b) => b.stage === 'failed').length;
-                  const activeCnt = batches.filter(
-                    (b) => b.stage === 'translating' || b.stage === 'reviewing' || b.stage === 'rechecking'
-                  ).length;
+                  const failedCnt = statuses.filter(s => s === 'failed').length;
+                  const activeCnt = statuses.filter(s => ['translating','reviewing','rechecking'].includes(s)).length;
                   return (
                     <>
                       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-[#161922] border border-[#242936] px-3 py-2 text-[11px]">
@@ -533,6 +514,8 @@ export default function WorkforcePage() {
                           <span className="text-emerald-400 font-medium">{approvedCnt} Approved</span>
                           <span className="text-zinc-600">·</span>
                           <span className="text-sky-300">{draftCnt} Draft Ready</span>
+                          {correctedCnt > 0 && <span className="text-teal-300">{correctedCnt} AI Corrected</span>}
+                          {humanCnt > 0 && <span className="text-amber-300">{humanCnt} Needs Human Review</span>}
                           {activeCnt > 0 && (
                             <>
                               <span className="text-zinc-600">·</span>
@@ -549,7 +532,7 @@ export default function WorkforcePage() {
                         {failedCnt > 0 && !isRunning && (
                           <button
                             type="button"
-                            onClick={() => handleJobAction('retry', { batchSize: 20 })}
+                            onClick={() => handleJobAction('retry', {})}
                             disabled={busy}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-200 text-[10px] font-medium disabled:opacity-40 transition-colors"
                           >
@@ -560,14 +543,15 @@ export default function WorkforcePage() {
                       </div>
                       <div role="region" aria-label="Batch queue" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
                         {batches.map((b) => {
-                          const st = getBatchBadge(b.stage);
+                          const status = batchStatus(b);
+                          const st = getBatchBadge(status);
                           return (
                             <div
                               key={b.batchIndex}
                               className={`rounded-lg bg-[#161922] border px-3 py-2.5 flex items-start justify-between gap-3 text-xs ${
-                                b.stage === 'failed'
+                                status === 'failed'
                                   ? 'border-red-500/35'
-                                  : b.stage === 'approved'
+                                  : status === 'approved' || status === 'ai_corrected'
                                   ? 'border-emerald-500/25'
                                   : 'border-[#242936]'
                               }`}
@@ -582,6 +566,7 @@ export default function WorkforcePage() {
                                 <div className="text-[11px] text-zinc-400 mt-0.5">
                                   Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
                                 </div>
+                                <BatchReviewResults batch={b} />
                                 {b.lastError && (
                                   <div className="text-[11px] text-red-400 mt-1 break-words">{b.lastError}</div>
                                 )}

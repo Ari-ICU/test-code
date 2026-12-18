@@ -2607,3 +2607,61 @@ test('Regression: re-running QA on same jobId generates a fresh reviewRunId so C
     cleanup();
   }
 });
+
+const reviewIds = prompt => JSON.parse(prompt.split('Batch:\n').pop()).map(row => row.id);
+const approvals = ids => JSON.stringify({reviews: ids.map(id => ({id, approved: true}))});
+
+test('Invalid scores and malformed JSON split independently with fresh submission keys', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: Array.from({length: 4}, () => ({text: '快走', translatedText: 'ឆាប់ទៅ!'}))
+  });
+  try {
+    const { executor, calls } = createThreeStageExecutor({
+      proReply: p => reviewIds(p).length === 4
+        ? '{"reviews":[{"id":1,"approved":true,"scores":{"meaning":9}}]}' : approvals(reviewIds(p)),
+      chatgptHandler: p => reviewIds(p).length === 4 ? '{broken' : approvals(reviewIds(p))
+    });
+    const state = await svc.runWorkforcePipeline(jobId, {
+      executorOverride: executor, enableChatGptQa: true, skipTranslationIfPresent: true
+    });
+    const groups = [[1,2,3,4],[1,2],[3,4]];
+    assert.deepEqual(calls.map(c => reviewIds(c.prompt)), [...groups, ...groups]);
+    assert.equal(new Set(calls.map(c => c.opts.idempotencyKey)).size, 6);
+    for (const review of [state.batches[0].geminiReview, state.batches[0].chatgptReview]) {
+      assert.equal(review.status, 'completed');
+      assert.equal(review.approved, 4);
+      assert.equal(review.retries, 2);
+    }
+  } finally { cleanup(); }
+});
+
+test('Retry skips human review and completed passes, preserving translations on split failure', async () => {
+  const { svc, jobId, job, cleanup } = createWorkforceHarness({
+    cues: Array.from({length: 6}, () => ({text: '快走', translatedText: 'ឆាប់ទៅ!'}))
+  });
+  try {
+    let retry = false;
+    const { executor, calls } = createThreeStageExecutor({
+      proReply: p => {
+        const ids = reviewIds(p);
+        if (ids[0] === 1) return '{"reviews":[{"id":1,"approved":false},{"id":2,"approved":true}]}';
+        if (!retry && ids[0] >= 5) return ids.length === 1 && ids[0] === 5
+          ? '{"reviews":[{"id":5,"approved":true,"correctedKhmer":"ទៅលឿន!"}]}' : '{broken';
+        return approvals(ids);
+      },
+      chatgptHandler: p => !retry && reviewIds(p)[0] === 3 ? '{broken' : approvals(reviewIds(p))
+    });
+    const options = {executorOverride: executor, enableChatGptQa: true, skipTranslationIfPresent: true, batchSize: 2};
+    const state = await svc.runWorkforcePipeline(jobId, options);
+    assert.equal(state.batches[0].stage, 'changes_requested');
+    assert.equal(state.batches[1].chatgptReview.status, 'failed');
+    assert.equal(state.batches[2].geminiReview.status, 'failed');
+    assert.equal(job.cues[4].translatedText, 'ឆាប់ទៅ!');
+    retry = true;
+    calls.length = 0;
+    await svc.runWorkforcePipeline(jobId, {...options, retryOnlyFailed: true});
+    await svc.runWorkforcePipeline(jobId, {...options, retryOnlyFailed: true});
+    assert.deepEqual(calls.map(c => c.opts.accountId + ':' + reviewIds(c.prompt)).sort(),
+      ['acc_chatgpt_1:3,4','acc_chatgpt_1:5,6','acc_primary:5,6']);
+  } finally { cleanup(); }
+});

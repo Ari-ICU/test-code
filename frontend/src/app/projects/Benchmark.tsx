@@ -57,7 +57,14 @@ export default function Benchmark() {
       }}
     >
       <summary>Quality benchmark</summary>
-      <p role="status">{status}</p>
+      <div aria-live="polite">
+        {status.startsWith('Unverified') ? (
+          <div className="mt-3 rounded-xl border border-slate-700 bg-slate-900/50 p-5 text-sm text-slate-300">
+            <strong className="text-slate-100">Unverified · No human evaluations yet</strong>
+            <div className="mt-2">Run <code>benchmark:v4</code> with authorized references and ratings to see quality scores here.</div>
+          </div>
+        ) : status && <p role="status">{status}</p>}
+      </div>
       {report && (
         <>
           <select aria-label="Evaluation date" value={index} onChange={(e) => select(Number(e.target.value))}>

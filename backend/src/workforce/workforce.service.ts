@@ -30,8 +30,8 @@ import {
   getStableCueId,
   isFindingPendingHumanApproval,
   recordAgentSuggestion,
-  validateStructuredReviewOutput
 } from './review-validator';
+import { recoverReview, reviewFormat } from './review-recovery';
 import {
   classifyModels,
   mapDiscoverySourceToVerificationSource,
@@ -3066,10 +3066,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
       const prior = this.jobStates.get(jobId);
       const existingState = prior?.cuesVersion === job.cuesVersion ? prior : undefined;
-      if (options.retryOnlyFailed && existingState?.workflowStage === 'COMPLETED'
-        && existingState.batches.every(batch=>batch.stage==='approved' && (!useLiveChatGpt || batch.reviewedByChatGpt))) {
-        return existingState;
+      if (options.retryOnlyFailed && !existingState?.batches.length) {
+        throw new ConflictException('No matching batch history. Refresh the job before retrying.');
       }
+      const retryIndices = options.retryOnlyFailed ? new Set(existingState!.batches
+        .filter(b => b.stage === 'failed' || b.geminiReview?.status === 'failed' ||
+          (useLiveChatGpt && b.chatgptReview?.status === 'failed'))
+        .map(b => b.batchIndex)) : undefined;
+      if (retryIndices && !retryIndices.size) return existingState!;
+      const finalOnly = new Set(existingState?.batches.filter(b => retryIndices?.has(b.batchIndex) &&
+        b.geminiReview?.status === 'completed' && b.chatgptReview?.status === 'failed').map(b => b.batchIndex));
       const batches =
         options.retryOnlyFailed && existingState && existingState.batches.length > 0
           ? existingState.batches
@@ -3152,7 +3158,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       ) => {
         if (this.cancelledJobs.has(jobId)) return;
 
-        if (options.retryOnlyFailed && batch.stage === 'approved' && (!useLiveChatGpt || batch.reviewedByChatGpt)) {
+        if (retryIndices && (!retryIndices.has(batch.batchIndex) || finalOnly.has(batch.batchIndex))) {
           totalTranslated += batch.translatedCount;
           completedBatchesCount++;
           return;
@@ -3191,7 +3197,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               }
             }
 
-            const editable = slice.flatMap((cue,i)=>cue.humanApproved || cue.locked ? [] :
+            const editable = slice.flatMap((cue,i)=>cue.humanApproved || cue.locked || (retryIndices && cue.translatedText?.trim()) ? [] :
               [{cue,id:getStableCueId(cue,batch.startCueIndex+i+1),i}]);
             if (!editable.length) throw new Error('Protected subtitles need human attention');
             const ids = editable.map(entry=>entry.id);
@@ -3394,7 +3400,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       });
 
       // ---- STAGE 2: Employee 2 (Gemini Pro Reviewer) + Stage 3 (ChatGPT Final QA) ----
-      await this.runReviewerStage(job, state, verification.reviewer, exec, useLiveChatGpt, !options.executorOverride);
+      await this.runReviewerStage(job, state, verification.reviewer, exec, useLiveChatGpt, !options.executorOverride, retryIndices, finalOnly);
 
       // ---- STAGE 4: Deterministic Khmer & Timing QA ----
       const qaOptions = this.buildDeterministicQaOptions(job);
@@ -3503,7 +3509,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     reviewerInfo: { available: boolean; model: string | null; isExplicitFallback: boolean; reason?: string },
     exec: PromptExecutor,
     useLiveChatGpt = true,
-    requireDetails = false
+    requireDetails = false,
+    retryIndices?: Set<number>,
+    finalOnly = new Set<number>()
   ) {
     const qaOptions = this.buildDeterministicQaOptions(job);
 
@@ -3529,7 +3537,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const reviewerModel = reviewerInfo.model;
     const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
-      (b) => b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking'
+      (b) => (!retryIndices || retryIndices.has(b.batchIndex)) &&
+        (finalOnly.has(b.batchIndex) || b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking')
     );
     if (reviewableBatches.length === 0) {
       this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', 'No reviewable batches');
@@ -3653,7 +3662,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if (this.cancelledJobs.has(job.id)) break;
 
       // Guard: never review incomplete translation batch
-      if (batch.stage !== 'translation_completed' && batch.stage !== 'changes_requested' && batch.stage !== 'rechecking') {
+      if (!finalOnly.has(batch.batchIndex) && batch.stage !== 'translation_completed' && batch.stage !== 'changes_requested' && batch.stage !== 'rechecking') {
         continue;
       }
 
@@ -3662,226 +3671,260 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       this.inFlightBatches.add(lockKey);
 
       try {
-        batch.stage = batch.stage === 'changes_requested' ? 'rechecking' : 'reviewing';
-        batch.updatedAt = new Date().toISOString();
-        this.employees.gemini_pro_reviewer.currentBatchIndex = batch.batchIndex;
-        this.persistJobState(state);
-
-        const switchCheck = await this.switchAndVerifyModel('gemini_pro_reviewer', reviewerModel, exec);
-        if (!switchCheck.ok) {
-          const reason =
-            switchCheck.error ||
-            `Failed to switch and verify reviewer model "${reviewerModel}" — refusing to submit prompt.`;
-          batch.stage = 'changes_requested';
-          batch.lastError = reason;
-          this.setStageState(state, 'gemini_pro_reviewer', rIdx > 0 ? 'PARTIAL' : 'FAILED', reason);
-          if (!cgParticipated && !cgUnavailable) {
-            this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped due to Gemini Pro switch failure');
-          }
-          this.persistJobState(state);
-          return;
-        }
-
         const slice = job.cues.slice(batch.startCueIndex, batch.endCueIndex + 1);
-        const batchPayload = slice.map((c: any, idx: number) => ({
-          id: getStableCueId(c, batch.startCueIndex + idx + 1),
-          startMs: c.startMs,
-          endMs: c.endMs,
-          chinese: c.text || '',
-          proposedEditForVerification: c.pendingLanguageEdit,
-          khmer: c.translatedText || ''
-        }));
-
-        const assertCurrent = this.batchGuard(job,batch);
         const reviewContext = JSON.stringify(guidance(slice.map(c=>c.text).join('\n'))) + '\n' + (this.translationService.localizationContext?.(job,slice) || '') +
           '\n' + getTranslationStyleGuide('km',job.translationStyle || 'natural') +
           '\n' + sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\nEvery correction requires correctedKhmer, reason, category, severity (error or warning) and confidence (a numeric estimate from 0 to 1).\n';
-        const reviewPrompt =
-          `You are a Senior Chinese-to-Khmer QA Manager.\n` +
-          reviewContext +
-          `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
-          `Verify any proposedEditForVerification against Chinese before adopting it in correctedKhmer. Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
-          `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
-          `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object,"proposedStartMs"?:number,"proposedEndMs"?:number,"timestampEvidence"?:string}]}\n` +
-          (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
-          `Batch:\n${JSON.stringify(batchPayload)}`;
-
-        // Stage 2: Gemini Pro Reviewer (QA Pass 1)
-        // Safe retry: ONLY retry pre-submission transient errors; NEVER duplicate an already-submitted prompt.
-        let rawReview = '';
-        let lastReviewErr: any = null;
-        const proIdempotencyKey = `${job.id}:${reviewRunId}:gemini_pro:batch:${batch.batchIndex}`;
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          try {
-            rawReview = await exec.enqueuePrompt(reviewPrompt, {
-              signal: this.reviewSignals.get(job.id)?.signal,
-              model: reviewerModel,
-              accountId: 'acc_primary',
-              newChat: true,
-              idempotencyKey: proIdempotencyKey,
-              statusLabel:
-                attempt > 1
-                  ? `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
-                  : `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-            });
-            lastReviewErr = null;
-            break;
-          } catch (revErr: any) {
-            lastReviewErr = revErr;
-            const errMsg = String(revErr?.message || '').toLowerCase();
-            const alreadySubmitted = Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out');
-            const isBlockingOrDisconnect =
-              /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|login_required|sign-in|rate\s*limit|duplicate/i.test(
-                errMsg
-              );
-            const isPreSubmissionTransient =
-              errMsg.includes('encountered an error') ||
-              errMsg.includes('encountering an error') ||
-              errMsg.includes('try again') ||
-              errMsg.includes('remained unsent');
-            if (
-              !isPreSubmissionTransient ||
-              alreadySubmitted ||
-              isBlockingOrDisconnect ||
-              attempt >= 2 ||
-              this.cancelledJobs.has(job.id)
-            ) {
-              throw revErr;
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-        }
-        if (this.cancelledJobs.has(job.id)) break;
-        if (lastReviewErr) throw lastReviewErr;
-        assertCurrent();
-
-        const expectedIds = batchPayload.map((x: any) => x.id);
-        const validation = validateStructuredReviewOutput(rawReview, expectedIds, requireDetails);
-        if (!validation.ok) {
-          // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
-          const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;
-          proFailedBatches++;
-          proLastError = errDetail;
-          batch.stage = 'failed';
-          batch.lastError = errDetail;
+        if (!finalOnly.has(batch.batchIndex)) {
+          batch.geminiReview = {status: 'running', retries: 0};
+          batch.chatgptReview = undefined;
+          batch.reviewedByChatGpt = false;
+          batch.stage = batch.stage === 'changes_requested' ? 'rechecking' : 'reviewing';
           batch.updatedAt = new Date().toISOString();
-          this.updateEmployee('gemini_pro_reviewer', {
-            failedCount: proFailedBatches,
-            lastError: errDetail
-          });
-          this.addWorkflowWarning(state, `${errDetail} — original translations preserved unchanged`);
+          this.employees.gemini_pro_reviewer.currentBatchIndex = batch.batchIndex;
           this.persistJobState(state);
-          this.emitEvent('employee_task_failed', 'gemini_pro_reviewer', {
-            jobId: job.id,
-            batchIndex: batch.batchIndex,
-            status: 'ERROR',
-            message: errDetail
-          });
-          continue;
-        }
-        const parsedReviews = validation.reviewsById;
-        for (const [id,item] of parsedReviews) {
-          if (item.scores) state.linguisticEstimates[id] = Object.fromEntries(
-            semanticDimensions.filter(key=>item.scores[key]!==undefined).map(key=>[key,item.scores[key]]));
-        }
-        let bApproved = 0;
-        let bRejected = 0;
-        let bCorrected = 0;
-        let bMissing = 0;
-        const bMissingIds: number[] = [];
-        let bTsIssues = 0;
 
-        for (let i = 0; i < slice.length; i++) {
-          const globalIdx = batch.startCueIndex + i;
-          const cue = job.cues[globalIdx];
-          const expectedId = getStableCueId(cue, globalIdx + 1);
-          ensureCueProtectionFields(cue, expectedId);
-          const rev = parsedReviews.get(expectedId);
-
-          if (!rev) {
-            // Missing review result MUST NOT auto-approve; record a finding and require human review
-            bMissing++;
-            proMissingTotal++;
-            bMissingIds.push(expectedId);
-            if (!proMissingIds.includes(expectedId)) proMissingIds.push(expectedId);
-            const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
-            if (!det.ok) {
-              bRejected++;
+          const switchCheck = await this.switchAndVerifyModel('gemini_pro_reviewer', reviewerModel, exec);
+          if (!switchCheck.ok) {
+            const reason =
+              switchCheck.error ||
+              `Failed to switch and verify reviewer model "${reviewerModel}" — refusing to submit prompt.`;
+            batch.stage = 'failed';
+            batch.geminiReview = {status: 'failed', retries: 0, error: reason};
+            batch.lastError = reason;
+            this.setStageState(state, 'gemini_pro_reviewer', rIdx > 0 ? 'PARTIAL' : 'FAILED', reason);
+            if (!cgParticipated && !cgUnavailable) {
+              this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped due to Gemini Pro switch failure');
             }
-            state.translationFindings.push({
-              id: `qa_missing_${job.id}_${expectedId}_${Date.now()}_${i}`,
-              cueIndex: globalIdx,
-              subtitleId: expectedId,
-              severity: det.ok ? 'warning' : 'error',
-              category: 'missing_review',
-              agent: 'gemini_pro_reviewer',
-              message: det.ok
-                ? `[Gemini Pro QA] Missing review result for cue #${expectedId} — not auto-approved; requires review`
-                : `[Gemini Pro QA] Missing review result for cue #${expectedId} and deterministic Khmer QA failed: ${det.reasons.join(', ')}`,
-              originalChinese: cue.originalChinese || cue.text || '',
-              originalKhmer: cue.originalTranslation || cue.translatedText || '',
-              applied: false,
-              timestamp: new Date().toISOString()
-            });
+            this.persistJobState(state);
             continue;
           }
 
-          const currentKhmer = String(cue.translatedText || '').trim();
-          const rawSuggestion = typeof rev.correctedKhmer === 'string' ? rev.correctedKhmer.trim() : '';
-          const cleanedSuggestion = rawSuggestion ? cleanTranslatedSubtitleText(rawSuggestion, 'km') : '';
-          const hasCorrectionRequired = Boolean(
-            rawSuggestion && (cleanedSuggestion !== currentKhmer || (!cleanedSuggestion && rawSuggestion !== currentKhmer))
-          );
+          const batchPayload = slice.map((c: any, idx: number) => ({
+            id: getStableCueId(c, batch.startCueIndex + idx + 1),
+            startMs: c.startMs,
+            endMs: c.endMs,
+            chinese: c.text || '',
+            proposedEditForVerification: c.pendingLanguageEdit,
+            khmer: c.translatedText || ''
+          }));
 
-          if (hasCorrectionRequired) {
-            const detCheck = detectTranslationIssues(cue.text, cleanedSuggestion, 'km', qaOptions);
-            const suggestionText = cleanedSuggestion || rawSuggestion;
-            const reasonText = rev.reason || (rev.approved ? 'Senior QA Khmer phrasing correction' : 'Rejected by Gemini Pro QA');
-            delete cue.pendingLanguageEdit;
-            const applyRes = recordAgentSuggestion(cue, {
-              agent: 'gemini_pro_reviewer',
-              suggestedKhmer: suggestionText,
-              reason: !detCheck.ok
-                ? `[Invalid Khmer suggestion blocked: ${detCheck.reasons.join(', ')}] ${reasonText}`
-                : reasonText,
-              autoApply: detCheck.ok
+          const assertCurrent = this.batchGuard(job,batch);
+          const reviewPrompt = (items: {id: number}[]) =>
+            `You are a Senior Chinese-to-Khmer QA Manager.\n` +
+            reviewContext +
+            `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
+            `Verify any proposedEditForVerification against Chinese before adopting it in correctedKhmer. Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
+            `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
+            'For timing suggestions include proposedStartMs, proposedEndMs and timestampEvidence.\n' +
+            reviewFormat(semanticDimensions) +
+            (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+            `Batch:\n${JSON.stringify(items)}`;
+
+          // Stage 2: Gemini Pro Reviewer (QA Pass 1)
+          // Safe retry: ONLY retry pre-submission transient errors; NEVER duplicate an already-submitted prompt.
+          let rawReview = '';
+          let lastReviewErr: any = null;
+          const proIdempotencyKey = `${job.id}:${reviewRunId}:gemini_pro:batch:${batch.batchIndex}`;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+              rawReview = await exec.enqueuePrompt(reviewPrompt(batchPayload), {
+                signal: this.reviewSignals.get(job.id)?.signal,
+                model: reviewerModel,
+                accountId: 'acc_primary',
+                newChat: true,
+                idempotencyKey: proIdempotencyKey,
+                statusLabel:
+                  attempt > 1
+                    ? `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
+                    : `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+              });
+              lastReviewErr = null;
+              break;
+            } catch (revErr: any) {
+              lastReviewErr = revErr;
+              const errMsg = String(revErr?.message || '').toLowerCase();
+              const alreadySubmitted = Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out');
+              const isBlockingOrDisconnect =
+                /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|login_required|sign-in|rate\s*limit|duplicate/i.test(
+                  errMsg
+                );
+              const isPreSubmissionTransient =
+                errMsg.includes('encountered an error') ||
+                errMsg.includes('encountering an error') ||
+                errMsg.includes('try again') ||
+                errMsg.includes('remained unsent');
+              if (
+                !isPreSubmissionTransient ||
+                alreadySubmitted ||
+                isBlockingOrDisconnect ||
+                attempt >= 2 ||
+                this.cancelledJobs.has(job.id)
+              ) {
+                throw revErr;
+              }
+              await new Promise((r) => setTimeout(r, 2000));
+            }
+          }
+          if (this.cancelledJobs.has(job.id)) break;
+          if (lastReviewErr) throw lastReviewErr;
+          assertCurrent();
+
+          const validation = await recoverReview(rawReview, batchPayload, requireDetails, () => {
+            this.reviewSignals.get(job.id)?.signal.throwIfAborted();
+            assertCurrent();
+          }, (group, part) => {
+            batch.geminiReview!.retries++;
+            this.persistJobState(state);
+            return exec.enqueuePrompt(reviewPrompt(group), {
+              signal: this.reviewSignals.get(job.id)?.signal,
+              model: reviewerModel, accountId: 'acc_primary', newChat: true,
+              idempotencyKey: proIdempotencyKey + ':repair:' + part,
+              statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
             });
-            const finding: TranslationQaFinding = {
-              id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
-              cueIndex: globalIdx,
-              subtitleId: expectedId,
-              confidence:rev.confidence ?? null, errorCategory:rev.category || 'semantic',
-              severity: !detCheck.ok || !rev.approved ? 'error' : rev.severity || 'warning',
-              category: !detCheck.ok
-                ? 'invalid_correction'
-                : !rev.approved
-                ? 'reviewer_rejected'
-                : 'reviewer_correction',
-              agent: 'gemini_pro_reviewer',
-              message: applyRes.blockedByHumanApproval
-                ? `[Protected — human-approved line preserved] ${reasonText}`
-                : !detCheck.ok
-                ? `[Invalid Khmer suggestion blocked: ${detCheck.reasons.join(', ')}] ${reasonText}`
-                : reasonText,
-              originalChinese: cue.originalChinese || cue.text || '',
-              originalKhmer: currentKhmer,
-              suggestedKhmer: suggestionText,
-              applied: applyRes.applied,
-              humanApproved: applyRes.blockedByHumanApproval ? true : undefined,
-              timestamp: new Date().toISOString()
-            };
-            state.translationFindings.push(finding);
-            if (applyRes.applied) {
-              bCorrected++;
+          });
+          if (!validation.ok) {
+            // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
+            const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;
+            proFailedBatches++;
+            proLastError = errDetail;
+            batch.stage = 'failed';
+            batch.lastError = errDetail;
+            batch.geminiReview = { ...batch.geminiReview, status: 'failed', error: errDetail };
+            batch.updatedAt = new Date().toISOString();
+            this.updateEmployee('gemini_pro_reviewer', {
+              failedCount: proFailedBatches,
+              lastError: errDetail
+            });
+            this.addWorkflowWarning(state, `${errDetail} — original translations preserved unchanged`);
+            this.persistJobState(state);
+            this.emitEvent('employee_task_failed', 'gemini_pro_reviewer', {
+              jobId: job.id,
+              batchIndex: batch.batchIndex,
+              status: 'ERROR',
+              message: errDetail
+            });
+            continue;
+          }
+          const parsedReviews = validation.reviewsById;
+          for (const [id,item] of parsedReviews) {
+            if (item.scores) state.linguisticEstimates[id] = Object.fromEntries(
+              semanticDimensions.filter(key=>item.scores[key]!==undefined).map(key=>[key,item.scores[key]]));
+          }
+          let bApproved = 0;
+          let bRejected = 0;
+          let bCorrected = 0;
+          let bMissing = 0;
+          const bMissingIds: number[] = [];
+          let bTsIssues = 0;
+
+          for (let i = 0; i < slice.length; i++) {
+            const globalIdx = batch.startCueIndex + i;
+            const cue = job.cues[globalIdx];
+            const expectedId = getStableCueId(cue, globalIdx + 1);
+            ensureCueProtectionFields(cue, expectedId);
+            const rev = parsedReviews.get(expectedId);
+
+            if (!rev) {
+              // Missing review result MUST NOT auto-approve; record a finding and require human review
+              bMissing++;
+              proMissingTotal++;
+              bMissingIds.push(expectedId);
+              if (!proMissingIds.includes(expectedId)) proMissingIds.push(expectedId);
+              const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
+              if (!det.ok) {
+                bRejected++;
+              }
+              state.translationFindings.push({
+                id: `qa_missing_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                cueIndex: globalIdx,
+                subtitleId: expectedId,
+                severity: det.ok ? 'warning' : 'error',
+                category: 'missing_review',
+                agent: 'gemini_pro_reviewer',
+                message: det.ok
+                  ? `[Gemini Pro QA] Missing review result for cue #${expectedId} — not auto-approved; requires review`
+                  : `[Gemini Pro QA] Missing review result for cue #${expectedId} and deterministic Khmer QA failed: ${det.reasons.join(', ')}`,
+                originalChinese: cue.originalChinese || cue.text || '',
+                originalKhmer: cue.originalTranslation || cue.translatedText || '',
+                applied: false,
+                timestamp: new Date().toISOString()
+              });
+              continue;
             }
-            if (!detCheck.ok || (!rev.approved && !applyRes.blockedByHumanApproval)) {
-              bRejected++;
-            }
-          } else if (rev.approved) {
-            delete cue.pendingLanguageEdit;
-            const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
-            if (det.ok) {
-              bApproved++;
+
+            const currentKhmer = String(cue.translatedText || '').trim();
+            const rawSuggestion = typeof rev.correctedKhmer === 'string' ? rev.correctedKhmer.trim() : '';
+            const cleanedSuggestion = rawSuggestion ? cleanTranslatedSubtitleText(rawSuggestion, 'km') : '';
+            const hasCorrectionRequired = Boolean(
+              rawSuggestion && (cleanedSuggestion !== currentKhmer || (!cleanedSuggestion && rawSuggestion !== currentKhmer))
+            );
+
+            if (hasCorrectionRequired) {
+              const detCheck = detectTranslationIssues(cue.text, cleanedSuggestion, 'km', qaOptions);
+              const suggestionText = cleanedSuggestion || rawSuggestion;
+              const reasonText = rev.reason || (rev.approved ? 'Senior QA Khmer phrasing correction' : 'Rejected by Gemini Pro QA');
+              delete cue.pendingLanguageEdit;
+              const applyRes = recordAgentSuggestion(cue, {
+                agent: 'gemini_pro_reviewer',
+                suggestedKhmer: suggestionText,
+                reason: !detCheck.ok
+                  ? `[Invalid Khmer suggestion blocked: ${detCheck.reasons.join(', ')}] ${reasonText}`
+                  : reasonText,
+                autoApply: detCheck.ok
+              });
+              const finding: TranslationQaFinding = {
+                id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                cueIndex: globalIdx,
+                subtitleId: expectedId,
+                confidence:rev.confidence ?? null, errorCategory:rev.category || 'semantic',
+                severity: !detCheck.ok || !rev.approved ? 'error' : rev.severity || 'warning',
+                category: !detCheck.ok
+                  ? 'invalid_correction'
+                  : !rev.approved
+                  ? 'reviewer_rejected'
+                  : 'reviewer_correction',
+                agent: 'gemini_pro_reviewer',
+                message: applyRes.blockedByHumanApproval
+                  ? `[Protected — human-approved line preserved] ${reasonText}`
+                  : !detCheck.ok
+                  ? `[Invalid Khmer suggestion blocked: ${detCheck.reasons.join(', ')}] ${reasonText}`
+                  : reasonText,
+                originalChinese: cue.originalChinese || cue.text || '',
+                originalKhmer: currentKhmer,
+                suggestedKhmer: suggestionText,
+                applied: applyRes.applied,
+                humanApproved: applyRes.blockedByHumanApproval ? true : undefined,
+                timestamp: new Date().toISOString()
+              };
+              state.translationFindings.push(finding);
+              if (applyRes.applied) {
+                bCorrected++;
+              }
+              if (!detCheck.ok || (!rev.approved && !applyRes.blockedByHumanApproval)) {
+                bRejected++;
+              }
+            } else if (rev.approved) {
+              delete cue.pendingLanguageEdit;
+              const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
+              if (det.ok) {
+                bApproved++;
+              } else {
+                bRejected++;
+                state.translationFindings.push({
+                  id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                  cueIndex: globalIdx,
+                  subtitleId: expectedId,
+                  severity: 'error',
+                  category: 'deterministic_guard',
+                  agent: 'deterministic_qa',
+                  message: `Deterministic guard blocked approval: ${det.reasons.join(', ')}`,
+                  originalChinese: cue.originalChinese || cue.text || '',
+                  originalKhmer: cue.originalTranslation || cue.translatedText || '',
+                  applied: false,
+                  timestamp: new Date().toISOString()
+                });
+              }
             } else {
               bRejected++;
               state.translationFindings.push({
@@ -3889,116 +3932,105 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 cueIndex: globalIdx,
                 subtitleId: expectedId,
                 severity: 'error',
-                category: 'deterministic_guard',
-                agent: 'deterministic_qa',
-                message: `Deterministic guard blocked approval: ${det.reasons.join(', ')}`,
+                category: 'reviewer_rejected',
+                agent: 'gemini_pro_reviewer',
+                message: rev.reason || 'Reviewer requested changes',
                 originalChinese: cue.originalChinese || cue.text || '',
                 originalKhmer: cue.originalTranslation || cue.translatedText || '',
                 applied: false,
+                humanApproved: cue.humanApproved ? true : undefined,
                 timestamp: new Date().toISOString()
               });
             }
-          } else {
-            bRejected++;
-            state.translationFindings.push({
-              id: `qa_${job.id}_${expectedId}_${Date.now()}_${i}`,
-              cueIndex: globalIdx,
-              subtitleId: expectedId,
-              severity: 'error',
-              category: 'reviewer_rejected',
-              agent: 'gemini_pro_reviewer',
-              message: rev.reason || 'Reviewer requested changes',
-              originalChinese: cue.originalChinese || cue.text || '',
-              originalKhmer: cue.originalTranslation || cue.translatedText || '',
-              applied: false,
-              humanApproved: cue.humanApproved ? true : undefined,
-              timestamp: new Date().toISOString()
-            });
+
+            // Validate any AI-proposed timestamp correction deterministically (NEVER blindly apply or fabricate incomplete proposals!)
+            if (rev.proposedStartMs !== undefined && rev.proposedEndMs !== undefined) {
+              const pStart = rev.proposedStartMs;
+              const pEnd = rev.proposedEndMs;
+              const tsVal = validateTimestampProposal(job.cues, globalIdx, pStart, pEnd, {
+                reason: rev.reason || 'Reviewer timestamp suggestion',
+                evidence: rev.timestampEvidence || ''
+              });
+              const proposal: TimestampProposal = {
+                id: `ts_ai_${job.id}_${expectedId}_${Date.now()}_${i}`,
+                cueIndex: globalIdx,
+                subtitleId: expectedId,
+                originalStartMs: Number(cue.startMs),
+                originalEndMs: Number(cue.endMs),
+                proposedStartMs: pStart,
+                proposedEndMs: pEnd,
+                reason: rev.reason || 'Reviewer suggested timing adjustment',
+                evidence: rev.timestampEvidence || '',
+                source: 'reviewer_ai',
+                status: tsVal.valid ? 'proposed' : 'rejected',
+                validationError: tsVal.valid ? undefined : tsVal.error,
+                createdAt: new Date().toISOString()
+              };
+              state.timestampProposals.push(proposal);
+              bTsIssues++;
+              this.emitEvent('timestamp_issue_found', 'gemini_pro_reviewer', {
+                jobId: job.id,
+                batchIndex: batch.batchIndex,
+                status: 'REVIEWING',
+                message: tsVal.valid
+                  ? `Cue #${expectedId}: proposed timing adjustment awaiting approval`
+                  : `Cue #${expectedId}: rejected invalid AI timestamp (${tsVal.error})`
+              });
+            }
           }
 
-          // Validate any AI-proposed timestamp correction deterministically (NEVER blindly apply or fabricate incomplete proposals!)
-          if (rev.proposedStartMs !== undefined && rev.proposedEndMs !== undefined) {
-            const pStart = rev.proposedStartMs;
-            const pEnd = rev.proposedEndMs;
-            const tsVal = validateTimestampProposal(job.cues, globalIdx, pStart, pEnd, {
-              reason: rev.reason || 'Reviewer timestamp suggestion',
-              evidence: rev.timestampEvidence || ''
-            });
-            const proposal: TimestampProposal = {
-              id: `ts_ai_${job.id}_${expectedId}_${Date.now()}_${i}`,
-              cueIndex: globalIdx,
-              subtitleId: expectedId,
-              originalStartMs: Number(cue.startMs),
-              originalEndMs: Number(cue.endMs),
-              proposedStartMs: pStart,
-              proposedEndMs: pEnd,
-              reason: rev.reason || 'Reviewer suggested timing adjustment',
-              evidence: rev.timestampEvidence || '',
-              source: 'reviewer_ai',
-              status: tsVal.valid ? 'proposed' : 'rejected',
-              validationError: tsVal.valid ? undefined : tsVal.error,
-              createdAt: new Date().toISOString()
-            };
-            state.timestampProposals.push(proposal);
-            bTsIssues++;
-            this.emitEvent('timestamp_issue_found', 'gemini_pro_reviewer', {
-              jobId: job.id,
-              batchIndex: batch.batchIndex,
-              status: 'REVIEWING',
-              message: tsVal.valid
-                ? `Cue #${expectedId}: proposed timing adjustment awaiting approval`
-                : `Cue #${expectedId}: rejected invalid AI timestamp (${tsVal.error})`
-            });
+          // Commit Gemini Pro's batch results BEFORE launching pipelined ChatGPT Pass 2
+          // so ChatGPT updates never race against Gemini Pro batch assignments.
+          batch.approvedCount = bApproved;
+          batch.rejectedCount = bRejected;
+          batch.correctedCount = bCorrected;
+          batch.geminiReview = { ...batch.geminiReview, status: 'completed', approved: bApproved,
+            corrected: bCorrected, rejected: bRejected, missing: bMissing };
+          batch.missingReviewCount = bMissingIds.length;
+          batch.missingReviewIds = [...bMissingIds];
+          batch.timestampIssuesCount = bTsIssues;
+          batch.stage = bRejected > 0 || bMissing > 0 ? 'changes_requested' : 'approved';
+          batch.updatedAt = new Date().toISOString();
+
+          approvedTotal += bApproved;
+          rejectedTotal += bRejected;
+          correctedTotal += bCorrected;
+          tsIssuesTotal += bTsIssues;
+
+          const pct = Math.round(((rIdx + 1) / reviewableBatches.length) * 100);
+          this.employees.gemini_pro_reviewer.progress = pct;
+          this.employees.gemini_pro_reviewer.approvedLines = approvedTotal;
+          this.employees.gemini_pro_reviewer.rejectedLines = rejectedTotal;
+          this.employees.gemini_pro_reviewer.correctedLines = correctedTotal;
+          this.employees.gemini_pro_reviewer.missingLines = proMissingTotal;
+          this.employees.gemini_pro_reviewer.missingReviewIds = [...proMissingIds];
+          this.employees.gemini_pro_reviewer.timestampIssuesFound = tsIssuesTotal;
+
+          if (bCorrected > 0) {
+            this.translationService.updateCues(job.id, job.cues, { actor: 'system' });
           }
+          this.persistJobState(state);
+
+          this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
+            jobId: job.id,
+            batchIndex: batch.batchIndex,
+            status: 'REVIEWING',
+            progress: pct,
+            message: `Reviewed batch ${batch.batchIndex + 1}/${batch.totalBatches}: ${bApproved} approved, ${bCorrected} corrected, ${bRejected} rejected`
+          });
+          this.emitEvent('review_batch_completed', 'gemini_pro_reviewer', {
+            jobId: job.id,
+            batchIndex: batch.batchIndex,
+            status: batch.stage,
+            progress: pct,
+            message: `Batch ${batch.batchIndex + 1} review finished (${batch.stage})`
+          });
+
         }
-
-        // Commit Gemini Pro's batch results BEFORE launching pipelined ChatGPT Pass 2
-        // so ChatGPT updates never race against Gemini Pro batch assignments.
-        batch.approvedCount = bApproved;
-        batch.rejectedCount = bRejected;
-        batch.correctedCount = bCorrected;
-        batch.missingReviewCount = bMissingIds.length;
-        batch.missingReviewIds = [...bMissingIds];
-        batch.timestampIssuesCount = bTsIssues;
-        batch.stage = bRejected > 0 || bMissing > 0 ? 'changes_requested' : 'approved';
-        batch.updatedAt = new Date().toISOString();
-
-        approvedTotal += bApproved;
-        rejectedTotal += bRejected;
-        correctedTotal += bCorrected;
-        tsIssuesTotal += bTsIssues;
-
-        const pct = Math.round(((rIdx + 1) / reviewableBatches.length) * 100);
-        this.employees.gemini_pro_reviewer.progress = pct;
-        this.employees.gemini_pro_reviewer.approvedLines = approvedTotal;
-        this.employees.gemini_pro_reviewer.rejectedLines = rejectedTotal;
-        this.employees.gemini_pro_reviewer.correctedLines = correctedTotal;
-        this.employees.gemini_pro_reviewer.missingLines = proMissingTotal;
-        this.employees.gemini_pro_reviewer.missingReviewIds = [...proMissingIds];
-        this.employees.gemini_pro_reviewer.timestampIssuesFound = tsIssuesTotal;
-
-        if (bCorrected > 0) {
-          this.translationService.updateCues(job.id, job.cues, { actor: 'system' });
-        }
-        this.persistJobState(state);
-
-        this.emitEvent('employee_progress', 'gemini_pro_reviewer', {
-          jobId: job.id,
-          batchIndex: batch.batchIndex,
-          status: 'REVIEWING',
-          progress: pct,
-          message: `Reviewed batch ${batch.batchIndex + 1}/${batch.totalBatches}: ${bApproved} approved, ${bCorrected} corrected, ${bRejected} rejected`
-        });
-        this.emitEvent('review_batch_completed', 'gemini_pro_reviewer', {
-          jobId: job.id,
-          batchIndex: batch.batchIndex,
-          status: batch.stage,
-          progress: pct,
-          message: `Batch ${batch.batchIndex + 1} review finished (${batch.stage})`
-        });
 
         // Stage 3: Pipelined ChatGPT Chrome Final QA Pass 2
         // Runs concurrently with Gemini Pro's NEXT batch (N+1) so Room 102 and Room 103 overlap (~40-50% faster QA).
+        if (!finalOnly.has(batch.batchIndex)) batch.chatgptReview = { status: 'skipped', retries: 0 };
         const readyChatGptReviewers =
           useLiveChatGpt && typeof this.browserService.getReadyWorkers === 'function'
             ? this.browserService.getReadyWorkers().filter((w) => w.provider === 'chatgpt')
@@ -4015,16 +4047,18 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             chinese: c.text || '',
             khmer: c.translatedText || ''
           }));
-          const finalQaPrompt =
+          const finalQaPrompt = (items: {id: number}[]) =>
             `You are the Final Khmer QA Editor (Pass 2 after Gemini Pro Review).\n` +
             reviewContext +
             `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
             `Act as a native Cambodian movie subtitle editor. Check naturalness, grammar, dialogue flow, personality, emotion, readability and speakability separately. Compare every suggestion to the Chinese and preserve its precise meaning.\n` +
             `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary context-specific terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
-            `Return strictly valid JSON: {"reviews":[{"id":number,"approved":boolean,"correctedKhmer"?:string,"reason"?:string,"category"?:string,"severity"?:string,"confidence"?:number,"scores":object}]}\n` +
+            reviewFormat(languageDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
-            `Batch:\n${JSON.stringify(postGeminiPayload)}`;
+            `Batch:\n${JSON.stringify(items)}`;
 
+          batch.chatgptReview = { status: 'running', retries: 0 };
+          this.persistJobState(state);
           const prevPass = pendingChatGptPass;
           cgParticipated = true;
           pendingChatGptPass = (async () => {
@@ -4036,6 +4070,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 ? 'ChatGPT Chrome browser disconnected on an earlier batch'
                 : `ChatGPT Final QA paused (${cgAuthChallenge}) — manual user action required`;
               cgLastError = skipReason;
+              batch.chatgptReview = { retries: batch.chatgptReview?.retries || 0, status: 'failed', error: skipReason };
               this.updateEmployee('chatgpt_reviewer', {
                 failedCount: cgFailedBatches,
                 lastError: skipReason
@@ -4075,7 +4110,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const batchIdempotencyKey = `${job.id}:${reviewRunId}:chatgpt:batch:${batchSnapshotIndex}`;
               for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 try {
-                  rawFinalReview = await exec.enqueuePrompt(finalQaPrompt, {
+                  rawFinalReview = await exec.enqueuePrompt(finalQaPrompt(postGeminiPayload), {
                     signal: this.reviewSignals.get(job.id)?.signal,
                     ...(observedChatGptModel ? { model: observedChatGptModel } : {}),
                     accountId: chatGptWorker.id,
@@ -4128,7 +4163,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
                   const canRetrySafely =
                     attempt < maxAttempts &&
-                    !alreadySubmitted &&
+                    !alreadySubmitted && !/timeout|timed out/i.test(errText) &&
                     !isDisconnect &&
                     !isChallenge &&
                     !isLogin &&
@@ -4153,12 +4188,24 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               finalGuard();
               this.activeChatGptAccountId = null;
 
-              const expectedIds2 = postGeminiPayload.map((x: any) => x.id);
-              const valFinal = validateStructuredReviewOutput(rawFinalReview, expectedIds2, requireDetails);
+              const valFinal = await recoverReview(rawFinalReview, postGeminiPayload, requireDetails, () => {
+                this.reviewSignals.get(job.id)?.signal.throwIfAborted();
+                finalGuard();
+              }, (group, part) => {
+                batch.chatgptReview!.retries++;
+                this.persistJobState(state);
+                return exec.enqueuePrompt(finalQaPrompt(group), {
+                  signal: this.reviewSignals.get(job.id)?.signal,
+                  ...(observedChatGptModel ? { model: observedChatGptModel } : {}), accountId: chatGptWorker.id, newChat: true,
+                  idempotencyKey: batchIdempotencyKey + ':repair:' + part,
+                  statusLabel: 'ChatGPT Final QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
+                });
+              });
               if (!valFinal.ok) {
                 cgFailedBatches++;
                 const errDetail = `Strict JSON validation rejected batch ${batchSnapshotIndex + 1} (${valFinal.error}: ${valFinal.errorDetail})`;
                 cgLastError = errDetail;
+              batch.chatgptReview = { retries: batch.chatgptReview?.retries || 0, status: 'failed', error: errDetail };
                 this.updateEmployee('chatgpt_reviewer', {
                   failedCount: cgFailedBatches,
                   lastError: errDetail
@@ -4179,6 +4226,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   languageDimensions.filter(key=>item.scores[key]!==undefined).map(key=>[key,item.scores[key]]))};
               }
               let cgApplied = 0;
+              let cgSuggested = 0;
               let cgBatchApproved = 0;
               let cgBatchRejected = 0;
               let cgBatchMissing = 0;
@@ -4249,6 +4297,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
                   if (requireDetails && det2.ok && !cue.humanApproved && !cue.locked) {
                     cue.pendingLanguageEdit = suggestionText;
+                    cgSuggested++;
                   }
                   const findingMessage = !det2.ok
                     ? `[ChatGPT Final QA — invalid Khmer suggestion blocked: ${det2.reasons.join(', ')}] ${reasonText}`
@@ -4342,6 +4391,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               }
 
               batch.reviewedByChatGpt = cgBatchMissing === 0;
+              batch.chatgptReview = { retries: batch.chatgptReview?.retries || 0, status: 'completed',
+                approved: cgBatchApproved, corrected: cgApplied, suggested: cgSuggested,
+                rejected: cgBatchRejected, missing: cgBatchMissing };
               cgCompletedBatches++;
               cgApprovedTotal += cgBatchApproved;
               cgRejectedTotal += cgBatchRejected;
@@ -4377,6 +4429,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               cgFailedBatches++;
               const errMsg = cgErr?.message || 'unavailable';
               cgLastError = errMsg;
+              batch.chatgptReview = { retries: batch.chatgptReview?.retries || 0, status: 'failed', error: errMsg };
               this.updateEmployee('chatgpt_reviewer', {
                 failedCount: cgFailedBatches,
                 lastError: errMsg,
@@ -4404,6 +4457,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         }
       } catch (err: any) {
         const msg = err?.message || 'Reviewer batch failed';
+        if (batch.geminiReview?.status === 'completed') {
+          batch.chatgptReview = { status: 'failed', retries: 0, error: msg };
+          cgFailedBatches++;
+          cgLastError = msg;
+          this.persistJobState(state);
+          continue;
+        }
+        batch.geminiReview = { status: 'failed', retries: batch.geminiReview?.retries || 0, error: msg };
         proLastError = msg;
         batch.stage = 'failed';
         batch.lastError = msg;
