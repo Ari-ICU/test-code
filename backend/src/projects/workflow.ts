@@ -1,7 +1,7 @@
 import { blockers } from './quality';
-import { Project, Segment, check } from './store';
+import { Project, Segment, check, digest } from './store';
 import { preferences, prepare } from './prompts';
-import { settings } from './knowledge';
+import { memoryContext, settings } from './knowledge';
 const { parseSubtitles } = require('../engine/subtitleParser');
 
 export function segment(index: number, source: string, chapter = 0): Segment {
@@ -36,16 +36,30 @@ function record(s: Segment, action: string, provider: string) {
   const { stage, status, target, proposal, issues } = s;
   s.history.push({ stage, status, target, proposal, issues, action, provider, at: new Date().toISOString() });
 }
-export function respond(p: Project, first: string, response: string, provider: string) {
+function version(s: Segment, stage: string, target: string, provider: string) {
+  (s.versions ??= {})[stage] = { target, provider, at: new Date().toISOString(), hash: digest(target) };
+}
+export function respond(
+  p: Project,
+  first: string,
+  response: string,
+  provider: string,
+  strict = provider !== 'manual'
+) {
   const batch = prepare(p, first);
+  check(typeof response === 'string' && Buffer.byteLength(response) <= 512000, 'Response exceeds size limit');
   let data: any;
   try {
     data = JSON.parse(response.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ''));
   } catch {
     check(false, 'Expected a JSON object with items');
   }
+  if (strict || data?.batchId !== undefined || data?.schemaVersion !== undefined)
+    check(data?.schemaVersion === '4.0' && data.batchId === batch.batchId, 'Wrong batch identity');
   check(
-    Array.isArray(data?.items) && Object.keys(data).length === 1 && data.items.length === batch.ids.length,
+    Array.isArray(data?.items) &&
+      Object.keys(data).every((k) => ['schemaVersion', 'batchId', 'items'].includes(k)) &&
+      data.items.length === batch.ids.length,
     'Missing or unexpected results'
   );
   const start = p.segments.findIndex((s) => s.id === first);
@@ -65,10 +79,12 @@ export function respond(p: Project, first: string, response: string, provider: s
         item.issues.every((x) => typeof x === 'string' && x.length <= 1000),
       'Invalid issue list'
     );
+    check(!blockers(item.target).length, 'Invalid Khmer output');
     return { s: p.segments[start + i], target: item.target.trim(), issues: item.issues };
   });
   for (const { s, target, issues } of changes) {
     record(s, 'result', provider);
+    version(s, s.stage, target, provider);
     s.issues = issues;
     if (s.stage === '103') {
       if (target === s.target) s.stage = 'human';
@@ -100,6 +116,14 @@ export function human(p: Project, command: any) {
     return;
   }
   check(s.stage !== 'approved', 'Approved translation is locked');
+  if (command.action === 'reject') {
+    check(s.stage === 'human' || s.stage === 'recheck', 'No reviewable decision');
+    record(s, 'reject', 'human');
+    s.stage = '102';
+    s.status = 'unverified';
+    delete s.proposal;
+    return;
+  }
   if (command.action === 'review') {
     check(
       ['102', '103', 'recheck'].includes(s.stage) && s.target && !blockers(s.target).length,
@@ -122,6 +146,8 @@ export function human(p: Project, command: any) {
     check(s.stage === 'human' && !s.proposal, 'Finish review before approval');
     check(!blockers(s.target).length, 'Resolve Khmer errors before approval');
     record(s, 'approve', 'human');
+    s.memoryContext = memoryContext(p, s);
+    version(s, 'approved', s.target, 'human');
     s.stage = 'approved';
   } else {
     check(
@@ -133,6 +159,7 @@ export function human(p: Project, command: any) {
     );
     record(s, 'edit', 'human');
     s.target = command.target.trim();
+    version(s, 'human', s.target, 'human');
     s.stage = '102';
     s.status = 'unverified';
     delete s.issues;

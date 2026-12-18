@@ -174,6 +174,10 @@ export function contextFor(series: Series, episode: string, cues: any[] = []) {
     if (cue.humanApproved || cue.locked) continue;
     for (const {m} of matches(series,cue,series.summary)) {
       if (references.size >= 12) break;
+      const priorIndex=series.episodes.findIndex(e=>e.id===m.episodeId);
+      if(current>=0 && priorIndex>current)continue;
+      if(m.episodeId===episode && m.jobId===cue.jobId && m.subtitleId>=cue.subtitleId)continue;
+      if(/[你您我她他]/.test(cue.text)&&(!cue.characterId||cue.characterId!==m.characterId))continue;
       references.set(m.jobId+':'+m.subtitleId,[m.chinese,m.khmer,m.characterId,m.emotion,m.context.slice(0,150)]);
     }
   }

@@ -230,7 +230,7 @@ async function bootstrap() {
   wsHub.attachToServer(httpServer);
 
   const port = Number(process.env.PORT) || 3456;
-  await app.listen(port);
+  await app.listen(port, process.env.STUDIO_BIND_HOST || '127.0.0.1');
   console.log(`\n=============================================================`);
   console.log(`🚀 NestJS Gemini Router Backend running on http://localhost:${port}`);
   console.log(`🔌 OpenAI API Router    : http://localhost:${port}/v1/chat/completions`);

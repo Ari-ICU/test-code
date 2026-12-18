@@ -22,6 +22,8 @@ export interface Segment {
   prefix?: string;
   issues?: string[];
   proposal?: string;
+  versions?: Record<string, { target: string; at: string; hash: string; provider: string }>;
+  memoryContext?: Record<string, any>;
 }
 export interface Project {
   id: string;
@@ -35,11 +37,51 @@ export interface Project {
   metadata?: Record<string, any>;
   task?: { id: string; provider: string; ids: string[]; state: 'running' | 'paused'; reason?: string };
   archived?: boolean;
+  sourceHash?: string;
+  attempts?: Attempt[];
+  retry?: { first: string; failures: number };
+}
+export interface Attempt {
+  batchId: string;
+  room: string;
+  stage: string;
+  provider: string;
+  model: string;
+  version: string;
+  inputHash: string;
+  contextHash: string;
+  outputHash?: string;
+  attempt: number;
+  started: number;
+  durationMs?: number;
+  result: string;
+  category?: string;
+  ids: string[];
+  evidence: string[];
 }
 export function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new BadRequestException(message);
 }
-const digest = (data: string) => createHash('sha256').update(data).digest('hex');
+export const digest = (data: string) => createHash('sha256').update(data).digest('hex');
+function sourceHash(p: Project) {
+  return digest(
+    JSON.stringify([
+      p.format,
+      p.chapters.map((c) => c.title),
+      p.segments.map((s) => [
+        s.id,
+        s.sourceId,
+        s.source,
+        s.startMs,
+        s.endMs,
+        s.chapter,
+        s.kind,
+        s.prefix,
+        s.separator
+      ])
+    ])
+  );
+}
 const valid = /^project_[a-f0-9-]{36}$/;
 const key = () => 'project_' + randomUUID();
 
@@ -70,11 +112,20 @@ export class ProjectStore {
     if (!fs.existsSync(f)) throw new NotFoundException('Project snapshot unavailable');
     try {
       const { schema, hash, data } = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (schema === 1 && data.id === id && hash === digest(JSON.stringify(data))) return data;
+      if (
+        schema === 1 &&
+        data.id === id &&
+        hash === digest(JSON.stringify(data)) &&
+        (!data.sourceHash || data.sourceHash === sourceHash(data))
+      ) {
+        data.sourceHash ??= sourceHash(data);
+        return data;
+      }
     } catch {}
     throw new ConflictException('Damaged or incompatible snapshot. Recover the backup as a new project.');
   }
   private write(p: Project, backup = false) {
+    p.sourceHash = sourceHash(p);
     const hash = digest(JSON.stringify(p));
     atomicWrite(this.file(p.id, backup), JSON.stringify({ schema: 1, hash, data: p }));
   }
@@ -90,6 +141,22 @@ export class ProjectStore {
       throw new ConflictException('Project changed. Reload before editing.');
     const next = structuredClone(previous);
     edit(next);
+    check(
+      sourceHash(next) === (previous.sourceHash || sourceHash(previous)),
+      'Source identity or timing changed'
+    );
+    previous.segments.forEach((s, i) => {
+      if (s.stage !== 'approved') return;
+      const updated = next.segments[i];
+      check(
+        updated.target === s.target &&
+          (updated.stage === 'approved' ||
+            (updated.stage === 'human' &&
+              updated.history.length === s.history.length + 1 &&
+              updated.history.at(-1)?.action === 'reopen')),
+        'Approved translation is locked'
+      );
+    });
     next.revision++;
     this.write(previous, true);
     this.write(next);

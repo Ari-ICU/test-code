@@ -14,6 +14,16 @@ const fields = [
   'pronouns',
   'historyNote',
   'listener',
+  'domain',
+  'sense',
+  'excludedContexts',
+  'effectiveFrom',
+  'effectiveUntil',
+  'ageGroup',
+  'familiarity',
+  'seniority',
+  'emotion',
+  'evidenceIds',
   'condition'
 ];
 export function put(p: Project, raw: any) {
@@ -49,6 +59,35 @@ export function put(p: Project, raw: any) {
     if (raw[k].trim()) entry[k] = raw[k].trim();
   }
   check(entry.source && entry.value && entry.provenance, 'Provide the source, Khmer or rule, and provenance');
+  if (entry.type === 'relationship' && entry.approved)
+    check(entry.listener, 'Provide the listener for an approved relationship');
+  for (const k of ['effectiveFrom', 'effectiveUntil'])
+    if (entry[k]) check(/^\d+$/.test(entry[k]) && Number(entry[k]) >= 1, 'Use positive chapter numbers');
+  check(
+    !entry.effectiveUntil || Number(entry.effectiveUntil) >= Number(entry.effectiveFrom || 1),
+    'Invalid chapter range'
+  );
+  if (entry.approved)
+    check(
+      !p.knowledge.some(
+        (k) =>
+          k.approved &&
+          k.id !== entry.id &&
+          [
+            'type',
+            'source',
+            'scope',
+            'key',
+            'listener',
+            'sense',
+            'condition',
+            'effectiveFrom',
+            'effectiveUntil'
+          ].every((f) => k[f] === entry[f]) &&
+          k.value !== entry.value
+      ),
+      'Conflicting approved entry. Edit the existing record or specify a different sense or range.'
+    );
   const { history = [], ...prior } = old || {};
   entry.history = old ? [...history, prior] : [];
   if (old) p.knowledge[p.knowledge.indexOf(old)] = entry;
@@ -82,9 +121,71 @@ export function relevant(p: Project, s: Segment, genres: string[]) {
       ![k.source, ...(k.aliases || '').split(/[,，]/)].some((n) => n.trim() && mentions(n.trim()))
     )
       continue;
+    if (
+      (k.effectiveFrom && s.chapter + 1 < Number(k.effectiveFrom)) ||
+      (k.effectiveUntil && s.chapter + 1 > Number(k.effectiveUntil))
+    )
+      continue;
+    if (k.type === 'relationship' && (o.speaker !== k.source || !k.listener || o.listener !== k.listener))
+      continue;
     if (k.listener && !mentions(k.listener)) continue;
+    const matches = (label: string) =>
+      genres.includes(label) ||
+      [o.scene, o.world, o.contentType, o.mode].includes(label) ||
+      s.source.includes(label);
+    if (k.condition && !matches(k.condition)) continue;
+    if (k.domain && !matches(k.domain)) continue;
+    if (k.excludedContexts?.split(/[,，]/).some((x) => x.trim() && matches(x.trim()))) continue;
+    if (k.type === 'memory' && (!o.speaker || !o.listener || k.listener !== o.listener)) continue;
     const { history, ...record } = k;
-    chosen.set(JSON.stringify([k.type, k.source, k.listener, k.condition]), record);
+    chosen.set(JSON.stringify([k.type, k.source, k.listener, k.sense, k.condition]), record);
   }
-  return [...chosen.values()].sort((a, b) => rank(b) - rank(a));
+  return [...chosen.values()].sort((a, b) => rank(b) - rank(a) || b.confidence - a.confidence);
+}
+
+// Capture the profile when a human approves, so later changes cannot rewrite its context.
+export function memoryContext(p: Project, s: Segment) {
+  const o = settings(p, s);
+  const profile = require('./intelligence').detect(s.source, o);
+  const records = relevant(p, s, [profile.primary, ...profile.secondary]);
+  return {
+    genre: profile.primary,
+    speaker: o.speaker,
+    listener: o.listener,
+    emotion: o.emotion,
+    relationship: o.relationship,
+    register: o.register,
+    style: o.style,
+    era: o.era,
+    mode: profile.mode,
+    terms: records.map((k) => k.id + '@' + k.revision).sort()
+  };
+}
+const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '');
+export function recall(p: Project, selected: Segment[], start: number) {
+  const wanted = new Map(selected.map((s) => [normalize(s.source), s]));
+  const matches: any[] = [];
+  const seen = new Set<string>();
+  for (let i = start - 1; i >= 0 && matches.length < 8; i--) {
+    const prior = p.segments[i];
+    if (prior.stage !== 'approved' || prior.status !== 'reviewed' || !prior.memoryContext) continue;
+    const key = normalize(prior.source),
+      current = wanted.get(key);
+    if (!current || seen.has(key)) continue;
+    const profile = memoryContext(p, current);
+    if (JSON.stringify(profile) !== JSON.stringify(prior.memoryContext)) continue;
+    if ((profile.mode === 'dialogue' || /[你您我他她]/.test(key)) && (!profile.speaker || !profile.listener))
+      continue;
+    if (!profile.speaker && profile.genre === 'unknown' && !profile.terms.length) continue;
+    matches.push({
+      memory: prior.source,
+      approved: prior.target,
+      from: prior.id,
+      chapter: prior.chapter + 1,
+      exact: prior.source === current.source,
+      approval: prior.versions?.approved?.at
+    });
+    seen.add(key);
+  }
+  return matches.sort((a, b) => Number(b.exact) - Number(a.exact));
 }

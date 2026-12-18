@@ -14,6 +14,14 @@ const genres = {
   horror: /闹鬼|僵尸|厉鬼|恐怖/g,
   adventure: /探险|寻宝|宝藏|冒险/g,
   school: /同学|学校|教室|考试/g,
+  family: /家庭|婆婆|亲生父母|一家人/g,
+  reincarnation: /重生|转世|前世/g,
+  transmigration: /穿越|异世界|穿书/g,
+  system: /系统任务|系统奖励|宿主|签到奖励/g,
+  gaming: /玩家|副本|游戏|新手村/g,
+  mythology: /神话|女娲|天庭|玉皇大帝/g,
+  cultivation: /修炼|修真|修为/g,
+  'urban-cultivation': /都市修仙|都市修真/g,
   'slice-of-life': /买菜|晚饭|做饭|洗衣/g
 };
 function detect(text, options = {}) {
@@ -24,12 +32,22 @@ function detect(text, options = {}) {
       (a, b) =>
         b.evidence.length - a.evidence.length || text.indexOf(a.evidence[0]) - text.indexOf(b.evidence[0])
     );
+  // A categorical evidence model with one unit of mass reserved for unknown.
+  const mass = 1 + hits.reduce((n, h) => n + h.evidence.length, 0);
+  const probabilities = Object.fromEntries([
+    ['unknown', 1 / mass],
+    ...hits.map((h) => [h.genre, h.evidence.length / mass])
+  ]);
   const primary = options.genre && options.genre !== 'auto' ? options.genre : hits[0]?.genre || 'unknown';
   const secondary = hits.map((h) => h.genre).filter((g) => g !== primary);
   const find = (re) => text.match(re)?.[1];
   const court = find(/(陛下|皇上|微臣|殿下)/);
   return {
     primary,
+    probabilities,
+    confidence: probabilities[primary] ?? 0,
+    origin: options.genre && options.genre !== 'auto' ? 'human' : 'inference',
+    contentType: options.contentType || 'unknown',
     secondary,
     clues: [...new Set(hits.flatMap((h) => h.evidence.slice(0, 4)))].slice(0, 10),
     era: options.era || (court ? 'imperial?' : /手机|微信/.test(text) ? 'contemporary?' : undefined),

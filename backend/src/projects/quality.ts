@@ -33,7 +33,13 @@ export function quality(p: Project) {
       if (!(s.endMs > s.startMs) || s.startMs < 0 || previous?.startMs > s.startMs)
         errors.push('Invalid timing');
       if (previous?.endMs > s.startMs) warnings.push('Overlapping subtitles');
-      if (readingUnits(s.target) * 1000 > 18 * (s.endMs - s.startMs) || s.target.split('\n').length > 2)
+      const o = settings(p, s);
+      const lines = s.target.split('\n');
+      const duration = s.endMs - s.startMs;
+      if (duration < (o.minMs ?? 400) || duration > (o.maxMs ?? 8000))
+        warnings.push('Check display duration');
+      if (lines.some((line) => readingUnits(line) > (o.maxUnits ?? 42))) warnings.push('Check line length');
+      if (readingUnits(s.target) * 1000 > (o.speed ?? 18) * duration || lines.length > (o.maxLines ?? 2))
         warnings.push('Check reading speed or line breaks');
       if (isLikelyOcrNoiseSegment(s.source)) warnings.push('Possible OCR noise');
     }

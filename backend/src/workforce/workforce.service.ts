@@ -1320,7 +1320,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async projectPrompt(stage:string, prompt:string, idempotencyKey:string, signal:AbortSignal) {
+  async projectPrompt(stage:string, prompt:string, idempotencyKey:string, signal:AbortSignal, observed?:(label:string)=>void) {
     const previous=this.reviewQueue;
     let release:()=>void;
     this.reviewQueue=new Promise<void>(done=>{release=done;});
@@ -1331,6 +1331,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if(stage==='103'){
         const worker=this.browserService.getReadyWorkers().find(w=>w.provider==='chatgpt');
         if(!worker) throw new ConflictException('Connect ChatGPT for Room 103');
+        observed?.(worker.controller?.observedModel || 'ChatGPT Web · model unknown');
         return await this.browserService.enqueuePrompt(prompt,{...options,accountId:worker.id});
       }
       const models=await this.verifyModels(true);
@@ -1340,6 +1341,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const verified=await this.switchAndVerifyModel(stage==='101'?'gemini_translator':'gemini_pro_reviewer',room.model,this.getDefaultExecutor());
       if(!verified.ok)throw new ConflictException(verified.error||'Model unavailable');
       signal.throwIfAborted();
+      observed?.(verified.observedModel||room.model);
       return await this.browserService.enqueuePrompt(prompt,{...options,model:room.model,accountId:'acc_primary'});
     } finally {release();}
   }

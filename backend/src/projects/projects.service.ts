@@ -1,5 +1,7 @@
+import { startAttempt, finishAttempt, failure } from './attempts';
+import { settings } from './knowledge';
 import { Injectable, OnModuleInit, ConflictException } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -68,6 +70,7 @@ export class ProjectsService implements OnModuleInit {
         if (p.task?.state === 'running')
           this.store.change(id, p.revision, (x) => {
             x.task.state = 'paused';
+            finishAttempt(x, 'INTERRUPTED');
             x.task.reason = 'Interrupted. Check the provider before submitting again.';
           });
       } catch {
@@ -87,6 +90,7 @@ export class ProjectsService implements OnModuleInit {
           task: p.task,
           count: p.segments.length,
           chapters: p.chapters.length,
+          pendingReview: p.segments.filter((s) => s.stage === 'human').length,
           approved: p.segments.filter((s) => s.stage === 'approved').length
         };
       } catch {
@@ -105,10 +109,15 @@ export class ProjectsService implements OnModuleInit {
     return this.view(this.store.create(await source(data)));
   }
   command(id: string, c: any) {
+    check(
+      c && typeof c.action === 'string' && Number.isSafeInteger(c.revision),
+      'Missing operation or revision'
+    );
     const p = this.store.change(id, c.revision, (x) => {
       if (c.action === 'cancel') {
         check(x.task?.state === 'running', 'No task to cancel');
         x.task.state = 'paused';
+        finishAttempt(x, 'CANCELLED');
         x.task.reason = 'Cancelled. Check for an existing response before retrying.';
         return;
       }
@@ -127,11 +136,19 @@ export class ProjectsService implements OnModuleInit {
           put(x, c.entry);
           break;
         case 'reply':
-          respond(x, c.id, c.response, 'manual');
+          startAttempt(x, c.id, 'manual');
+          respond(x, c.id, c.response, 'manual', c.schemaVersion === '4.0');
+          finishAttempt(x, 'valid', c.response);
           break;
         case 'run': {
           check(['local', 'browser'].includes(c.provider), 'Select a provider');
-          x.task = { state: 'running', provider: c.provider, id: randomUUID(), ids: prepare(x, c.id).ids };
+          check(this.live.size < 4, 'Provider queue full. Wait for an active batch.');
+          check(
+            x.retry?.first !== c.id || x.retry.failures < 3,
+            'Three invalid responses. Complete this batch manually.'
+          );
+          const batch = startAttempt(x, c.id, c.provider);
+          x.task = { state: 'running', provider: c.provider, id: batch.batchId, ids: batch.ids };
           break;
         }
         default:
@@ -146,16 +163,30 @@ export class ProjectsService implements OnModuleInit {
     const { id, provider, ids } = p.task;
     const controller = new AbortController();
     this.live.set(id, controller);
+    let response: string, model: string;
+    const first = p.segments.find((s) => s.id === ids[0]);
+    const timeout = setTimeout(
+      () => controller.abort(new Error('timeout')),
+      1000 * (settings(p, first).timeoutSec ?? 300)
+    );
     try {
       const { prompt, stage } = prepare(p, ids[0]);
-      const response =
+      const aborted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+      });
+      response = await Promise.race([
+        aborted,
         provider === 'local'
-          ? await local(prompt, controller.signal)
-          : await this.workforce.projectPrompt(stage, prompt, id, controller.signal);
+          ? local(prompt, controller.signal)
+          : this.workforce.projectPrompt(stage, prompt, id, controller.signal, (label) => {
+              model = label;
+            })
+      ]);
       controller.signal.throwIfAborted();
       this.store.change(p.id, p.revision, (x) => {
         check(x.task?.id === id, 'Task superseded');
         respond(x, ids[0], response, provider);
+        finishAttempt(x, 'valid', response, model);
         delete x.task;
       });
     } catch (err) {
@@ -163,9 +194,16 @@ export class ProjectsService implements OnModuleInit {
       if (current.task?.id === id && current.task.state === 'running')
         this.store.change(p.id, current.revision, (x) => {
           x.task.state = 'paused';
-          x.task.reason = String(err.message || 'Provider failed').slice(0, 300);
+          const fault = failure(
+            controller.signal.aborted ? 'timeout' : String(err?.message || ''),
+            response !== undefined
+          );
+          finishAttempt(x, fault.category, response, model);
+          x.task.reason =
+            fault.category + ' · ' + fault.reason + (x.retry?.failures >= 3 ? ' Continue manually.' : '');
         });
     } finally {
+      clearTimeout(timeout);
       this.live.delete(id);
     }
   }

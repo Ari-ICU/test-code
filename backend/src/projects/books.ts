@@ -3,12 +3,13 @@ import * as path from 'path';
 import { Project, Segment, check } from './store';
 import { segment, timed } from './workflow';
 import { preferences } from './prompts';
+import { settings } from './knowledge';
 import { quality } from './quality';
 import { createRelease, verifyText } from '../localization/release';
 import { BadRequestException } from '@nestjs/common';
 const { formatCuesToSrt } = require('../engine/subtitleParser');
 
-export function epub(action: 'read' | 'write', data: Buffer): Promise<Buffer> {
+export function epub(action: 'read' | 'write' | 'docx', data: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'python3',
@@ -16,7 +17,7 @@ export function epub(action: 'read' | 'write', data: Buffer): Promise<Buffer> {
       { timeout: 20000, maxBuffer: 24 * 1024 * 1024, encoding: 'buffer' },
       (error, stdout) => {
         if (error)
-          reject(new BadRequestException('EPUB conversion failed. Check Python 3, book structure and size.'));
+          reject(new BadRequestException('Book conversion failed. Check Python 3, book structure and size.'));
         else resolve(stdout);
       }
     );
@@ -34,7 +35,7 @@ export async function source(input: any): Promise<Omit<Project, 'revision' | 'id
       title.length <= 200,
     'Check title and file size'
   );
-  check(['txt', 'md', 'json', 'epub', 'srt', 'vtt', 'ass'].includes(format), 'Unsupported source');
+  check(['txt', 'md', 'json', 'docx', 'epub', 'srt', 'vtt', 'ass'].includes(format), 'Unsupported source');
   const chapters: Project['chapters'] = [];
   const segments: Segment[] = [];
   const isTimed = ['srt', 'ass', 'vtt'].includes(format);
@@ -69,7 +70,9 @@ export async function source(input: any): Promise<Omit<Project, 'revision' | 'id
       );
     }
   } else {
-    const content = format === 'epub' ? (await epub('read', Buffer.from(raw, 'base64'))).toString() : raw;
+    const content = ['epub', 'docx'].includes(format)
+      ? (await epub(format === 'docx' ? 'docx' : 'read', Buffer.from(raw, 'base64'))).toString()
+      : raw;
     let book: any;
     try {
       book = JSON.parse(content);
@@ -130,8 +133,8 @@ export async function release(p: Project, format: string, bilingual: boolean) {
       text: s.source,
       humanApproved: true,
       translatedText: s.target,
-      speakerId: s.settings?.speaker,
-      emotion: s.settings?.emotion
+      speakerId: settings(p, s).speaker,
+      emotion: settings(p, s).emotion
     }));
     if (format === 'srt')
       return Buffer.from(

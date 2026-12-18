@@ -807,6 +807,9 @@ export class TranslationService {
           ? cleanTranslatedSubtitleText(c.translatedText, targetLang)
           : c.translatedText;
 
+      const sourceEvidence = existing?.sourceEvidence ?? {
+        text: existing?.text ?? c.text, startMs: existing?.startMs ?? c.startMs, endMs: existing?.endMs ?? c.endMs
+      };
       if (actor === 'system') {
         const preservedMeta: Record<string, any> = {};
         if (existing) {
@@ -827,6 +830,7 @@ export class TranslationService {
         }
         const merged = {
           ...preservedMeta,
+          sourceEvidence,
           ...c,
           index: stableId,
           subtitleId: stableId,
@@ -877,6 +881,7 @@ export class TranslationService {
       }
 
       // Always preserve canonical stable IDs and display ordering
+      baseCue.sourceEvidence = sourceEvidence;
       baseCue.index = stableId;
       baseCue.subtitleId = stableId;
       baseCue.originalId = stableId;

@@ -1,4 +1,6 @@
 'use client';
+import Context from './Context';
+import Benchmark from './Benchmark';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { BookOpen, Captions, LibraryBig } from 'lucide-react';
@@ -25,9 +27,10 @@ function Editor({ p, s, save, perform, select }) {
   const [stored, setStored] = useState(() => {
     try {
       const value = JSON.parse(sessionStorage.getItem(key) || 'null');
-      return typeof value?.target === 'string' &&
-        typeof value.answer === 'string' ? value : null;
-    } catch { return null; }
+      return typeof value?.target === 'string' && typeof value.answer === 'string' ? value : null;
+    } catch {
+      return null;
+    }
   });
   const draft = stored?.revision === p.revision ? stored : null;
   const olderDraft = stored && !draft;
@@ -44,10 +47,13 @@ function Editor({ p, s, save, perform, select }) {
   const dirty = target !== s.target;
   useEffect(() => {
     try {
-      if (dirty || answer) sessionStorage.setItem(key, JSON.stringify({revision:p.revision, target, answer}));
+      if (dirty || answer)
+        sessionStorage.setItem(key, JSON.stringify({ revision: p.revision, target, answer }));
       else if (!olderDraft) sessionStorage.removeItem(key);
       setStorageError(false);
-    } catch { setStorageError(true); }
+    } catch {
+      setStorageError(true);
+    }
   }, [key, p.revision, dirty, target, answer, olderDraft]);
   function next() {
     const i = p.segments.indexOf(s);
@@ -90,6 +96,7 @@ function Editor({ p, s, save, perform, select }) {
           />
         </label>
       </div>
+      <Context p={p} s={s} />
       {s.proposal && (
         <div className="card">
           Room 103 proposal awaiting Room 102<p lang="km">{s.proposal}</p>
@@ -157,21 +164,54 @@ function Editor({ p, s, save, perform, select }) {
       )}
       {(dirty || answer) && (
         <div className="row">
-          <span>{storageError ? 'Draft storage unavailable. Save before leaving.' : 'Unsaved draft in this tab for this revision.'}</span>
-          <button onClick={() => {setTarget(s.target); setAnswer('')}}>Discard draft</button>
+          <span>
+            {storageError
+              ? 'Draft storage unavailable. Save before leaving.'
+              : 'Unsaved draft in this tab for this revision.'}
+          </span>
+          <button
+            onClick={() => {
+              setTarget(s.target);
+              setAnswer('');
+            }}
+          >
+            Discard draft
+          </button>
         </div>
       )}
       {answer && !preview && <p>Preview this batch again to check your saved response.</p>}
       {reviewing && (
-        <form className="card" onSubmit={e => {
-          e.preventDefault();
-          if (reviewer.trim()) save({action:'review',reviewer:reviewer.trim()});
-        }}>
-          <p>By signing, you confirm you checked the saved Khmer against the available Chinese evidence, reviewed the language and rejected any pending alternative.</p>
-          <label>Reviewer name<input name="reviewer" value={reviewer} onChange={e=>setReviewer(e.target.value)} maxLength={120} autoFocus /></label>
+        <form
+          className="card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reviewer.trim()) save({ action: 'review', reviewer: reviewer.trim() });
+          }}
+        >
+          <p>
+            By signing, you confirm you checked the saved Khmer against the available Chinese evidence,
+            reviewed the language and rejected any pending alternative.
+          </p>
+          <label>
+            Reviewer name
+            <input
+              name="reviewer"
+              value={reviewer}
+              onChange={(e) => setReviewer(e.target.value)}
+              maxLength={120}
+              autoFocus
+            />
+          </label>
           <div className="row">
-            <button type="button" onClick={()=>setReviewing(false)}>Cancel</button>
-            <button className="primary" disabled={!reviewer.trim() || dirty || !!answer || running || qa.errors.length>0}>Sign review</button>
+            <button type="button" onClick={() => setReviewing(false)}>
+              Cancel
+            </button>
+            <button
+              className="primary"
+              disabled={!reviewer.trim() || dirty || !!answer || running || qa.errors.length > 0}
+            >
+              Sign review
+            </button>
           </div>
         </form>
       )}
@@ -180,7 +220,9 @@ function Editor({ p, s, save, perform, select }) {
           <h3>
             {stages[preview.stage]} · {preview.ids.length} segments
           </h3>
-          <p>{preview.ids.join(', ')}</p>
+          <p>
+            Prompt {preview.version} · {preview.ids.join(', ')}
+          </p>
           <textarea readOnly aria-label="Batch prompt" value={preview.prompt} rows={8} />
           <div className="row">
             <button onClick={() => perform(() => navigator.clipboard.writeText(preview.prompt))}>
@@ -203,12 +245,39 @@ function Editor({ p, s, save, perform, select }) {
           </label>
           <button
             disabled={dirty || !answer.trim()}
-            onClick={() => save({ action: 'reply', response: answer })}
+            onClick={() => save({ action: 'reply', schemaVersion: '4.0', response: answer })}
           >
             Validate and apply batch
           </button>
         </div>
       )}
+      <details open={s.stage === 'human' || s.stage === 'recheck'}>
+        <summary>Compare translations</summary>
+        <p lang="zh">{s.source}</p>
+        {Object.keys(s.versions || {}).map((key) => (
+          <article key={key}>
+            <strong>
+              {
+                {
+                  101: '101 · Translation',
+                  102: '102 · Semantic review',
+                  103: '103 · Khmer QA',
+                  human: 'Human edit',
+                  recheck: '102 · Recheck',
+                  approved: 'Approved'
+                }[key]
+              }{' '}
+              · {s.versions[key].provider}
+            </strong>
+            <p lang="km">{s.versions[key].target}</p>
+          </article>
+        ))}
+        {['human', 'recheck'].includes(s.stage) && (
+          <button disabled={dirty || !!answer || running} onClick={() => save({ action: 'reject' })}>
+            Return to semantic review
+          </button>
+        )}
+      </details>
       <details>
         <summary>Review checklist</summary>
         <p>
@@ -240,24 +309,46 @@ function Editor({ p, s, save, perform, select }) {
   );
 }
 
-function Exports({ p, perform }) {
+function Exports({ p, s, perform }) {
+  const [chapterOnly, limit] = useState(false);
   const [bilingual, setBilingual] = useState(false);
   const timed = p.segments[0].startMs != null;
-  const ready = p.segments.every((s) => s.stage === 'approved') && !p.qa.some((q) => q.errors.length);
+  const ready = p.segments.every(
+    (x, i) => (chapterOnly && x.chapter !== s.chapter) || (x.stage === 'approved' && !p.qa[i].errors.length)
+  );
   async function download(format: string) {
     const res = await fetch(
-      base + '/' + p.id + '/export/' + format + '?revision=' + p.revision + '&bilingual=' + bilingual
+      base +
+        '/' +
+        p.id +
+        '/export/' +
+        format +
+        '?revision=' +
+        p.revision +
+        '&bilingual=' +
+        bilingual +
+        (chapterOnly ? '&chapter=' + s.chapter : '')
     );
     if (!res.ok) throw Error((await res.json()).message);
     const el = document.createElement('a');
     el.href = URL.createObjectURL(await res.blob());
-    el.download = p.title + '.' + (format === 'dubbing' ? 'dubbing.json' : format);
+    el.download =
+      p.title +
+      (chapterOnly ? '-chapter-' + (s.chapter + 1) : '') +
+      '.' +
+      (format === 'dubbing' ? 'dubbing.json' : format);
     el.click();
     setTimeout(() => URL.revokeObjectURL(el.href), 30000);
   }
   return (
     <section>
       <h2>Release files</h2>
+      {!timed && (
+        <label>
+          <input type="checkbox" checked={chapterOnly} onChange={(e) => limit(e.target.checked)} /> Only
+          chapter {s.chapter + 1}
+        </label>
+      )}
       <p>
         {ready
           ? 'All segments approved. Review any warnings before publication.'
@@ -268,7 +359,13 @@ function Exports({ p, perform }) {
         Chinese in TXT, Markdown, EPUB and SRT
       </label>
       <div className="row">
-        {['txt', 'md', 'epub', 'json', ...(timed ? ['srt', 'ass', 'vtt', 'dubbing'] : [])].map((f) => (
+        {[
+          'txt',
+          'md',
+          'epub',
+          ...(chapterOnly ? [] : ['json']),
+          ...(timed ? ['srt', 'ass', 'vtt', 'dubbing'] : [])
+        ].map((f) => (
           <button key={f} disabled={!ready} onClick={() => perform(() => download(f))}>
             {f.toUpperCase()}
           </button>
@@ -340,17 +437,17 @@ export default function Projects() {
   }
   const create = (file: File, fields: any) =>
     perform(async () => {
-      if (file.size > 12_000_000) throw Error('Please split this file into smaller volumes.');
+      if (file.size > (/\.(epub|docx)$/i.test(file.name) ? 9_000_000 : 12_000_000))
+        throw Error('Please split this file into smaller volumes.');
       const format = file.name.split('.').pop().toLowerCase();
-      const raw =
-        format === 'epub'
-          ? await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result).split(',')[1]);
-              reader.onerror = () => reject(Error('Cannot read EPUB'));
-              reader.readAsDataURL(file);
-            })
-          : await file.text();
+      const raw = ['epub', 'docx'].includes(format)
+        ? await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.onerror = () => reject(Error('Cannot read book file'));
+            reader.readAsDataURL(file);
+          })
+        : await file.text();
       const { title, ...settings } = fields;
       open(await apiRequest(base, { method: 'POST', body: { title, settings, raw, format } }));
     });
@@ -361,7 +458,9 @@ export default function Projects() {
         body: { ...command, id, revision: p.revision }
       });
       if (command.action === 'edit' || command.action === 'reply') {
-        try { sessionStorage.removeItem(draftKey(p.id,id)); } catch {}
+        try {
+          sessionStorage.removeItem(draftKey(p.id, id));
+        } catch {}
       }
       if (updated.archived) {
         set(null);
@@ -413,6 +512,7 @@ export default function Projects() {
               {createMode ? 'Close' : '+ New project'}
             </button>
           </div>
+          <Benchmark />
           {createMode && <Create create={create} busy={busy} />}
           {!list.length && !createMode && (
             <section>
@@ -439,7 +539,10 @@ export default function Projects() {
                       '/' +
                       item.count +
                       ' approved ' +
-                      (item.task?.state || '')}
+                      ' · ' +
+                      item.pendingReview +
+                      ' awaiting approval · ' +
+                      (item.task?.state || (item.approved === item.count ? 'complete' : 'in progress'))}
                 </p>
               </div>
               <button
@@ -478,6 +581,31 @@ export default function Projects() {
             {p.settings.contentType} · {p.classification.primary} {p.classification.secondary.join(' · ')} ·{' '}
             {approved} of {p.segments.length} approved
           </p>
+          <details>
+            <summary>Genre evidence and batch history ({p.attempts?.length || 0})</summary>
+            <p>
+              Heuristic weights ·{' '}
+              {Object.entries(p.classification.probabilities || {})
+                .map(([name, n]) => name + ' ' + Math.round(Number(n) * 100) + '%')
+                .join(' · ')}
+            </p>
+            <p>{p.classification.clues.join(' · ') || 'No genre clues'}</p>
+            {[...(p.attempts || [])]
+              .reverse()
+              .slice(0, 30)
+              .map((a) => (
+                <article key={a.batchId}>
+                  <strong>
+                    Room {a.room} · {a.category || a.result}
+                  </strong>{' '}
+                  · {a.provider} · {a.model} · {a.durationMs ?? '—'} ms
+                  <p>
+                    Prompt {a.version} · {a.ids[0]} · {a.ids.length} segments · attempt {a.attempt}
+                  </p>
+                  <code>{a.batchId}</code>
+                </article>
+              ))}
+          </details>
           <progress value={approved} max={p.segments.length} />
           {p.task && (
             <div className="row card">
@@ -488,6 +616,11 @@ export default function Projects() {
           {!p.archived && (
             <div className="workspace">
               <aside>
+                <p>
+                  Chapter {s.chapter + 1} ·{' '}
+                  {p.segments.filter((x) => x.chapter === s.chapter && x.stage === 'approved').length} /{' '}
+                  {p.segments.filter((x) => x.chapter === s.chapter).length} approved
+                </p>
                 <select
                   aria-label="Chapter"
                   value={s.chapter}
@@ -542,7 +675,7 @@ export default function Projects() {
                   {tab === 'Editor' && <Editor {...{ p, s, save, perform, select }} />}
                   {tab === 'Settings' && <Profile {...{ p, s, save }} />}
                   {tab === 'Knowledge' && <Knowledge {...{ p, s, save }} />}
-                  {tab === 'Export' && <Exports {...{ p, perform }} />}
+                  {tab === 'Export' && <Exports {...{ p, s, perform }} />}
                   {tab === 'QA' && (
                     <section>
                       <h2>Review queue</h2>

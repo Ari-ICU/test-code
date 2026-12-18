@@ -4,6 +4,12 @@ function evidence(timeline) {
   let cursor = 0;
   return {
     timeline,
+    observations: {
+      audioCues: audio.length,
+      screenText: timeline.hardsubSegments?.length || 0,
+      speakerIdentity: 'unverified',
+      relationship: 'unverified'
+    },
     comparisons: [...(timeline.hardsubSegments || [])]
       .sort((a, b) => a.startMs - b.startMs)
       .map((h) => {

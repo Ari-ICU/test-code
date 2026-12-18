@@ -2,7 +2,19 @@
 import { useState } from 'react';
 import Link from 'next/link';
 
-const styles = ['natural', 'cinematic', 'classical', 'literary', 'literal', 'subtitle', 'dubbing', 'custom'];
+const styles = [
+  'natural',
+  'cinematic',
+  'classical',
+  'literary',
+  'literal',
+  'subtitle',
+  'dubbing',
+  'historical',
+  'dialogue',
+  'fantasy',
+  'custom'
+];
 const types = ['novel', 'subtitle', 'Donghua', 'animation', 'film', 'TV drama', 'audiobook', 'other'];
 const options = (values: string[]) => values.map((value) => <option key={value}>{value}</option>);
 
@@ -44,11 +56,11 @@ export function Create({ create, busy }) {
           }}
         >
           <label>
-            {kind === 'novel' ? 'UTF-8 TXT, Markdown, JSON or EPUB' : 'Chinese SRT, VTT or ASS'}
+            {kind === 'novel' ? 'UTF-8 TXT, Markdown, JSON, EPUB or plain DOCX' : 'Chinese SRT, VTT or ASS'}
             <input
               type="file"
               required
-              accept={kind === 'novel' ? '.txt,.md,.json,.epub' : '.srt,.vtt,.ass'}
+              accept={kind === 'novel' ? '.txt,.md,.json,.epub,.docx' : '.srt,.vtt,.ass'}
               onChange={(e) => setFile(e.target.files?.[0])}
             />
           </label>
@@ -93,6 +105,16 @@ export function Create({ create, busy }) {
   );
 }
 
+const ranges = {
+  batchSize: [1, 32],
+  budget: [4000, 48000],
+  timeoutSec: [30, 900],
+  maxLines: [1, 6],
+  maxUnits: [10, 150],
+  speed: [5, 60],
+  minMs: [50, 3000],
+  maxMs: [3000, 30000]
+};
 export function Profile({ p, s, save }) {
   const [scope, setScope] = useState('project');
   const chapter = p.chapters[s.chapter];
@@ -119,8 +141,10 @@ export function Profile({ p, s, save }) {
           e.preventDefault();
           const values: any = Object.fromEntries(new FormData(e.currentTarget));
           const { summary, ...settings } = values;
-          if (settings.contextDepth === '') delete settings.contextDepth;
-          else settings.contextDepth = Number(settings.contextDepth);
+          for (const key of ['contextDepth', ...Object.keys(ranges)]) {
+            if (!settings[key]) delete settings[key];
+            else settings[key] = Number(settings[key]);
+          }
           switches.forEach((k) => {
             if (settings[k]) settings[k] = settings[k] === 'on';
             else delete settings[k];
@@ -181,6 +205,19 @@ export function Profile({ p, s, save }) {
               defaultValue={current.contextDepth ?? ''}
             />
           </label>
+          {Object.entries(ranges).map(([key, [min, max]]) => (
+            <label key={key}>
+              {key.replace(/([A-Z])/g, ' $1')}
+              <input
+                type="number"
+                name={key}
+                min={min}
+                max={max}
+                placeholder={'Inherit · ' + min + '–' + max}
+                defaultValue={current[key] ?? ''}
+              />
+            </label>
+          ))}
           {switches.map((k) => (
             <label key={k}>
               {k.replace(/([A-Z])/g, ' $1')}
@@ -291,11 +328,21 @@ export function Knowledge({ p, s, save }) {
           <input name="provenance" required defaultValue={entry.provenance} />
         </label>
         <details open={['character', 'relationship'].includes(entry.type)}>
-          <summary>Character and relationship details</summary>
+          <summary>Scope, evidence and relationships</summary>
           <div className="pair">
             {[
               'listener',
               'aliases',
+              'domain',
+              'sense',
+              'excludedContexts',
+              'effectiveFrom',
+              'effectiveUntil',
+              'ageGroup',
+              'familiarity',
+              'seniority',
+              'emotion',
+              'evidenceIds',
               'titles',
               'gender',
               'rank',

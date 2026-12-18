@@ -10,7 +10,7 @@ import zipfile
 from html import escape
 
 
-def read_book(data):
+def read_book(data, docx=False):
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         names = z.namelist()
         if len(names) > 3000 or len(names) != len(set(names)):
@@ -29,6 +29,36 @@ def read_book(data):
             if "\0" in text or "<!ENTITY" in text.upper():
                 raise ValueError("Unsafe XML")
             return ET.fromstring(text)
+
+        if docx:
+            body = xml("word/document.xml").find("{*}body")
+            chapters = []
+            for paragraph in body:
+                if paragraph.tag.endswith("}sectPr"):
+                    continue
+                if not paragraph.tag.endswith("}p") or any(
+                    node.tag.split("}")[-1] in {"drawing", "object", "del", "ins", "footnoteReference", "pict"}
+                    for node in paragraph.iter()
+                ):
+                    raise ValueError("Only plain paragraphs supported")
+                style = paragraph.find("{*}pPr/{*}pStyle")
+                heading = style is not None and any(
+                    v.lower() in {"heading1", "title"} for v in style.attrib.values()
+                )
+                value = "".join(
+                    node.text or "" if node.tag.endswith("}t") else
+                    "\n" if node.tag.endswith("}br") else "\t" if node.tag.endswith("}tab") else ""
+                    for node in paragraph.iter()
+                )
+                if heading and value.strip():
+                    chapters.append({"title": value, "paragraphs": []})
+                else:
+                    if not chapters and not value.strip():
+                        continue
+                    if not chapters:
+                        chapters.append({"paragraphs": []})
+                    chapters[-1]["paragraphs"].append(value)
+            return json.dumps({"chapters": chapters}, ensure_ascii=False).encode()
 
         root = xml("META-INF/container.xml").find(".//{*}rootfile").attrib["full-path"]
         package = xml(root)
@@ -98,4 +128,4 @@ def write_book(book):
 
 if __name__ == "__main__":
     payload = sys.stdin.buffer.read()
-    sys.stdout.buffer.write(read_book(payload) if sys.argv[1] == "read" else write_book(json.loads(payload)))
+    sys.stdout.buffer.write(read_book(payload, sys.argv[1] == "docx") if sys.argv[1] in {"docx", "read"} else write_book(json.loads(payload)))
