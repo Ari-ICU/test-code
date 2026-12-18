@@ -10,7 +10,7 @@ const suites = {
   phase4: 'test_phase4_router_ws_chatgpt.ts', phase6: 'test_phase6_low_priority.ts',
   workforce: 'test_workforce.ts', detection: 'test_account_detection.ts', recovery: 'test_recovery_v3.ts'
 };
-const requested = process.argv.slice(2);
+const requested = process.argv.slice(2).map(key => key === 'v2' ? 'studio' : key);
 if (requested.some(key => !Object.hasOwn(suites,key))) throw Error('Unknown test suite');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'studio-suite-')));
 const backend = path.join(root, 'backend');

@@ -77,7 +77,10 @@ export class Checkpoints {
     }
     job.workDir = this.file(id,'media');
     if (job.sfxPath) assertSafePath(job.sfxPath, [job.workDir], {label:'audio'});
-    if (['running','starting'].includes(job.status)) {
+    if (job.phase === 'polishing_khmer') {
+      job.status = job.phase = 'completed';
+      job.message = 'Polishing interrupted. Draft retained.';
+    } else if (['running','starting'].includes(job.status)) {
       job.status = job.phase = 'paused';
       job.message = 'Interrupted. Resume from saved progress.';
     }

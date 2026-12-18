@@ -22,13 +22,15 @@ gemini-router/
 │   │   │   ├── videoPipeline.js      # FFmpeg/hardsub/Whisper alignment & chunked translation
 │   │   │   ├── hardsubAligner.js     # Continuous hardsub frame scan + OCR alignment
 │   │   │   ├── khmerUtils.js         # Khmer Unicode normalization & deterministic script QA
-│   │   │   ├── qualityControl.js     # Pre-export QC gate & auto-repair
+│   │   │   ├── qualityControl.js     # QC gate and proposed repairs
 │   │   │   └── subBurner.js          # SRT/VTT/MKV/MP4/9:16 export & voiceover mixing
 │   │   ├── workforce/
 │   │   │   ├── workforce.service.ts  # 3-Stage AI Workforce orchestration & live WebSocket events
 │   │   │   ├── review-validator.ts   # Strict JSON review validator & cue data protection
 │   │   │   ├── timestamp-validator.ts# Deterministic timestamp proposal validation
 │   │   │   └── model-classifier.ts   # Live Gemini model & tier classification
+│   │   ├── jobs/                     # Atomic job checkpoints and source checks
+│   │   ├── localization/             # Series, glossary, memory and subtitle releases
 │   │   ├── translation/              # Job management, inline cue editing & export endpoints
 │   │   ├── router/                   # Local OpenAI (/v1) & Gemini (/v1beta) proxy endpoints
 │   │   └── events/                   # Native WebSocket Hub (RFC 6455)
@@ -97,7 +99,7 @@ gemini-router/
 ## Export Pipeline
 
 From the Studio Workspace (`/`), you can run pre-export QC and export:
-- **SRT / VTT** subtitle files (`Download SRT`)
+- **SRT, VTT, ASS and dubbing JSON** through the Studio header’s **Export** menu
 - **Softsub MKV** (`Export Softsub MKV`)
 - **Burned-in MP4** (`Export Burned MP4`) with optional Khmer voiceover mixing
 - **9:16 Reels & Split Parts** (`Reels & Split Parts`)
@@ -108,8 +110,8 @@ From the Studio Workspace (`/`), you can run pre-export QC and export:
 
 ### 1. Install Dependencies
 ```bash
-cd backend && npm install
-cd ../frontend && npm install
+npm --prefix backend install
+npm --prefix frontend install
 ```
 
 ### 2. Run Backend & Frontend
@@ -127,18 +129,34 @@ npm run dev
 
 ---
 
-## Running Build & Tests
+## Localizing an episode in Studio V2
+
+1. Open **Library** in the Studio header. Create a series or movie, enter a summary and save the episode ID and summary. Save episodes in story order. Translation uses up to three earlier episode summaries.
+2. Add known characters. Leave **Needs review** selected when identity, pronouns or relationships are uncertain. Confirmed characters with a Khmer name can be included in prompts.
+3. Propose or import terms in **Glossary**. JSON accepts an array of up to 500 entries or an object containing a `terms` array. Each entry needs `source` and `khmer`. Optional fields include `category`, `scope` and `episode`. Approved episode terms take precedence over series terms, then genre defaults within that series. Replacing a spelling in the same scope requires confirmation. Imported terms start pending.
+4. Click **Use for next job** before starting translation. Choose a style and load Chinese subtitles or media. Room 101 gets adjacent dialogue and relevant series context. Room 102 checks meaning. Room 103 checks Khmer with the Chinese source available. Resolve review findings in **Workforce**. Scores are model estimates.
+5. Review timing, spelling and speaker assignments before approving spoken lines. The editor shows revision history and supports restoring unprotected drafts. A lock prevents changes. Unlocking keeps any existing human approval in force. Series memory stores approved Chinese–Khmer pairs. Matches provide examples for later jobs.
+6. Use **Export** for a final subtitle file or a dubbing script. Newly translated Khmer jobs and series jobs require human approval of spoken cues. A draft SRT may still be available for editing. Dubbing text is kept separately from subtitle text. Unassigned speaker fields can be empty. The JSON export does not synthesize audio.
+
+### Recovery and storage
+
+Open **Library → Saved jobs** to switch jobs. After a restart, inspect a paused job before choosing **Resume**. Resolve any browser sign-in, usage limit or verification notice in Chrome first. An interrupted review can be retried from Workforce. If source metadata or translation context changed, start a separate translation to preserve the earlier job.
+
+Keep `backend/data/jobs`, `backend/data/series`, `data/uploads`, `data/outputs` and original media together in local backups. **Archive all jobs** stops active jobs and hides all jobs from the Library. Files remain on disk. There is no in-app unarchive action in this version.
+
+## Running builds and tests
+
+From the repository root, use the npm commands so backend fixtures run in a temporary workspace. Integration checks need permission to bind loopback ports.
 
 ```bash
-# Build NestJS backend
+npm test
+npm --prefix backend run test:v2
 npm --prefix backend run build
-
-# Run backend unit & integration tests
-node --test backend/test/workforce-chatgpt.test.js
-
-# Type-check Next.js frontend
-./frontend/node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
 ```
+
+See [V2 progress and verification](PROGRESS-V2.md) for tested scenarios, the bilingual evaluation protocol and remaining manual checks.
 
 ---
 
