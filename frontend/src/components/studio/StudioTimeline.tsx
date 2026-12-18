@@ -93,14 +93,14 @@ export function StudioTimeline({
   };
 
   return (
-    <section className="h-[224px] flex-shrink-0 bg-[#181a1f] border-t border-[#2a2e37] flex flex-col select-none">
+    <section className="h-[232px] studio-timeline flex-shrink-0 bg-[#181a1f] border-t border-[#2a2e37] flex flex-col select-none">
       {/* Timeline Toolbar */}
-      <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0 bg-[#15171c]">
+      <div className="h-11 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0 bg-[#15171c]">
         <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex-shrink-0">
             Timeline
           </span>
-          <span className="font-mono text-[11px] text-amber-400 bg-[#1f2229] border border-[#2a2e37] px-2 py-0.5 rounded flex-shrink-0">
+          <span className="font-mono text-[11px] text-teal-400 bg-[#1f2229] border border-[#2a2e37] px-2 py-0.5 rounded flex-shrink-0">
             {formatTimecode(currentTimeSec)}
           </span>
           <div className="h-3.5 w-px bg-[#2a2e37] flex-shrink-0" />
@@ -144,7 +144,7 @@ export function StudioTimeline({
               title="Align subtitles to detected speech boundaries"
               className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[11px] text-zinc-300 disabled:opacity-40 transition-colors whitespace-nowrap flex-shrink-0"
             >
-              {aligningVoice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3 text-amber-400" />}
+              {aligningVoice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3 text-teal-400" />}
               <span>{aligningVoice ? 'Syncing...' : 'Sync Subtitles'}</span>
             </button>
           )}
@@ -167,7 +167,7 @@ export function StudioTimeline({
             title="Polish Khmer phrasing across the episode"
             className="hidden xl:inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[11px] text-zinc-300 disabled:opacity-40 transition-colors whitespace-nowrap flex-shrink-0"
           >
-            <Sparkles className={`w-3 h-3 text-amber-400 ${polishingTranslation ? 'animate-spin' : ''}`} />
+            <Sparkles className={`w-3 h-3 text-teal-400 ${polishingTranslation ? 'animate-spin' : ''}`} />
             <span>{polishingTranslation ? 'Polishing...' : 'Polish Khmer'}</span>
           </button>
         </div>
@@ -182,7 +182,7 @@ export function StudioTimeline({
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="font-mono text-[10px] text-zinc-500 w-9 text-center">{pxPerSec}px/s</span>
+          <span className="font-mono text-[10px] text-slate-400 w-9 text-center">{pxPerSec}px/s</span>
           <button
             type="button"
             onClick={() => setPxPerSec((z) => Math.min(80, Math.round(z * 1.35)))}
@@ -206,7 +206,7 @@ export function StudioTimeline({
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Track Headers */}
         <div className="w-[126px] flex-shrink-0 bg-[#15171c] border-r border-[#2a2e37] flex flex-col text-[10px]">
-          <div className="h-6 border-b border-[#2a2e37] px-2.5 flex items-center text-zinc-500 font-mono">
+          <div className="h-6 border-b border-[#2a2e37] px-2.5 flex items-center text-slate-400 font-mono">
             TIMECODE
           </div>
           <div className="h-7 border-b border-[#232730] px-2.5 flex items-center gap-2 text-zinc-300">
@@ -218,7 +218,7 @@ export function StudioTimeline({
             <span className="font-medium truncate">S1 · Chinese</span>
           </div>
           <div className="h-8 border-b border-[#232730] px-2.5 flex items-center gap-2 text-zinc-200">
-            <span className="w-1.5 h-3.5 rounded-sm bg-amber-500" />
+            <span className="w-1.5 h-3.5 rounded-sm bg-teal-500" />
             <span className="font-medium truncate">S2 · Khmer</span>
           </div>
           <div className="h-7 border-b border-[#232730] px-2.5 flex items-center gap-2 text-zinc-400">
@@ -246,7 +246,7 @@ export function StudioTimeline({
                   className="absolute top-0 bottom-0 border-l border-[#2a2e37] pl-1 flex items-center"
                   style={{ left: `${t * pxPerSec}px` }}
                 >
-                  <span className="font-mono text-[9px] text-zinc-500">
+                  <span className="font-mono text-[9px] text-slate-400">
                     {formatTimecode(t).slice(0, 5)}
                   </span>
                 </div>
@@ -312,9 +312,9 @@ export function StudioTimeline({
                     title={`#${idx + 1} ${cue.translatedText || '(Untranslated)'}`}
                     className={`absolute top-1 h-6 rounded px-1.5 text-left text-[10px] font-khmer truncate border transition-colors ${
                       active
-                        ? 'bg-amber-500/45 border-amber-300 text-white z-10'
+                        ? 'bg-teal-500/45 border-teal-300 text-white z-10'
                         : hasKm
-                        ? 'bg-amber-600/25 border-amber-500/45 text-amber-100 hover:bg-amber-500/35'
+                        ? 'bg-teal-600/25 border-teal-500/45 text-teal-100 hover:bg-teal-500/35'
                         : 'bg-red-500/15 border-dashed border-red-400/50 text-red-200/80'
                     }`}
                   >

@@ -80,11 +80,11 @@ export function StudioMediaSidebar({
   const untranslatedCount = Math.max(0, cues.length - translatedCount);
 
   return (
-    <aside className="w-full lg:w-[248px] xl:w-[268px] flex-shrink-0 bg-[#181a1f] border-b lg:border-b-0 lg:border-r border-[#2a2e37] flex flex-col overflow-hidden">
+    <aside className="media-rail w-full lg:w-[248px] xl:w-[268px] flex-shrink-0 bg-[#181a1f] border-b lg:border-b-0 lg:border-r border-[#2a2e37] flex flex-col overflow-hidden">
       <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-          <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
-          <span>Project &amp; Media</span>
+          <FolderOpen className="w-3.5 h-3.5 text-teal-400" />
+          <span>Media</span>
         </div>
         <button
           type="button"
@@ -98,31 +98,32 @@ export function StudioMediaSidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
-        {/* Project Info */}
+        {/* Translation progress */}
         <section className="space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-            Project Info
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Translation progress
           </div>
           <div className="rounded-md bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1.5">
-            <div className="text-[12px] font-medium text-zinc-100 truncate" title={fileName}>
-              {fileName}
+            <div className="flex items-center justify-between text-zinc-300">
+              Translated <strong className="text-teal-200">{Math.round(100*translatedCount/Math.max(1,cues.length))}%</strong>
             </div>
+            <progress aria-label="Translated subtitles" value={translatedCount} max={Math.max(1,cues.length)}/>
             <div className="grid grid-cols-2 gap-1.5 text-[11px] text-zinc-400 pt-0.5">
               <div>
-                <span className="text-zinc-500 block text-[10px]">Duration</span>
+                <span className="text-slate-400 block text-[10px]">Duration</span>
                 <span className="font-mono text-zinc-200">
                   {durationSec > 0 ? formatTimecode(durationSec) : '--:--'}
                 </span>
               </div>
               <div>
-                <span className="text-zinc-500 block text-[10px]">Lines</span>
+                <span className="text-slate-400 block text-[10px]">Lines</span>
                 <span className="font-mono text-zinc-200">
                   {translatedCount}/{cues.length}
                 </span>
               </div>
             </div>
             {untranslatedCount > 0 && (
-              <div className="text-[10px] text-amber-400 pt-0.5">
+              <div className="text-[10px] text-teal-400 pt-0.5">
                 {untranslatedCount} line{untranslatedCount === 1 ? '' : 's'} pending translation
               </div>
             )}
@@ -131,12 +132,12 @@ export function StudioMediaSidebar({
 
         {/* Video Files */}
         <section className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             <span className="flex items-center gap-1.5">
               <Film className="w-3 h-3 text-slate-400" />
               Video Files
             </span>
-            <span className="font-mono text-zinc-600">{inputType === 'video' ? 1 : 0}</span>
+            <span className="font-mono text-zinc-400">{inputType === 'video' ? 1 : 0}</span>
           </div>
           {inputType === 'video' ? (
             <div className="rounded-md bg-[#1f2229] border border-[#2a2e37] px-2.5 py-2 flex items-center gap-2">
@@ -145,14 +146,14 @@ export function StudioMediaSidebar({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-[11px] font-medium text-zinc-200 truncate">{fileName}</div>
-                <div className="text-[10px] text-zinc-500">Primary video track (V1)</div>
+                <div className="text-[10px] text-slate-400">Primary video track (V1)</div>
               </div>
             </div>
           ) : (
             <button
               type="button"
               onClick={onImportMedia}
-              className="w-full rounded-md border border-dashed border-[#323743] hover:border-amber-500/50 py-2 px-2.5 text-[11px] text-zinc-400 hover:text-zinc-200 text-left transition-colors"
+              className="w-full rounded-md border border-dashed border-[#323743] hover:border-teal-500/50 py-2 px-2.5 text-[11px] text-zinc-400 hover:text-zinc-200 text-left transition-colors"
             >
               + Attach MP4 / MKV video
             </button>
@@ -161,12 +162,12 @@ export function StudioMediaSidebar({
 
         {/* Subtitle Files */}
         <section className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             <span className="flex items-center gap-1.5">
-              <FileText className="w-3 h-3 text-amber-400" />
+              <FileText className="w-3 h-3 text-teal-400" />
               Subtitle Files
             </span>
-            <span className="font-mono text-zinc-600">{cues.length > 0 ? 1 : 0}</span>
+            <span className="font-mono text-zinc-400">{cues.length > 0 ? 1 : 0}</span>
           </div>
           <div className="space-y-1.5">
             {existingSrtInfo && !jobRunning && (
@@ -174,12 +175,12 @@ export function StudioMediaSidebar({
                 type="button"
                 onClick={onUseSavedSrt}
                 disabled={isLoadingSrt || isExportingVideo || isExportingReel}
-                className="w-full rounded-md bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 px-2.5 py-1.5 text-left transition-colors disabled:opacity-40"
+                className="w-full rounded-md bg-teal-500/10 hover:bg-teal-500/20 border border-teal-500/30 px-2.5 py-1.5 text-left transition-colors disabled:opacity-40"
               >
-                <div className="text-[11px] font-medium text-amber-300 truncate">
+                <div className="text-[11px] font-medium text-teal-300 truncate">
                   {isLoadingSrt ? 'Loading saved SRT...' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
                 </div>
-                <div className="text-[10px] text-amber-200/60 truncate">{existingSrtInfo.srtFileName}</div>
+                <div className="text-[10px] text-teal-200/60 truncate">{existingSrtInfo.srtFileName}</div>
               </button>
             )}
             <button
@@ -196,7 +197,7 @@ export function StudioMediaSidebar({
 
         {/* Audio Track */}
         <section className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             <span className="flex items-center gap-1.5">
               <FileAudio className="w-3 h-3 text-teal-400" />
               Audio Track
@@ -212,7 +213,7 @@ export function StudioMediaSidebar({
 
         {/* Translation Resources */}
         <section className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             <span className="flex items-center gap-1.5">
               <Languages className="w-3 h-3 text-blue-400" />
               Translation Setup
@@ -220,20 +221,20 @@ export function StudioMediaSidebar({
           </div>
           <div className="rounded-md bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1.5 text-[11px]">
             <div className="flex items-center justify-between">
-              <span className="text-zinc-500">Target</span>
+              <span className="text-slate-400">Target</span>
               <span className="text-zinc-200 font-medium">Khmer (km)</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-zinc-500">Style</span>
+              <span className="text-slate-400">Style</span>
               <span className="text-zinc-200 capitalize">{translationStyle}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-500">Model</span>
+              <span className="text-slate-400">Model</span>
               <span className="text-zinc-300 font-mono text-[10px] truncate">{selectedModel}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-zinc-500">Glossary</span>
-              <span className={hasGlossary ? 'text-emerald-400' : 'text-zinc-500'}>
+              <span className="text-slate-400">Glossary</span>
+              <span className={hasGlossary ? 'text-emerald-400' : 'text-slate-400'}>
                 {hasGlossary ? 'Active' : 'Auto'}
               </span>
             </div>
@@ -250,7 +251,7 @@ export function StudioMediaSidebar({
 
         {/* Exported Files */}
         <section className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             <span className="flex items-center gap-1.5">
               <Layers className="w-3 h-3 text-zinc-400" />
               Exports
@@ -264,10 +265,10 @@ export function StudioMediaSidebar({
                 className="w-full rounded-md bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] px-2.5 py-1.5 text-[11px] text-zinc-200 flex items-center justify-between transition-colors"
               >
                 <span className="flex items-center gap-1.5">
-                  <Download className="w-3.5 h-3.5 text-amber-400" />
+                  <Download className="w-3.5 h-3.5 text-teal-400" />
                   Download SRT
                 </span>
-                <span className="text-[10px] font-mono text-zinc-500">.srt</span>
+                <span className="text-[10px] font-mono text-slate-400">.srt</span>
               </a>
             )}
             {inputType === 'video' && (
@@ -282,7 +283,7 @@ export function StudioMediaSidebar({
                     <Film className="w-3.5 h-3.5 text-zinc-400" />
                     Export Burned MP4
                   </span>
-                  <span className="text-[10px] font-mono text-zinc-500">.mp4</span>
+                  <span className="text-[10px] font-mono text-slate-400">.mp4</span>
                 </button>
                 <button
                   type="button"
@@ -294,7 +295,7 @@ export function StudioMediaSidebar({
                     <Film className="w-3.5 h-3.5 text-zinc-400" />
                     Export Softsub MKV
                   </span>
-                  <span className="text-[10px] font-mono text-zinc-500">.mkv</span>
+                  <span className="text-[10px] font-mono text-slate-400">.mkv</span>
                 </button>
                 <button
                   type="button"
@@ -303,10 +304,10 @@ export function StudioMediaSidebar({
                   className="w-full rounded-md bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] px-2.5 py-1.5 text-[11px] text-zinc-200 flex items-center justify-between transition-colors disabled:opacity-40"
                 >
                   <span className="flex items-center gap-1.5">
-                    <Scissors className="w-3.5 h-3.5 text-amber-400" />
+                    <Scissors className="w-3.5 h-3.5 text-teal-400" />
                     Reels &amp; Split Parts
                   </span>
-                  <span className="text-[10px] font-mono text-zinc-500">9:16</span>
+                  <span className="text-[10px] font-mono text-slate-400">9:16</span>
                 </button>
               </>
             )}
@@ -324,7 +325,7 @@ export function StudioMediaSidebar({
               </a>
             )}
             {!srtUrl && jobStatus !== 'completed' && (
-              <p className="text-[10px] text-zinc-500 px-1">
+              <p className="text-[10px] text-slate-400 px-1">
                 Translate or load an SRT to unlock exports.
               </p>
             )}

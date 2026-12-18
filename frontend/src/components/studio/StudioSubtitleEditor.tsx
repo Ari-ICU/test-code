@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
+  Captions, Lock, Unlock, Check, AlertTriangle,
   CheckCircle2,
   FileText,
   Play,
@@ -103,12 +103,12 @@ export function StudioSubtitleEditor({
   }, [cues, filterMode, subtitleSearch]);
 
   return (
-    <aside className="w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
+    <aside className="cue-rail w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
       {/* Inspector Header */}
       <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0">
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            Subtitle Editor
+            <Captions size={17} className="inline mr-2 text-teal-300"/>Subtitles
           </span>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#121316] border border-[#2a2e37] text-zinc-400">
             {cues.length}
@@ -116,45 +116,46 @@ export function StudioSubtitleEditor({
         </div>
         <button
           type="button"
-          onClick={onToggleAutoFollow}
+          aria-pressed={autoFollowCues} onClick={onToggleAutoFollow}
           title="Automatically scroll to the active subtitle during playback"
           className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
             autoFollowCues
-              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+              ? 'bg-teal-500/15 border-teal-500/40 text-teal-300'
               : 'bg-[#1f2229] border-[#2a2e37] text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          {autoFollowCues ? 'Follow Playhead' : 'Manual Scroll'}
+          {autoFollowCues ? 'Following' : 'Follow playhead'}
         </button>
       </div>
 
+      <progress aria-label="Approved subtitles" value={counts.approved} max={Math.max(1, counts.all)} />
       <details className="text-[11px] px-3 py-2 text-zinc-400 border-b border-zinc-800 max-h-48 overflow-y-auto shrink-0">
-        <summary className="cursor-pointer text-zinc-300">Quality · {counts.all-counts.untranslated} translated · {counts.approved} human-approved</summary>
+        <summary className="cursor-pointer text-zinc-300">Review · {counts.approved} of {counts.all} approved</summary>
         {report ? <div className="space-y-1 pt-2">
           <p>Automated checks · {report.score}/100 · {report.errorCount} errors · {report.warningCount} warnings</p>
           <p>{report.checks?.translation?.errorCount || 0} translation errors · {report.checks?.glossary?.mismatchCount || 0} term conflicts · {(report.checks?.timing?.overlapCount || 0)+(report.checks?.timing?.timingAnomalyCount || 0)} timing issues</p>
           {report.issues?.map((issue,i)=>{
             const idx = cues.findIndex(c=>c.index===issue.cueIndex);
-            return <button key={i} className="block text-left text-amber-200 disabled:text-zinc-400" disabled={idx<0} onClick={()=>onJumpToCue(cues[idx],idx)}>{issue.message}</button>
+            return <button key={i} className="block text-left text-teal-200 disabled:text-zinc-400" disabled={idx<0} onClick={()=>onJumpToCue(cues[idx],idx)}>{issue.message}</button>
           })}
         </div> : <p className="mt-2">Run the timing and quality check for a detailed report.</p>}
       </details>
       {/* Search & Filter Bar */}
       <div className="p-2.5 border-b border-[#2a2e37] bg-[#15171c] space-y-2 flex-shrink-0">
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
           <input
             type="text"
             value={subtitleSearch}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search Chinese or Khmer dialogue..."
-            className="w-full h-7 bg-[#121316] border border-[#2a2e37] rounded pl-8 pr-7 text-xs text-zinc-200 focus:outline-none focus:border-amber-500/60 placeholder:text-zinc-600"
+            className="w-full h-7 bg-[#121316] border border-[#2a2e37] rounded pl-8 pr-7 text-xs text-zinc-200 focus:outline-none focus:border-teal-500/60 placeholder:text-zinc-400"
           />
           {subtitleSearch && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
-              className="absolute right-2 top-1.5 text-zinc-500 hover:text-zinc-300"
+              className="absolute right-2 top-1.5 text-slate-400 hover:text-zinc-300"
               title="Clear search"
             >
               <X className="w-3.5 h-3.5" />
@@ -167,17 +168,17 @@ export function StudioSubtitleEditor({
             [
               { id: 'all', label: `All (${counts.all})` },
               { id: 'pending', label: `Pending (${counts.all-counts.approved})` },
-              { id: 'untranslated', label: `Untranslated (${counts.untranslated})` },
+              { id: 'untranslated', label: `Empty (${counts.untranslated})` },
               { id: 'issues', label: `Issues (${counts.issues})` }
             ] as const
           ).map((tab) => (
             <button
-              key={tab.id}
+              key={tab.id} aria-pressed={filterMode===tab.id}
               type="button"
               onClick={() => setFilterMode(tab.id)}
               className={`px-2 py-1 rounded font-medium transition-colors ${
                 filterMode === tab.id
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
                   : 'bg-[#1f2229] text-zinc-400 hover:text-zinc-200 border border-transparent'
               }`}
             >
@@ -188,7 +189,7 @@ export function StudioSubtitleEditor({
       </div>
 
       {/* Subtitle Segment List */}
-      <div ref={cueListRef} className="flex-1 overflow-y-auto divide-y divide-[#232730] scroll-smooth">
+      <div ref={cueListRef} className="cue-stack flex-1 overflow-y-auto scroll-smooth">
         {visibleItems.length > 0 ? (
           visibleItems.map(({ cue, idx, status }) => {
             const protectedLine = busy || cue.humanApproved || cue.locked;
@@ -199,10 +200,10 @@ export function StudioSubtitleEditor({
             return (
               <div
                 key={`${cue.index}-${idx}`}
-                data-idx={idx}
+                data-idx={idx} data-active={active}
                 className={`p-3 space-y-2 border-l-2 transition-colors ${
                   active
-                    ? 'bg-[#21252e] border-l-amber-500'
+                    ? 'bg-[#21252e] border-l-teal-500'
                     : 'border-l-transparent hover:bg-[#1c1f26]'
                 }`}
               >
@@ -215,8 +216,8 @@ export function StudioSubtitleEditor({
                       title="Seek video to this subtitle"
                       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] transition-colors ${
                         active
-                          ? 'bg-amber-500 text-black font-semibold'
-                          : 'bg-[#121316] border border-[#2a2e37] text-zinc-300 hover:border-amber-500/50'
+                          ? 'bg-teal-500 text-black font-semibold'
+                          : 'bg-[#121316] border border-[#2a2e37] text-zinc-300 hover:border-teal-500/50'
                       }`}
                     >
                       <Play className="w-2.5 h-2.5 fill-current" />
@@ -234,9 +235,9 @@ export function StudioSubtitleEditor({
                         }
                       }}
                       title="Start timestamp (HH:MM:SS,mmm)"
-                      className="w-[84px] bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 focus:outline-none"
+                      className="w-[84px] bg-[#121316] border border-[#2a2e37] focus:border-teal-500/60 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 focus:outline-none"
                     />
-                    <span className="text-zinc-600 text-[10px]">-</span>
+                    <span className="text-zinc-400 text-[10px]">-</span>
                     <input
                       readOnly={protectedLine} type="text"
                       defaultValue={(cue.endTime || formatMsToSrtShort(cue.endMs)).slice(0, 12)}
@@ -248,7 +249,7 @@ export function StudioSubtitleEditor({
                         }
                       }}
                       title="End timestamp (HH:MM:SS,mmm)"
-                      className="w-[84px] bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 focus:outline-none"
+                      className="w-[84px] bg-[#121316] border border-[#2a2e37] focus:border-teal-500/60 rounded px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 focus:outline-none"
                     />
                   </div>
 
@@ -258,8 +259,8 @@ export function StudioSubtitleEditor({
                       onClick={() => onRetranslateCue(idx)}
                       disabled={isRetranslating || protectedLine}
                       title="Re-translate and refine Khmer phrasing"
-                      className={`p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors ${
-                        isRetranslating ? 'animate-spin text-amber-400' : ''
+                      className={`p-1 rounded text-zinc-400 hover:text-teal-300 hover:bg-[#2a2e37] transition-colors ${
+                        isRetranslating ? 'animate-spin text-teal-400' : ''
                       }`}
                     >
                       <Sparkles className="w-3.5 h-3.5" />
@@ -269,7 +270,7 @@ export function StudioSubtitleEditor({
                       onClick={() => onRetranslateCue(idx, 'simple')}
                       disabled={isRetranslating || protectedLine}
                       title="Shorten Khmer subtitle for faster speech"
-                      className="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-[#2a2e37] transition-colors"
+                      className="p-1 rounded text-zinc-400 hover:text-teal-300 hover:bg-[#2a2e37] transition-colors"
                     >
                       <Zap className="w-3.5 h-3.5" />
                     </button>
@@ -286,19 +287,10 @@ export function StudioSubtitleEditor({
                   </div>
                 </div>
 
-                {/* Khmer Translation Input */}
-                <textarea
-                  readOnly={protectedLine} rows={rowLines}
-                  value={cue.translatedText || ''}
-                  onChange={(e) => onCueTextChange(idx, e.target.value)}
-                  onBlur={() => onCueBlur?.()}
-                  className="w-full bg-[#121316] border border-[#2a2e37] focus:border-amber-500/60 rounded px-2.5 py-1.5 text-[14px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none resize-none placeholder:text-zinc-600"
-                  placeholder="Enter or generate Khmer translation..."
-                />
-
+                <label className="cue-language"><span>ZH</span>
                 {/* Original Chinese Source Input */}
                 <input
-                  type="text"
+                  type="text" lang="zh" aria-label="Chinese source"
                   readOnly={protectedLine} value={cue.text || ''}
                   onChange={(e) => onOriginalTextChange(idx, e.target.value)}
                   onBlur={() => onCueBlur?.()}
@@ -306,10 +298,23 @@ export function StudioSubtitleEditor({
                   placeholder="Original Chinese dialogue..."
                 />
 
-                <div className="flex items-center gap-3 text-[11px] text-amber-300">
-                  <button disabled={protectedLine} className="disabled:text-zinc-500" onClick={()=>onReview(cue,'approve')}>{cue.humanApproved?'Approved':'Approve'}</button>
-                  <button disabled={busy} onClick={()=>onReview(cue,cue.locked?'unlock':'lock')}>{cue.locked?'Unlock':'Lock'}</button>
-                  <span className="text-zinc-500">{((cue.endMs-cue.startMs)/1000).toFixed(2)} s</span>
+                </label>
+                <label className="cue-language"><span>KM</span>
+                {/* Khmer Translation Input */}
+                <textarea lang="km" aria-label="Khmer translation"
+                  readOnly={protectedLine} rows={rowLines}
+                  value={cue.translatedText || ''}
+                  onChange={(e) => onCueTextChange(idx, e.target.value)}
+                  onBlur={() => onCueBlur?.()}
+                  className="w-full bg-[#121316] border border-[#2a2e37] focus:border-teal-500/60 rounded px-2.5 py-1.5 text-[14px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none resize-none placeholder:text-zinc-400"
+                  placeholder="Enter or generate Khmer translation..."
+                />
+
+                </label>
+                <div className="cue-actions">
+                  <button disabled={protectedLine} className="disabled:text-slate-400" onClick={()=>onReview(cue,'approve')}><Check size={13}/>{cue.humanApproved?'Approved':'Approve'}</button>
+                  <button disabled={busy} onClick={()=>onReview(cue,cue.locked?'unlock':'lock')}>{cue.locked?<Unlock size={12}/>:<Lock size={12}/>}{cue.locked?'Unlock':'Lock'}</button>
+                  <span className="text-slate-400">{((cue.endMs-cue.startMs)/1000).toFixed(2)} s</span>
                 </div>
                 <details className="text-[11px] text-zinc-400">
                   <summary className="cursor-pointer">History &amp; dubbing</summary>
@@ -317,7 +322,7 @@ export function StudioSubtitleEditor({
                   {cue.revisionHistory?.map((r,i)=><div key={i} className="my-2 border-t border-zinc-700 pt-2">
                     <span>{r.agent} · {new Date(r.timestamp).toLocaleString()}</span>
                     <p className="text-zinc-200">{r.text}</p>{r.reason}
-                    {!protectedLine && <button className="ml-2 text-amber-300" onClick={()=>onReview(cue,'restore',{revision:i})}>Restore</button>}
+                    {!protectedLine && <button className="ml-2 text-teal-300" onClick={()=>onReview(cue,'restore',{revision:i})}>Restore</button>}
                   </div>)}
                   <form className="grid gap-2 mt-2" onSubmit={e=>{e.preventDefault();onReview(cue,'dialogue',Object.fromEntries(new FormData(e.currentTarget)))}}>
                     <select aria-label="Character" defaultValue={cue.characterId || ''} name="characterId" className="bg-zinc-900 p-1">
@@ -326,7 +331,7 @@ export function StudioSubtitleEditor({
                     </select>
                     <input aria-label="Emotion" name="emotion" placeholder="Emotional tone" defaultValue={cue.emotion} className="bg-zinc-900 p-1"/>
                     <textarea aria-label="Dubbing dialogue" name="dialogue" defaultValue={cue.dubbingText} placeholder="Separate dubbing adaptation" className="bg-zinc-900 p-2 text-zinc-200"/>
-                    <button disabled={busy} className="text-amber-300">Save dialogue</button>
+                    <button disabled={busy} className="text-teal-300">Save dialogue</button>
                   </form>
                 </details>
                 {/* Status Footer */}
@@ -340,7 +345,7 @@ export function StudioSubtitleEditor({
                     ) : (
                       <span
                         className={`inline-flex items-center gap-1 ${
-                          status.kind === 'missing' ? 'text-red-400' : 'text-amber-400'
+                          status.kind === 'missing' ? 'text-red-400' : 'text-teal-400'
                         }`}
                       >
                         <AlertTriangle className="w-3 h-3" />
@@ -355,20 +360,18 @@ export function StudioSubtitleEditor({
                       </span>
                     )}
                   </div>
-                  <span className="font-mono text-zinc-600">
-                    {Math.max(0, ((cue.endMs || 0) - (cue.startMs || 0)) / 1000).toFixed(1)}s
-                  </span>
+
                 </div>
               </div>
             );
           })
         ) : (
-          <div className="flex flex-col items-center justify-center py-16 px-6 text-center text-zinc-500">
+          <div className="flex flex-col items-center justify-center py-16 px-6 text-center text-slate-400">
             <FileText className="w-7 h-7 mb-2 opacity-35" />
             <p className="text-xs font-medium text-zinc-400">
               {cues.length > 0 ? 'No matching subtitle lines' : 'No subtitles loaded yet'}
             </p>
-            <p className="text-[11px] text-zinc-600 mt-1">
+            <p className="text-[11px] text-zinc-400 mt-1">
               {cues.length > 0
                 ? 'Adjust your search query or filter tab.'
                 : 'Click Translate or load an existing SRT file to begin editing.'}

@@ -114,7 +114,7 @@ export function StudioVideoPlayer({
   const pct = durationSec > 0 ? Math.min(100, Math.max(0, (currentTimeSec / durationSec) * 100)) : 0;
 
   return (
-    <div ref={stageRef} className="flex-1 min-h-[280px] flex flex-col bg-[#0b0c0e] overflow-hidden">
+    <div ref={stageRef} className="preview-stage flex-1 min-h-[280px] flex flex-col bg-[#0b0c0e] overflow-hidden">
       {/* Video Monitor Canvas */}
       <div className="flex-1 relative min-h-0 flex items-center justify-center overflow-hidden bg-[#0b0c0e]">
         {hasVideo ? (
@@ -140,7 +140,7 @@ export function StudioVideoPlayer({
             {activeSubtitle && (
               <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">
                 <div className="inline-block bg-black/85 px-4 py-1.5 rounded-md border border-white/10 max-w-3xl shadow-lg">
-                  <div className="font-khmer text-amber-300 font-medium text-base sm:text-lg lg:text-xl leading-[1.7]">
+                  <div className="font-khmer text-white font-medium text-base sm:text-lg lg:text-xl leading-[1.7]">
                     {activeSubtitle.translatedText || activeSubtitle.text}
                   </div>
                   {showBilingualOverlay &&
@@ -156,10 +156,10 @@ export function StudioVideoPlayer({
             )}
           </>
         ) : (
-          <div className="text-center text-zinc-500 p-6">
+          <div className="text-center text-slate-400 p-6">
             <Video className="w-9 h-9 mx-auto mb-2 opacity-40" />
             <p className="text-xs font-medium text-zinc-400">Subtitle-only project</p>
-            <p className="text-[11px] text-zinc-600 mt-0.5">
+            <p className="text-[11px] text-zinc-400 mt-0.5">
               Import an MP4 or MKV video from the left panel to preview synchronized playback.
             </p>
           </div>
@@ -179,10 +179,10 @@ export function StudioVideoPlayer({
           }}
         >
           <div className="w-full h-1 rounded-full bg-[#2a2e37] overflow-hidden group-hover:h-1.5 transition-all">
-            <div className="h-full bg-amber-500" style={{ width: `${pct}%` }} />
+            <div className="h-full bg-teal-500" style={{ width: `${pct}%` }} />
           </div>
           <div
-            className="absolute w-2.5 h-2.5 rounded-full bg-amber-400 border border-black -ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+            className="absolute w-2.5 h-2.5 rounded-full bg-teal-400 border border-black -ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
             style={{ left: `${pct}%` }}
           />
         </div>
@@ -192,8 +192,8 @@ export function StudioVideoPlayer({
           {/* Left: Timecode */}
           <div className="flex items-center gap-1.5 font-mono text-[11px] min-w-[130px]">
             <span className="text-zinc-100">{formatTimecode(currentTimeSec)}</span>
-            <span className="text-zinc-600">/</span>
-            <span className="text-zinc-500">{formatTimecode(durationSec)}</span>
+            <span className="text-zinc-400">/</span>
+            <span className="text-slate-400">{formatTimecode(durationSec)}</span>
           </div>
 
           {/* Center: Frame & Playback Transport */}
@@ -221,7 +221,7 @@ export function StudioVideoPlayer({
               onClick={togglePlay}
               disabled={!hasVideo}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-              className="w-8 h-7 rounded bg-amber-500 hover:bg-amber-400 text-black flex items-center justify-center disabled:opacity-35 transition-colors"
+              className="w-9 h-9 rounded-full bg-teal-300 hover:bg-teal-200 text-black flex items-center justify-center disabled:opacity-35 transition-colors"
             >
               {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
             </button>
@@ -275,7 +275,7 @@ export function StudioVideoPlayer({
                 value={muted ? 0 : volume}
                 disabled={!hasVideo}
                 onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                className="w-14 accent-amber-500 h-1 cursor-pointer"
+                className="w-14 accent-teal-500 h-1 cursor-pointer"
                 aria-label="Volume"
               />
             </div>
@@ -286,7 +286,7 @@ export function StudioVideoPlayer({
               title={showBilingualOverlay ? 'Hide Chinese source overlay' : 'Show bilingual Chinese + Khmer overlay'}
               className={`p-1 rounded border transition-colors ${
                 showBilingualOverlay
-                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  ? 'bg-teal-500/20 border-teal-500/40 text-teal-300'
                   : 'border-transparent text-zinc-400 hover:text-white hover:bg-[#262a33]'
               }`}
             >

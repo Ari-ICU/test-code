@@ -1,5 +1,7 @@
 'use client';
 
+import './workspace.css';
+import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { SeriesLibrary } from '@/components/studio/SeriesLibrary';
@@ -368,6 +370,7 @@ export default function DashboardPage() {
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [focusPreview, setFocusPreview] = useState(false);
   const [showMediaSidebar, setShowMediaSidebar] = useState(true);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -2073,29 +2076,14 @@ export default function DashboardPage() {
       : null;
 
   return (
-    <div className="min-h-screen lg:h-screen bg-[#121316] text-zinc-100 flex flex-col font-sans lg:overflow-hidden">
+    <div className="studio-shell min-h-screen lg:h-screen bg-[#121316] text-zinc-100 flex flex-col font-sans lg:overflow-hidden">
       {/* Compact Desktop NLE Top Navigation */}
-      <header className="h-12 border-b border-[#2a2e37] bg-[#15171c] sticky top-0 z-40 px-3 sm:px-4 flex items-center justify-between gap-3 flex-shrink-0">
+      <header className="studio-header h-12 border-b border-[#2a2e37] bg-[#15171c] sticky top-0 z-40 px-3 sm:px-4 flex items-center justify-between gap-3 flex-shrink-0">
         {/* Left: Brand, Sidebar Toggle, Project Name & Save Status */}
         <div className="flex items-center gap-3 min-w-0">
-          {hasMedia && (
-            <button
-              type="button"
-              onClick={() => setShowMediaSidebar((v) => !v)}
-              title={showMediaSidebar ? 'Hide Project & Media panel' : 'Show Project & Media panel'}
-              className={`p-1.5 rounded border transition-colors ${
-                showMediaSidebar
-                  ? 'bg-[#232730] border-[#343a47] text-zinc-100'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229]'
-              }`}
-            >
-              <PanelLeft className="w-4 h-4" />
-            </button>
-          )}
-
           <div className="flex items-center gap-2 flex-shrink-0">
-            <img src="/logo.svg" alt="Donghua Studio" className="w-6 h-6 rounded" />
-            <span className="text-[13px] font-semibold tracking-tight text-zinc-100 hidden sm:inline">
+            <span className="brand-mark"><Clapperboard size={18} /></span>
+            <span className="text-[15px] font-semibold tracking-tight text-zinc-100 whitespace-nowrap">
               Khmer Studio
             </span>
           </div>
@@ -2104,69 +2092,29 @@ export default function DashboardPage() {
 
           <nav className="flex items-center gap-1 text-xs">
             <span className="px-2 py-1 rounded bg-[#232730] text-zinc-100 font-medium">
-              Workspace
+              <PanelsTopLeft /> Workspace
             </span>
-            <Link href="/projects" className="px-2 py-1 rounded text-teal-300 hover:bg-[#1f2229]">Projects</Link>
+            <Link href="/projects" className="px-2 py-1 rounded text-teal-300 hover:bg-[#1f2229]"><FolderKanban /> Projects</Link>
             <Link
               href="/workforce"
               className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
             >
-              AI Workforce
+              <Bot /> AI Workforce
             </Link>
             <Link
               href="/accounts"
               className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
             >
-              Accounts
+              <UsersRound /> Accounts
             </Link>
           </nav>
 
-          {hasMedia && (
-            <>
-              <div className="h-4 w-px bg-[#2a2e37] hidden lg:block" />
-              <div className="hidden lg:flex items-center gap-2 min-w-0">
-                <span className="text-xs font-medium text-zinc-200 truncate max-w-[200px]">
-                  {currentJob?.fileName || selectedFile?.name || 'Untitled Project'}
-                </span>
-                <span
-                  title={saveError || undefined}
-                  className={`text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 ${
-                    jobRunning
-                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
-                      : saveState === 'error'
-                      ? 'bg-red-500/15 border-red-500/40 text-red-300'
-                      : saveState === 'saving'
-                      ? 'bg-blue-500/15 border-blue-500/35 text-blue-300'
-                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                  }`}
-                >
-                  {jobRunning
-                    ? `Translating ${currentJob?.percent || 0}%`
-                    : saveState === 'error'
-                    ? 'Save failed'
-                    : saveState === 'saving'
-                    ? 'Saving...'
-                    : 'Saved'}
-                </span>
-                {!jobRunning && saveState === 'error' && (
-                  <button
-                    type="button"
-                    onClick={() => void autosaveRef.current?.retry().catch(() => {})}
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-red-500/45 bg-red-500/20 text-red-200 hover:bg-red-500/30 font-medium flex-shrink-0 transition-colors"
-                    title={saveError || 'Retry saving pending subtitle edits'}
-                  >
-                    Retry
-                  </button>
-                )}
-              </div>
-            </>
-          )}
         </div>
 
         {/* Center/Right: Grouped Action Toolbar + Session Controls */}
         <div className="flex items-center gap-2 flex-shrink-0">
           {hasMedia && (
-            <div className="hidden md:flex items-center gap-1.5 mr-1">
+            <div className="flex items-center gap-1.5 mr-1">
               {isTranslating || jobRunning ? (
                 <Button
                   size="sm"
@@ -2179,7 +2127,7 @@ export default function DashboardPage() {
               ) : (
                 <Button
                   size="sm"
-                  className="h-7 px-3 rounded text-[11px] font-semibold bg-amber-500 text-black hover:bg-amber-400 gap-1.5"
+                  className="h-7 px-3 rounded text-[11px] font-semibold bg-teal-300 text-slate-950 hover:bg-teal-200 gap-1.5"
                   onClick={handleStartTranslate}
                   disabled={!isReady}
                 >
@@ -2211,7 +2159,7 @@ export default function DashboardPage() {
             <Button
               size="sm"
               onClick={handleLaunchBrowser}
-              className="h-7 px-2.5 text-[11px] gap-1.5 bg-amber-500 text-black hover:bg-amber-400 rounded font-semibold"
+              className="h-7 px-2.5 text-[11px] gap-1.5 bg-teal-300 text-slate-950 hover:bg-teal-200 rounded font-semibold"
             >
               <Globe className="w-3.5 h-3.5" />
               Connect
@@ -2293,16 +2241,16 @@ export default function DashboardPage() {
 
       {!hasMedia ? (
         /* Clean Charcoal Project Import Workspace */
-        <main className="flex-1 w-full max-w-2xl mx-auto px-4 sm:px-8 py-10 flex flex-col justify-center gap-6">
+        <main className="import-screen flex-1 w-full max-w-2xl mx-auto px-4 sm:px-8 py-10 flex flex-col justify-center gap-6">
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-widest text-amber-400">
-              Chinese to Khmer Production Workspace
+              Chinese → Khmer
             </div>
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-100">
-              Donghua Translation Studio
+              Start a translation
             </h1>
             <p className="text-xs sm:text-sm text-zinc-400">
-              Import an episode video or subtitle file to translate, align timestamps, review Khmer dialogue, and export finished releases.
+              Import media or subtitles to translate and review in the editor.
             </p>
           </div>
 
@@ -2314,6 +2262,8 @@ export default function DashboardPage() {
                   e.preventDefault();
                   if (e.dataTransfer.files?.[0]) handleFileChange(e.dataTransfer.files[0]);
                 }}
+                role="button" tabIndex={0}
+                onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.click()}}}
                 onClick={() => document.getElementById('studioFileInput')?.click()}
                 className="border border-dashed border-[#3a404d] hover:border-amber-500/60 hover:bg-[#1f2229]/60 rounded-lg py-12 text-center cursor-pointer transition-colors group flex flex-col items-center justify-center gap-3"
               >
@@ -2322,10 +2272,10 @@ export default function DashboardPage() {
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-zinc-100">
-                    Drop episode video or subtitle file, or click to browse
+                    Drop your file here or browse
                   </p>
                   <p className="text-xs text-zinc-500">
-                    Video: MP4, MKV, MOV, WEBM · Subtitles: SRT, VTT, ASS
+                    MP4, MKV, MOV, WebM · MP3, WAV · SRT, VTT, ASS
                   </p>
                 </div>
               </div>
@@ -2452,7 +2402,7 @@ export default function DashboardPage() {
         </main>
       ) : (
         /* Full Desktop NLE Workspace: Left Media Sidebar | Center Video + Bottom Timeline | Right Subtitle Editor */
-        <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+        <main data-focus={focusPreview} className="studio-desk flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
           {showMediaSidebar && (
             <StudioMediaSidebar
               fileName={currentJob?.fileName || selectedFile?.name || 'Active Project'}
@@ -2496,7 +2446,58 @@ export default function DashboardPage() {
           )}
 
           {/* Center Column: Progress / Settings Banner + Video Monitor + Multi-Track Timeline */}
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#121316]">
+          <div className="monitor-column flex-1 min-w-0 min-h-0 flex flex-col bg-[#121316]">
+            <div className="monitor-bar">
+              <button
+                type="button"
+                onClick={() => setShowMediaSidebar((v) => !v)}
+                title={showMediaSidebar ? 'Hide media panel' : 'Show media panel'}
+                className="media-toggle p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229]"
+                aria-pressed={showMediaSidebar}
+              >
+                <PanelLeft className="w-4 h-4" />
+              </button>
+              <MonitorPlay size={15} className="text-teal-300 shrink-0" />
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-medium text-zinc-200 truncate">
+                  {currentJob?.fileName || selectedFile?.name || 'Untitled Project'}
+                </span>
+                <span
+                  title={saveError || undefined}
+                  className={`text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 ${
+                    jobRunning
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : saveState === 'error'
+                      ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                      : saveState === 'saving'
+                      ? 'bg-blue-500/15 border-blue-500/35 text-blue-300'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  }`}
+                >
+                  {jobRunning
+                    ? `Translating ${currentJob?.percent || 0}%`
+                    : saveState === 'error'
+                    ? 'Save failed'
+                    : saveState === 'saving'
+                    ? 'Saving...'
+                    : 'Saved'}
+                </span>
+                {!jobRunning && saveState === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => void autosaveRef.current?.retry().catch(() => {})}
+                    className="text-[10px] px-1.5 py-0.5 rounded border border-red-500/45 bg-red-500/20 text-red-200 hover:bg-red-500/30 font-medium flex-shrink-0 transition-colors"
+                    title={saveError || 'Retry saving pending subtitle edits'}
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+              <button className="focus-preview" aria-pressed={focusPreview} onClick={()=>setFocusPreview(v=>!v)}>
+                {focusPreview ? <Shrink size={14}/> : <Scan size={14}/>}
+                {focusPreview ? 'Exit focus' : 'Focus'}
+              </button>
+            </div>
             {/* Persistent Job / Export Progress Strip */}
             {(jobRunning || exportProgress) && (
               <div className="px-3 py-2 border-b border-[#2a2e37] bg-[#181a1f] space-y-1 flex-shrink-0">
