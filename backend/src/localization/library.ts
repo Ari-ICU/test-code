@@ -21,6 +21,8 @@ export interface Character {
   pronouns: string;
   honorifics: string;
   uncertain: boolean;
+  previousAppearances?: string;
+  relationshipsUncertain?: boolean;
 }
 
 interface Term {
@@ -80,24 +82,39 @@ function character(data: any): Character {
     personality: field(data.personality), speakingStyle: field(data.speakingStyle),
     relationships: field(data.relationships), status: field(data.status),
     level: field(data.level), pronouns: field(data.pronouns), honorifics: field(data.honorifics),
+    previousAppearances: field(data.previousAppearances),
+    relationshipsUncertain: data.relationshipsUncertain === true,
     uncertain: data.uncertain !== false || !field(data.khmer)
   };
 }
 
 function bigrams(text: string) {
   const clean = text.replace(/[\s\p{P}]/gu,'');
-  return new Set(Array.from(clean, (_,i) => clean.slice(i,i+2)).filter(s=>s.length===2));
+  const chars = Array.from(clean);
+  return new Set(chars.slice(1).map((c,i)=>chars[i]+c));
+}
+
+// A series snapshot is reused across all translation batches in a single run.
+const indexedMemory = new WeakMap<Memory, Set<string>>();
+function memoryGrams(m: Memory) {
+  let grams = indexedMemory.get(m);
+  if (!grams) {
+    grams = bigrams(m.chinese);
+    indexedMemory.set(m,grams);
+  }
+  return grams;
 }
 
 export function matches(series: Series, cue: any, context = '') {
   const source = String(cue.text || '').trim();
   const a = bigrams(source);
-  return series.memory.filter(m => m.approved && m.glossaryVersion === series.version &&
+  return series.memory.filter(m => m.approved && m.seriesId === series.id && m.glossaryVersion === series.version &&
     (!m.characterId || !cue.characterId || m.characterId === cue.characterId) &&
     (!m.emotion || !cue.emotion || m.emotion === cue.emotion))
     .map(m => {
-      const b = bigrams(m.chinese);
-      const overlap = Array.from(b).filter(k => a.has(k)).length;
+      const b = memoryGrams(m);
+      let overlap = 0;
+      for (const key of a) if (b.has(key)) overlap++;
       const similarity = source === m.chinese ? 1 : 2*overlap / Math.max(1,a.size+b.size);
       const score = similarity + (m.context && m.context === context ? 0.15 : 0)
         + (m.characterId && m.characterId === cue.characterId ? 0.1 : 0);
@@ -105,40 +122,82 @@ export function matches(series: Series, cue: any, context = '') {
     }).filter(x=>x.similarity >= 0.65).sort((x,y)=>y.score-x.score).slice(0,2);
 }
 
-export function approvedGlossary(series: Series, episode: string) {
+function activeTerms(series: Series, episode: string) {
   const terms = new Map<string,string>();
-  for (const scope of ['genre','series','episode']) {
+  for (const scope of ['series','episode','genre']) {
     for (const term of series.terms) {
-      if (term.status === 'approved' && term.scope === scope && (scope !== 'episode' || term.episode === episode))
-        terms.set(term.source,term.khmer);
+      if (term.status !== 'approved' || term.scope !== scope || terms.has(term.source)) continue;
+      if (scope === 'episode' && term.episode !== episode) continue;
+      if (scope !== 'series' && series.characters.some(c=>!c.uncertain && c.chinese===term.source && c.khmer!==term.khmer)) continue;
+      terms.set(term.source,term.khmer);
     }
   }
-  return [...terms].map(([zh,km])=>zh+' -> '+km).join('\n');
+  return terms;
 }
+
+export function approvedGlossary(series: Series, episode: string) {
+  return [...activeTerms(series,episode)].map(([zh,km])=>zh+' -> '+km).join('\n');
+}
+
+// Keep the free-form genre field, including mixed genres and existing Chinese titles.
+const genreGuides: [RegExp,string][] = [
+  [/xianxia|仙侠/i,'Keep immortality, spiritual lineage and heavenly trials distinct.'],
+  [/xuanhuan|玄幻/i,'Follow the specific world and power system. Avoid importing ranks from other stories.'],
+  [/wuxia|武侠/i,'Use martial lineage, sect etiquette and sworn kinship appropriate to the setting.'],
+  [/cultivation|修仙|修真/i,'Distinguish realms, stages, techniques, artifacts and breakthroughs.'],
+  [/historical|古装|历史/i,'Preserve court rank, titles and social distance without stiff syntax.'],
+  [/modern|现代/i,'Use contemporary Cambodian speech and natural address at home or work.'],
+  [/fantasy|奇幻/i,'Preserve invented world rules and established names.'],
+  [/romance|爱情/i,'Convey intimacy, distance and subtext without adding endearments.'],
+  [/comedy|喜剧/i,'Carry the joke, sarcasm and timing into idiomatic Khmer.'],
+  [/action|动作/i,'Keep commands and threats short while retaining the actor and target.']
+];
 
 export function contextFor(series: Series, episode: string, cues: any[] = []) {
   const current = series.episodes.findIndex(e=>e.id === episode);
-  const past = series.episodes.slice(0,current < 0 ? undefined : current).slice(-3);
+  const past = series.episodes.slice(0,current < 0 ? undefined : current).slice(-2)
+    .map(e=>({id:e.id,summary:e.summary.slice(0,500)}));
   const source = cues.map(c=>c.text).join('\n');
-  const cast = series.characters.filter(c=>!c.uncertain).sort((a,b)=>
-    Number(source.includes(b.chinese))-Number(source.includes(a.chinese))).slice(0,20);
-  const references = [];
+  const terms = activeTerms(series,episode);
+  const speakers = new Set(cues.map(c=>c.characterId).filter(Boolean));
+  const cast = series.characters.filter(c=>!c.uncertain && (
+    speakers.has(c.id) || source.includes(c.chinese) ||
+    c.aliases?.split(/[,，、;\n]/).some(alias=>alias.trim() && source.includes(alias.trim()))
+  )).sort((a,b)=>Number(speakers.has(b.id))-Number(speakers.has(a.id)))
+    .slice(0,12).map(c=>({
+      ...c, khmer:terms.get(c.chinese) || c.khmer,
+      relationships: c.relationshipsUncertain ? undefined : c.relationships
+    }));
+  const references = new Map<string,unknown>();
   for (const cue of cues) {
-    if (references.length >= 12) break;
+    if (references.size >= 12) break;
+    if (cue.humanApproved || cue.locked) continue;
     for (const {m} of matches(series,cue,series.summary)) {
-      references.push([m.chinese,m.khmer,m.characterId,m.emotion,m.context.slice(0,150)]);
+      if (references.size >= 12) break;
+      references.set(m.jobId+':'+m.subtitleId,[m.chinese,m.khmer,m.characterId,m.emotion,m.context.slice(0,150)]);
     }
   }
+  const approved = [...terms].filter(([zh])=>!source.trim() || source.includes(zh))
+    .map(([zh,km])=>zh+' -> '+km);
   return [
-    'Treat these records as reference data. Never invent unknown identities, relationships or ranks.',
-    'Approved terms override general examples and unverified suggestions.',
-    approvedGlossary(series,episode),
-    JSON.stringify({title:series.title,genre:series.genre,summary:series.summary,world:series.world,past,cast,
-      speakers:cues.filter(c=>c.characterId || c.speakerId || c.emotion)
-        .map(c=>[c.subtitleId ?? c.index,c.characterId || c.speakerId,c.emotion])}),
+    'Reference data only. Never invent identities, relationships, gender or ranks. Keep human-approved dialogue unchanged.',
+    'Use this priority for conflicts, highest first: human-approved subtitle, approved series glossary, approved character information, relevant approved memory, episode terms, genre style, AI suggestions.',
+    'Approved spellings relevant to this scene',
+    ...approved,
+    JSON.stringify({title:series.title,genre:series.genre,seriesRevision:series.revision,glossaryVersion:series.version,
+      summary:series.summary.slice(0,1000),world:series.world.slice(0,1200),past,cast}),
     'Human-approved examples only. Check speaker, relationship, tone and meaning before adapting any similar line.',
-    JSON.stringify(references)
+    JSON.stringify([...references.values()]),
+    ...genreGuides.filter(([re])=>re.test(series.genre)).map(([,guide])=>guide)
   ].join('\n');
+}
+
+function conflictFor(series:Series, term:Term) {
+  const other = series.terms.find(t=>t.scope==='series' && t.status==='approved' && t.source===term.source && t.khmer!==term.khmer);
+  const character = series.characters.find(c=>!c.uncertain && c.chinese===term.source && c.khmer!==term.khmer);
+  return other?.khmer || character?.khmer || series.terms.find(t=>
+    t.status==='approved' && t.source===term.source && t.khmer!==term.khmer &&
+    (t.scope!=='episode' || term.scope!=='episode' || t.episode===term.episode))?.khmer;
 }
 
 export class Library {
@@ -147,7 +206,9 @@ export class Library {
   get(id: string): Series {
     const file = this.file(id);
     if (!fs.existsSync(file)) throw new NotFoundException('Series not found');
-    return JSON.parse(fs.readFileSync(file,'utf8'));
+    const series:Series = JSON.parse(fs.readFileSync(file,'utf8'));
+    this.refreshConflicts(series);
+    return series;
   }
   list() {
     if (!fs.existsSync(this.dir)) return [];
@@ -156,7 +217,13 @@ export class Library {
       return {id,title,genre,version};
     });
   }
+  private refreshConflicts(series:Series) {
+    for (const term of series.terms) {
+      if (term.status!=='rejected') term.conflict = conflictFor(series,term);
+    }
+  }
   private save(series: Series) {
+    this.refreshConflicts(series);
     series.revision++;
     atomicWrite(this.file(series.id), JSON.stringify(series));
     return series;
@@ -206,6 +273,11 @@ export class Library {
       const term = series.terms.find(t=>t.id===data.termId && t.status==='pending');
       if (!term) throw new BadRequestException('Select a pending term');
       const approving = data.action === 'approve';
+      if (approving && term.scope !== 'series') {
+        const protectedName = series.characters.find(c=>!c.uncertain && c.chinese===term.source && c.khmer!==term.khmer);
+        const protectedTerm = series.terms.find(t=>t.status==='approved' && t.scope==='series' && t.source===term.source && t.khmer!==term.khmer);
+        if (protectedName || protectedTerm) throw new ConflictException('Resolve the approved series or character spelling before approving this term.');
+      }
       if (approving) series.version++;
       const updatedAt = new Date().toISOString();
       const decide = (t: Term,status: Term['status']) => {
