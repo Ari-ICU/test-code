@@ -41,6 +41,7 @@ test('independent jobs, paused restart, stable IDs and non-destructive archive',
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(a.status,'completed');
   assert.equal(a.cues[0].index,42);
+  assert.ok(fs.readFileSync(a.outputs.srtPath,'utf8').startsWith('42\n'));
   assert.equal(a.cues[0].startMs,1000);
   service.resumeJob(b.id);
   assert.throws(()=>service.resumeJob(b.id));
@@ -90,6 +91,12 @@ test('term conflicts require approval and memory stays scoped to context', t=>{
   assert.equal(matches(series,{...cue,text:'师父小心啊'}).length,1);
   assert.equal(matches(series,{...cue,emotion:'angry'}).length,0);
   assert.equal(matches(series,{...cue,characterId:'b'}).length,0);
+  change('profile',{title:'山门',genre:'Wuxia',episodeId:'2',episodeSummary:'师父回来。'});
+  assert.equal(matches(series,cue)[0].m.episodeId,'1');
+  lib.remember({...job,id:'other',targetLanguage:'en'},{...cue,translatedText:'Watch out!',humanApproved:true});
+  assert.equal(lib.get(series.id).memory.length,1);
+  change('approve',{termId:series.terms[1].id,replace:'លោកគ្រូ'});
+  assert.equal(matches(series,cue).length,0);
 });
 
 test('review dimensions and confidence estimates are validated',()=>{

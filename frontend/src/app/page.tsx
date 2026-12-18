@@ -862,7 +862,7 @@ export default function DashboardPage() {
     }
   };
 
-  // Remove all active & cached jobs on backend and reset Studio to clean state
+  // Archive all active jobs on the backend and reset Studio to clean state
   const handleClearAllJobs = async () => {
     try {
       await autosaveRef.current?.flush();
@@ -886,7 +886,7 @@ export default function DashboardPage() {
     pendingAutoDownloadRef.current = false;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
-    showToast('Removed all jobs — ready for a new movie', 'success');
+    showToast('Archived all jobs', 'success');
   };
 
   // Live Screenshot Peek
@@ -2263,7 +2263,7 @@ export default function DashboardPage() {
                 type="button"
                 onClick={() => setShowClearConfirm(true)}
                 className="p-1.5 rounded text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                title="Close current project"
+                title="Archive all jobs"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -2990,7 +2990,7 @@ export default function DashboardPage() {
         </main>
       )}
 
-      {/* Confirmation Dialog for Destructive Project Clear */}
+      {/* Confirm archiving all jobs */}
       {showClearConfirm && (
         <div
           onClick={() => setShowClearConfirm(false)}
@@ -3001,9 +3001,9 @@ export default function DashboardPage() {
             className="w-full max-w-sm rounded-lg border border-[#2a2e37] bg-[#181a1f] p-5 shadow-2xl space-y-4"
           >
             <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-zinc-100">Close Current Project?</h3>
+              <h3 className="text-sm font-semibold text-zinc-100">Archive all jobs?</h3>
               <p className="text-xs text-zinc-400">
-                This clears the active session from the workspace. Previously exported SRT and video files in <code className="text-zinc-300">data/outputs</code> are preserved.
+                This stops all active jobs and hides every job from the Library. The Studio cannot reopen archived jobs. Your files, checkpoints and series records stay on disk.
               </p>
             </div>
             <div className="flex items-center justify-end gap-2">
@@ -3024,7 +3024,7 @@ export default function DashboardPage() {
                 }}
                 className="h-8 text-xs"
               >
-                Close Project
+                Archive all jobs
               </Button>
             </div>
           </div>
