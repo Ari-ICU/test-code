@@ -963,7 +963,8 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
         throw new Error('Batch ' + (b + 1) + ' has missing or unexpected subtitle IDs. Resume to retry.');
       }
       if (before !== snapshot()) throw new Error('Batch changed during translation. Reload before retrying.');
-      const cleaned = batchCues.map(c=>cleanTranslatedSubtitleText(translatedMap[c.index],targetLang));
+      const cleaned = batchCues.map(c => provisionalTerm(c.text,
+        cleanTranslatedSubtitleText(translatedMap[c.index], targetLang), targetLang, options.episodeGlossary));
       if (cleaned.some(t=>!t)) throw new Error('Empty translation after cleanup. Retry this batch.');
       batchCues.forEach((cue,i)=>{
         cue.translatedText=cleaned[i];

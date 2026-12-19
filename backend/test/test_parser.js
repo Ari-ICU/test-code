@@ -431,7 +431,14 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
   } = require('../src/engine/videoPipeline');
 
   const hall = parseEpisodeGlossaryResponse('雷仙殿 -> ដំណាក់រន្ទះសេន (សេន)\n雷仙 -> រន្ទះសេន', 'km');
-  assert.equal(hall, '雷仙殿 -> ដំណាក់អមតៈរន្ទះ\n雷仙 -> រន្ទះសេន');
+  assert.equal(hall, '雷仙殿 -> ដំណាក់អមតៈរន្ទះ\n雷仙 -> អមតៈរន្ទះ');
+  const { provisionalTerm } = require('../src/projects/rules');
+  assert.equal(provisionalTerm('仙界', 'ពិភពសេន', 'km'), 'ពិភពអមតៈ');
+  assert.equal(provisionalTerm('仙', 'សេន', 'km'), 'អមតៈ');
+  assert.equal(provisionalTerm('仙术', 'ក្បួនសេនពី សេនាទឹកថ្លា', 'km'), 'ក្បួនអមតៈពី សេនាទឹកថ្លា');
+  assert.equal(provisionalTerm('雷仙界', 'ពិភពរន្ទះសេន', 'km'), 'ពិភពអមតៈរន្ទះ');
+  assert.equal(provisionalTerm('钱', 'សេន', 'km'), 'សេន');
+  assert.equal(provisionalTerm('仙', 'សេន', 'km', '仙 -> សេន'), 'សេន');
   assert.equal(parseEpisodeGlossaryResponse('雷仙殿 -> ដំណាក់អមតៈរន្ទះ', 'km'), '雷仙殿 -> ដំណាក់អមតៈរន្ទះ');
   const parsedGloss = parseEpisodeGlossaryResponse(
     '```text\n- **王林** -> វ៉ាងលីន\n2. 清水仙君: ម្ចាស់អមតៈ ឈីងស៊ុយ\n望月 => វ៉ាងយៀក\n```',

@@ -40,14 +40,28 @@ function rules(style, timed) {
 }
 // Defaults for provisional terms only. Approved project entries have priority.
 const hallName = 'ដំណាក់អមតៈរន្ទះ';
-function provisionalTerm(source, translation, target) {
-  if (source !== '雷仙殿' || target !== 'km') return translation;
-  return translation.replace(/ដំណាក់រន្ទះសេន(?:\s*\(សេន\))?/gu, hallName);
+function provisionalTerm(source, translation, target, glossary = '') {
+  if (target !== 'km' || !translation?.includes('សេន')) return translation;
+  if (!/仙|天罡|地煞/u.test(source)) return translation;
+  // Explicitly approved spellings take precedence over provisional defaults.
+  if (String(glossary).split('\n').some(line => {
+    const [zh, km] = line.split(/\s*(?:->|→|=>)\s*/u);
+    return zh && source.includes(zh) && km && /សេន(?![ា-៓])/u.test(km);
+  })) return translation;
+  return translation
+    .replace(/ដំណាក់រន្ទះសេន(?:\s*\(សេន\))?/gu, hallName)
+    .replace(/(?:ពិភព|ភព|ឋាន)រន្ទះសេន/gu, 'ពិភពអមតៈរន្ទះ')
+    .replace(/(?:ពិភព|ឋាន)សេន/gu, 'ពិភពអមតៈ')
+    .replace(/រន្ទះសេន/gu, 'អមតៈរន្ទះ')
+    .replace(/សេន(?![ា-៓])/gu, 'អមតៈ');
 }
 
 function guidance(text, opts = {}) {
   const hints = detect(text, opts);
   const advice = [hints.primary, ...hints.secondary].map((g) => guides[g]).filter((x) => typeof x === 'string');
+  if (String(text).includes('仙') && (opts.targetLanguage || 'km') === 'km') {
+    advice.push('For immortals use 仙 → អមតៈ, 仙界 → ពិភពអមតៈ, 雷仙 → អមតៈរន្ទះ. Preserve approved names and glossary entries.');
+  }
   if (String(text).includes('雷仙殿') && (opts.targetLanguage || 'km') === 'km') {
     advice.push('Use 雷仙殿 → ' + hallName + ' unless the approved project glossary specifies otherwise.');
   }

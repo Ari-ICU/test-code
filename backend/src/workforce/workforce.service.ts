@@ -70,7 +70,7 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { sceneBatches, sceneContext } = require('../localization/sceneContext');
-const { guidance } = require('../projects/rules');
+const { guidance, provisionalTerm } = require('../projects/rules');
 const { getTranslationStyleGuide } = require('../engine/videoPipeline');
 const { maskEmailAddress } = require('../engine/geminiBrowser');
 
@@ -3235,7 +3235,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
               }
 
-              const texts = editable.map(({id})=>cleanTranslatedSubtitleText(parsedMap[id] || '', 'km'));
+              const texts = editable.map(({id, cue}) => provisionalTerm(cue.text,
+                cleanTranslatedSubtitleText(parsedMap[id] || '', 'km'), 'km', job.episodeGlossary));
               if (texts.some(text=>!text)) throw new Error('Incomplete Khmer translation');
               editable.forEach(({i},n)=>{job.cues[batch.startCueIndex+i].translatedText = texts[n];});
               const batchOk = slice.length;
@@ -3867,7 +3868,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
             const currentKhmer = String(cue.translatedText || '').trim();
             const rawSuggestion = typeof rev.correctedKhmer === 'string' ? rev.correctedKhmer.trim() : '';
-            const cleanedSuggestion = rawSuggestion ? cleanTranslatedSubtitleText(rawSuggestion, 'km') : '';
+            const cleanedSuggestion = rawSuggestion ? provisionalTerm(cue.text, cleanTranslatedSubtitleText(rawSuggestion, 'km'), 'km', job.episodeGlossary) : '';
             const hasCorrectionRequired = Boolean(
               rawSuggestion && (cleanedSuggestion !== currentKhmer || (!cleanedSuggestion && rawSuggestion !== currentKhmer))
             );
@@ -4289,7 +4290,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
                 const currentKhmer = String(cue.translatedText || '').trim();
                 const rawSuggested = typeof rev2.correctedKhmer === 'string' ? rev2.correctedKhmer.trim() : '';
-                const cleaned2 = rawSuggested ? cleanTranslatedSubtitleText(rawSuggested, 'km') : '';
+                const cleaned2 = rawSuggested ? provisionalTerm(cue.text, cleanTranslatedSubtitleText(rawSuggested, 'km'), 'km', job.episodeGlossary) : '';
                 const hasCorrectionRequired = Boolean(
                   rawSuggested && (cleaned2 !== currentKhmer || (!cleaned2 && rawSuggested !== currentKhmer))
                 );
