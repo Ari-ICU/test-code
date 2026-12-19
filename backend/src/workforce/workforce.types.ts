@@ -240,7 +240,16 @@ export interface TimestampIssue {
   cueIndex: number;
   subtitleId?: number;
   severity: 'error' | 'warning';
-  type: 'negative' | 'inverted' | 'overlap' | 'too_short' | 'too_long' | 'reading_speed' | 'out_of_order';
+  type:
+    | 'negative'
+    | 'inverted'
+    | 'overlap'
+    | 'too_short'
+    | 'too_long'
+    | 'reading_speed'
+    | 'out_of_order'
+    | 'duplicate'
+    | 'exceeds_media_duration';
   message: string;
   startMs: number;
   endMs: number;

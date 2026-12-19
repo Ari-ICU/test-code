@@ -9,6 +9,8 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { probeMediaInfo } = require('../engine/reelExporter');
 import {
   BrowserAccountSubscriptionResult,
   BrowserLifecycleEvent,
@@ -1083,7 +1085,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             stage: 'translation_completed' as const,
             translatedCount: b.endCueIndex - b.startCueIndex + 1
           }));
-          const timingAudit = auditCuesTimestampQa(cues);
+          const timingAudit = auditCuesTimestampQa(cues, {
+            maxDurationSec: this.mediaDurationSecByJob.get(job.id) || 0
+          });
           const state: JobWorkforceState = {
             jobId: job.id,
             fileName: job.fileName || job.id,
@@ -2871,6 +2875,32 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     return { ok: true, jobId, status: 'cancelled' };
   }
 
+  /**
+   * Timestamp policy: the original media timeline is the single source of truth.
+   * Duration is probed once per job and cached so every deterministic audit and
+   * timestamp-proposal validation can reject cues or proposals that would land
+   * beyond the media end. Probing failures degrade to 0 (no cap) rather than
+   * blocking translation QA.
+   */
+  private readonly mediaDurationSecByJob = new Map<string, number>();
+
+  private async cacheMediaDurationSec(job: any): Promise<number> {
+    if (!job?.id) return 0;
+    const cached = this.mediaDurationSecByJob.get(job.id);
+    if (cached !== undefined) return cached;
+    let durationSec = 0;
+    try {
+      if (job.filePath && fs.existsSync(job.filePath)) {
+        const media = await probeMediaInfo(job.filePath);
+        durationSec = Number(media?.durationSec) || 0;
+      }
+    } catch (_) {
+      durationSec = 0;
+    }
+    this.mediaDurationSecByJob.set(job.id, durationSec);
+    return durationSec;
+  }
+
   private buildDeterministicQaOptions(job: any): {
     episodeGlossary: string;
     allowedEnglishTerms: string[];
@@ -3488,7 +3518,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
       // ---- STAGE 4: Deterministic Khmer & Timing QA ----
       const qaOptions = this.buildDeterministicQaOptions(job);
-      const timingAudit = auditCuesTimestampQa(job.cues);
+      const timingAudit = auditCuesTimestampQa(job.cues, {
+        maxDurationSec: await this.cacheMediaDurationSec(job)
+      });
       state.timestampIssues = timingAudit.issues;
       // Merge new deterministic proposals without duplicating existing IDs
       const existingPropIds = new Set(state.timestampProposals.map((p) => p.id));
@@ -4048,7 +4080,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const pEnd = rev.proposedEndMs;
               const tsVal = validateTimestampProposal(job.cues, globalIdx, pStart, pEnd, {
                 reason: rev.reason || 'Reviewer timestamp suggestion',
-                evidence: rev.timestampEvidence || ''
+                evidence: rev.timestampEvidence || '',
+                maxDurationSec: await this.cacheMediaDurationSec(job)
               });
               const proposal: TimestampProposal = {
                 id: `ts_ai_${job.id}_${expectedId}_${Date.now()}_${i}`,
@@ -4735,7 +4768,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     const check = validateTimestampProposal(job.cues, arrayIndex, prop.proposedStartMs, prop.proposedEndMs, {
       reason: prop.reason,
-      evidence: prop.evidence
+      evidence: prop.evidence,
+      maxDurationSec: this.mediaDurationSecByJob.get(jobId) || 0
     });
     if (!check.valid) {
       prop.status = 'rejected';
@@ -4755,7 +4789,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     prop.status = 'accepted';
     prop.decidedAt = new Date().toISOString();
-    state.timestampIssues = auditCuesTimestampQa(job.cues).issues;
+    state.timestampIssues = auditCuesTimestampQa(job.cues, {
+      maxDurationSec: this.mediaDurationSecByJob.get(jobId) || 0
+    }).issues;
     this.recomputeWorkflowOutcome(state, { humanActed: true });
     this.persistJobState(state);
 

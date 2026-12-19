@@ -95,9 +95,22 @@ export function validateTimestampProposal(
 /**
  * Run deterministic Timestamp QA across all cues (separate from Translation QA).
  * Checks negative timestamps, inverted spans, out-of-order dialogue, overlaps,
- * duration bounds, and whether Khmer text fits the available display duration.
+ * duplicate segments, media-duration bounds, and whether Khmer text fits the
+ * available display duration.
+ *
+ * Duplicate policy: a cue is flagged as `duplicate` only when BOTH its exact
+ * time window AND its normalized text match an earlier cue. Cues that merely
+ * share a time window carry different text (intentional simultaneous dialogue)
+ * and are deliberately preserved unflagged.
+ *
+ * Duration policy: when `options.maxDurationSec` is known (ffprobe of the
+ * original media), any cue ending beyond that duration is an error. Timestamps
+ * are never globally shifted; only evidenced per-cue proposals may repair them.
  */
-export function auditCuesTimestampQa(cues: CueLike[]): {
+export function auditCuesTimestampQa(
+  cues: CueLike[],
+  options: { maxDurationSec?: number } = {}
+): {
   issues: TimestampIssue[];
   proposals: TimestampProposal[];
 } {
@@ -105,6 +118,9 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
   const issues: TimestampIssue[] = [];
   const proposals: TimestampProposal[] = [];
   const nowIso = new Date().toISOString();
+  const seenWindows = new Map<string, number>();
+  const maxDurationMs =
+    Number(options.maxDurationSec) > 0 ? Number(options.maxDurationSec) * 1000 + 500 : 0;
 
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
@@ -230,6 +246,35 @@ export function auditCuesTimestampQa(cues: CueLike[]): {
         startMs,
         endMs
       });
+    }
+
+    if (maxDurationMs > 0 && endMs > maxDurationMs) {
+      issues.push({
+        cueIndex: i,
+        subtitleId,
+        severity: 'error',
+        type: 'exceeds_media_duration',
+        message: `Cue #${subtitleId} ends at ${endMs}ms, beyond the original media duration (${Math.round(maxDurationMs)}ms)`,
+        startMs,
+        endMs
+      });
+    }
+
+    const windowKey = `${startMs}|${endMs}`;
+    const normalizedText = String(c.translatedText || c.text || '').trim();
+    const duplicateOwner = seenWindows.get(`${windowKey}|${normalizedText}`);
+    if (duplicateOwner !== undefined) {
+      issues.push({
+        cueIndex: i,
+        subtitleId,
+        severity: 'warning',
+        type: 'duplicate',
+        message: `Cue #${subtitleId} duplicates cue #${duplicateOwner} (identical time window and text)`,
+        startMs,
+        endMs
+      });
+    } else {
+      seenWindows.set(`${windowKey}|${normalizedText}`, subtitleId);
     }
 
     const kmText = String(c.translatedText || '').trim();

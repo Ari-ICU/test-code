@@ -14,5 +14,15 @@ Authoritative implementation: `backend/src/workforce/timestamp-validator.ts` and
 ## Reading Speed & Audit (`auditCuesTimestampQa`)
 
 - Flags cues exceeding `28` Khmer characters/second (`reading_speed` warning).
-- Detects `negative`, `inverted`, `overlap`, `too_short`, `too_long`, `out_of_order`, and `reading_speed` issues.
+- Detects `negative`, `inverted`, `overlap`, `too_short`, `too_long`, `out_of_order`,
+  `duplicate`, `exceeds_media_duration`, and `reading_speed` issues.
+- `duplicate` (warning): exact time window AND normalized text repeat an earlier cue; simultaneous
+  cues carrying different text are intentional dialogue and are never flagged.
+- `exceeds_media_duration` (error): cue ends beyond the ffprobed original media duration when the
+  job's `maxDurationSec` is passed to the audit.
 - Generates deterministic repair proposals awaiting explicit user approval (`approveTimestampProposal` / `rejectTimestampProposal`).
+
+## Governing Policy
+
+- Full timestamp accuracy & synchronization policy (integrity, real-time sync, validation,
+  pipeline protection, correction, output formats): [timestamp-accuracy-policy.md](timestamp-accuracy-policy.md).

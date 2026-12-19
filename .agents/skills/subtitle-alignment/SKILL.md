@@ -45,14 +45,19 @@ When exporting Khmer voiceover dubbing:
 - You MUST NOT allow AI reviewers to invent timestamp changes without timing/audio evidence (`validateTimestampProposal` rejects proposals with empty reason/evidence).
 - Deterministic timing validation (`timestamp-validator.ts`) MUST remain authoritative over AI timestamp suggestions.
 - You MUST NOT hard-truncate dubbed audio (`pcm.subarray`) to fit an old timestamp window.
+- You MUST preserve original `startMs`/`endMs`, stable cue IDs, and cue ordering across every translation/QA stage; only `translatedText` may change.
+- You MUST NOT apply global timestamp offsets without verified evidence; corrections are per-cue, evidence-backed, and human-approved.
+- You MUST detect duplicate segments (identical window + text) and cues ending beyond the original media duration, while preserving intentional simultaneous dialogue (same window, different text).
 
 ## References
 
 - Whisper ASR + Silero VAD + Hardsub workflow: [whisper-vad-workflow.md](references/whisper-vad-workflow.md)
 - Deterministic timestamp validation rules: [timestamp-validation.md](references/timestamp-validation.md)
+- Timestamp accuracy & synchronization policy: [timestamp-accuracy-policy.md](references/timestamp-accuracy-policy.md)
 
 ## Completion Criteria
 
 - All cues are strictly ordered with `startMs >= 0`, `endMs > startMs`, and zero unintended overlaps.
+- No cue ends beyond the original media duration, and duplicate segments are reported (never auto-removed).
 - Valid original timestamps were preserved unless evidenced sync defects required repair.
 - For dubbed outputs, subtitles are locked to placed Khmer audio boundaries.

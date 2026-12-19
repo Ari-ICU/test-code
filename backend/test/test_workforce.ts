@@ -239,6 +239,44 @@ async function runWorkforceTests() {
     assert.ok(overlapAudit.proposals.length >= 1);
     pass('Deterministic timestamp validation blocks negative/inverted/overlapping/unverified proposals');
 
+    // Timestamp policy: duplicate segments and media-duration overruns must be
+    // detected, while intentional simultaneous dialogue (same window, different
+    // text) stays unflagged and timestamps remain integer milliseconds.
+    const dupAudit = auditCuesTimestampQa(
+      [
+        { startMs: 1000, endMs: 3000, text: '你好', translatedText: 'សួស្តី' },
+        { startMs: 1000, endMs: 3000, text: '你好', translatedText: 'សួស្តី' },
+        { startMs: 1000, endMs: 3000, text: '再见', translatedText: 'លាហើយ' },
+        { startMs: 4000, endMs: 900000, text: '太长', translatedText: 'យូរពេក' }
+      ],
+      { maxDurationSec: 10 }
+    );
+    assert.ok(
+      dupAudit.issues.filter((i) => i.type === 'duplicate').length === 1,
+      'Exactly the identical window+text cue is flagged as duplicate'
+    );
+    assert.ok(
+      !dupAudit.issues.some((i) => i.type === 'duplicate' && i.cueIndex === 2),
+      'Simultaneous dialogue with different text must not be flagged as duplicate'
+    );
+    assert.ok(
+      dupAudit.issues.some((i) => i.type === 'exceeds_media_duration'),
+      'Cue ending beyond probed media duration must be an error'
+    );
+    assert.ok(
+      Number.isInteger(dupAudit.issues[0].startMs) && Number.isInteger(dupAudit.issues[0].endMs)
+    );
+    assert.strictEqual(
+      validateTimestampProposal(sampleCues, 0, 600, 2600, {
+        reason: 'Aligned to speech onset',
+        evidence: 'VAD speech onset at 600ms',
+        maxDurationSec: 2
+      }).valid,
+      false,
+      'Proposals must never place a cue beyond the original media duration'
+    );
+    pass('Timestamp audit detects duplicate segments and media-duration overruns; simultaneous dialogue preserved');
+
     // =========================================================================
     // 4. Missing Pro model -> Reviewer UNAVAILABLE (Hydrogen + Neon live)
     // =========================================================================
