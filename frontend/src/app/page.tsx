@@ -331,7 +331,21 @@ export default function DashboardPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [activeCueIndex, setActiveCueIndex] = useState<number | null>(null);
   const [autoFollowCues, setAutoFollowCues] = useState(true);
-  const [showBilingualOverlay, setShowBilingualOverlay] = useState(false);
+  const [showBilingualOverlay, setShowBilingualOverlay] = useState(true);
+  const [showPinyin, setShowPinyin] = useState(true);
+  useEffect(() => {
+    try {
+      setShowPinyin(localStorage.getItem('studio.showPinyin') !== 'off');
+    } catch { /* Storage may be unavailable in private browsing. */ }
+  }, []);
+  function togglePinyin() {
+    const enabled = !showPinyin;
+    setShowPinyin(enabled);
+    if (enabled) setShowBilingualOverlay(true);
+    try {
+      localStorage.setItem('studio.showPinyin', enabled ? 'on' : 'off');
+    } catch { /* Keep the current session preference. */ }
+  }
   const [aligningVoice, setAligningVoice] = useState(false);
   const [timingOffsetMs, setTimingOffsetMs] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -2667,6 +2681,7 @@ export default function DashboardPage() {
               currentTimeSec={currentTimeSec}
               durationSec={videoDurationSec}
               activeSubtitle={activeStudioCue}
+              showPinyin={showPinyin}
               showBilingualOverlay={showBilingualOverlay}
               onToggleBilingual={() => setShowBilingualOverlay((prev) => !prev)}
               onTimeUpdate={handleVideoTimeUpdate}
@@ -2734,6 +2749,8 @@ export default function DashboardPage() {
               activeCueIndex={activeCueIndex}
               retranslatingIndex={retranslatingIndex}
               subtitleSearch={subtitleSearch}
+              showPinyin={showPinyin}
+              onTogglePinyin={togglePinyin}
               autoFollowCues={autoFollowCues}
               onSearchChange={setSubtitleSearch}
               onToggleAutoFollow={() => setAutoFollowCues((prev) => !prev)}

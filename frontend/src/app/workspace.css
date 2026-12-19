@@ -626,3 +626,8 @@
   border-radius: 6px;
 }
 .studio-log button:hover, .studio-decision button:hover { background: #293443; }
+
+.cue-language.cue-pinyin span {
+  color: #fcd68c;
+  margin-top: 3px;
+}

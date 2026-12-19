@@ -49,3 +49,4 @@ runSubtitleAutosaveTests()
     process.exit(1);
   });
 require('./test_accounts.tsx');
+require('./test_pinyin.tsx');

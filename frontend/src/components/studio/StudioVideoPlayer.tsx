@@ -1,5 +1,6 @@
 'use client';
 
+import { pronunciation } from './pronunciation';
 import React, { useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -24,6 +25,7 @@ interface StudioVideoPlayerProps {
   currentTimeSec: number;
   durationSec: number;
   activeSubtitle?: StudioCue | null;
+  showPinyin: boolean;
   showBilingualOverlay: boolean;
   onToggleBilingual: () => void;
   onTimeUpdate: () => void;
@@ -44,6 +46,7 @@ export function StudioVideoPlayer({
   currentTimeSec,
   durationSec,
   activeSubtitle,
+  showPinyin,
   showBilingualOverlay,
   onToggleBilingual,
   onTimeUpdate,
@@ -53,6 +56,7 @@ export function StudioVideoPlayer({
   onLoadedMetadata,
   onSeek
 }: StudioVideoPlayerProps) {
+  const reading = showPinyin && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
@@ -151,6 +155,11 @@ export function StudioVideoPlayer({
                         {activeSubtitle.text}
                       </div>
                     )}
+                  {reading && (
+                    <div lang="zh-Latn-pinyin" className="mt-1 text-amber-200 text-sm sm:text-base leading-snug break-words">
+                      {reading}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

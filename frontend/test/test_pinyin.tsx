@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { pronunciation } from '../src/components/studio/pronunciation';
+import { StudioSubtitleEditor } from '../src/components/studio/StudioSubtitleEditor';
+import { StudioVideoPlayer } from '../src/components/studio/StudioVideoPlayer';
+
+assert.equal(pronunciation('雷仙殿'), 'léi xiān diàn');
+assert.equal(pronunciation('重庆银行！'), 'chóng qìng yín háng！');
+assert.equal(pronunciation('ពិភពអមតៈ'), '');
+const cue = Object.freeze({index: 1, text: '仙界', translatedText: 'ពិភពអមតៈ',
+  startMs: 0, endMs: 2000, startTime: '00:00:00,000', endTime: '00:00:02,000'});
+const noop = () => {};
+const editor = (query: string, show = true) => renderToStaticMarkup(
+  <StudioSubtitleEditor cast={[]} onReview={noop} busy={false} cueListRef={{current:null}} cues={[cue]}
+    activeCueIndex={0} retranslatingIndex={null} subtitleSearch={query} showPinyin={show}
+    onTogglePinyin={noop} autoFollowCues={false} onSearchChange={noop} onToggleAutoFollow={noop}
+    onJumpToCue={noop} onCueTextChange={noop} onOriginalTextChange={noop} onCueTimestampChange={noop}
+    onRetranslateCue={noop} onDeleteCue={noop} />
+);
+for (const query of ['xian jie', 'XIANJIE', 'xiān jiè', '仙界', 'ពិភព']) {
+  assert.match(editor(query), /仙界.*xiān jiè.*ពិភពអមតៈ/);
+}
+assert.doesNotMatch(editor('missing'), /xiān jiè/);
+assert.doesNotMatch(editor('', false), /xiān jiè/);
+const player = (show: boolean, bilingual: boolean) => renderToStaticMarkup(
+  <StudioVideoPlayer videoRef={{current:null}} hasVideo isPlaying={false} currentTimeSec={0} durationSec={2}
+    activeSubtitle={cue} showPinyin={show} showBilingualOverlay={bilingual} onToggleBilingual={noop}
+    onTimeUpdate={noop} onSeeked={noop} onPlay={noop} onPause={noop} onLoadedMetadata={noop} onSeek={noop} />
+);
+assert.match(player(true, true), /ពិភពអមតៈ.*仙界.*xiān jiè/);
+assert.doesNotMatch(player(false, true), /xiān jiè/);
+assert.doesNotMatch(player(true, false), /xiān jiè/);

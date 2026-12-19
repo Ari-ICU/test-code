@@ -1,5 +1,6 @@
 'use client';
 
+import { pronunciation, searchReading } from './pronunciation';
 import React, { useMemo, useState } from 'react';
 import {
   Captions, Lock, Unlock, Check, AlertTriangle,
@@ -31,6 +32,8 @@ interface StudioSubtitleEditorProps {
   activeCueIndex: number | null;
   retranslatingIndex: number | null;
   subtitleSearch: string;
+  showPinyin: boolean;
+  onTogglePinyin: () => void;
   autoFollowCues: boolean;
   onSearchChange: (val: string) => void;
   onToggleAutoFollow: () => void;
@@ -61,6 +64,8 @@ export function StudioSubtitleEditor({
   activeCueIndex,
   retranslatingIndex,
   subtitleSearch,
+  showPinyin,
+  onTogglePinyin,
   autoFollowCues,
   onSearchChange,
   onToggleAutoFollow,
@@ -87,9 +92,11 @@ export function StudioSubtitleEditor({
 
   const visibleItems = useMemo(() => {
     const q = subtitleSearch.trim().toLowerCase();
+    const phoneticQuery = /^[a-züā-ǜÀ-ÿ\s]+$/iu.test(q) ? searchReading(q) : '';
     return cues
-      .map((cue, idx) => ({ cue, idx, status: getCueStatus(cue) }))
-      .filter(({ cue, status }) => {
+      .map((cue, idx) => ({ cue, idx, status: getCueStatus(cue),
+        reading: showPinyin || phoneticQuery ? pronunciation(cue.text) : '' }))
+      .filter(({ cue, status, reading }) => {
         if (filterMode === 'pending' && cue.humanApproved) return false;
         if (filterMode === 'untranslated' && status.kind !== 'missing') return false;
         if (filterMode === 'issues' && status.kind === 'ok') return false;
@@ -97,15 +104,16 @@ export function StudioSubtitleEditor({
         return (
           (cue.translatedText || '').toLowerCase().includes(q) ||
           (cue.text || '').toLowerCase().includes(q) ||
+          (phoneticQuery && searchReading(reading).includes(phoneticQuery)) ||
           String(cue.index || '').includes(q)
         );
       });
-  }, [cues, filterMode, subtitleSearch]);
+  }, [cues, filterMode, subtitleSearch, showPinyin]);
 
   return (
     <aside className="cue-rail w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
       {/* Inspector Header */}
-      <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0">
+      <div className="min-h-9 py-1.5 px-3 border-b border-[#2a2e37] flex flex-wrap items-center gap-2 flex-shrink-0">
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             <Captions size={17} className="inline mr-2 text-teal-300"/>Subtitles
@@ -114,6 +122,13 @@ export function StudioSubtitleEditor({
             {cues.length}
           </span>
         </div>
+        <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
+          title="Show Mandarin pronunciation in the editor and bilingual preview"
+          className={`ml-auto px-2 py-0.5 rounded border text-[11px] font-medium ${showPinyin
+            ? 'bg-amber-500/10 text-amber-200 border-amber-400/35'
+            : 'border-zinc-700 text-zinc-400 hover:text-zinc-100'}`}>
+          Pinyin
+        </button>
         <button
           type="button"
           aria-pressed={autoFollowCues} onClick={onToggleAutoFollow}
@@ -148,7 +163,7 @@ export function StudioSubtitleEditor({
             type="text"
             value={subtitleSearch}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search Chinese or Khmer dialogue..."
+            placeholder="Search Chinese, Pinyin or Khmer…"
             className="w-full h-7 bg-[#121316] border border-[#2a2e37] rounded pl-8 pr-7 text-xs text-zinc-200 focus:outline-none focus:border-teal-500/60 placeholder:text-zinc-400"
           />
           {subtitleSearch && (
@@ -191,7 +206,7 @@ export function StudioSubtitleEditor({
       {/* Subtitle Segment List */}
       <div ref={cueListRef} className="cue-stack flex-1 overflow-y-auto scroll-smooth">
         {visibleItems.length > 0 ? (
-          visibleItems.map(({ cue, idx, status }) => {
+          visibleItems.map(({ cue, idx, status, reading }) => {
             const protectedLine = busy || cue.humanApproved || cue.locked;
             const active = activeCueIndex === idx;
             const isRetranslating = retranslatingIndex === idx;
@@ -299,6 +314,14 @@ export function StudioSubtitleEditor({
                 />
 
                 </label>
+                {showPinyin && reading && (
+                  <div className="cue-language cue-pinyin">
+                    <span aria-hidden="true">PY</span>
+                    <p lang="zh-Latn-pinyin" aria-label="Pinyin" className="px-2 pb-1 text-[13px] leading-5 text-amber-200 break-words select-text">
+                      {reading}
+                    </p>
+                  </div>
+                )}
                 <label className="cue-language"><span>KM</span>
                 {/* Khmer Translation Input */}
                 <textarea lang="km" aria-label="Khmer translation"
