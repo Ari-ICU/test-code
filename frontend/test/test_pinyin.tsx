@@ -77,3 +77,20 @@ assert.equal(pronunciation('徐凤年'), 'xú fèng nián');
 assert.deepEqual(introductions({glossary:'Xu Xiao / 徐骁 -> ស៊ូ សៀវ\nWu Su / 吴素 -> អ៊ូ ស៊ូ'}, [
   {at:1000, chinese:'徐骁', khmer:'ស្យូ សៀវ'}, {at:8000, candidates:['吴素']}
 ]).map(c => c.khmer), ['ស្យូ សៀវ', 'អ៊ូ ស៊ូ']);
+
+import {cropArea,explainLabel} from '../src/components/studio/NameReader';
+const characters = {cast:[{id:'1',chinese:'老黄',khmer:'ឡាវហ័ង'}],
+  glossary:'仙界 -> ពិភពអមតៈ\n总监制 -> អ្នកត្រួតពិនិត្យ',
+  cues:[{startMs:100,text:'仙界'},{startMs:3100,text:'义父'},{startMs:6000,text:'老黄'}]};
+assert.deepEqual(introductions(characters,[{at:500,candidates:['总监制']},{at:5800,candidates:['老黃']}],true)
+  .map(c=>[c.chinese,c.at]),[['老黄',5800]]);
+assert.match(explainLabel('總監製',characters),/ក្រុមផលិត/);
+assert.match(explainLabel('总策划',characters),/ផែនការ/);
+assert.match(explainLabel('老黃',characters),/ឡាវហ័ង/);
+assert.equal(explainLabel('未知',characters),'');
+assert.deepEqual(cropArea({x:300,y:250},{x:250,y:150},800,500,1600,800),{x:500,y:200,width:100,height:200});
+const nameView = renderToStaticMarkup(<StudioVideoPlayer videoRef={{current:null}} hasVideo isPlaying={false}
+  currentTimeSec={0} durationSec={2} activeSubtitle={cue} study={characters} namesOnly showPinyin showBilingualOverlay
+  onToggleBilingual={noop} onTimeUpdate={noop} onSeeked={noop} onPlay={noop} onPause={noop} onLoadedMetadata={noop} onSeek={noop}/>);
+assert.doesNotMatch(nameView,/xiān jiè/);
+assert.match(nameView,/អានឈ្មោះ/);

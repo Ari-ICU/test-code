@@ -34,6 +34,8 @@ interface StudioSubtitleEditorProps {
   retranslatingIndex: number | null;
   subtitleSearch: string;
   showPinyin: boolean;
+  pinyinMode?: 'names'|'all'|'off';
+  onPinyinMode?: (mode:'names'|'all'|'off')=>void;
   onTogglePinyin: () => void;
   autoFollowCues: boolean;
   onSearchChange: (val: string) => void;
@@ -66,7 +68,7 @@ export function StudioSubtitleEditor({
   retranslatingIndex,
   subtitleSearch,
   showPinyin,
-  onTogglePinyin,
+  onTogglePinyin, pinyinMode, onPinyinMode,
   autoFollowCues,
   onSearchChange,
   onToggleAutoFollow,
@@ -156,13 +158,19 @@ export function StudioSubtitleEditor({
         </div>
         <button type="button" disabled={busy || !undo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(true)}>Undo</button>
         <button type="button" disabled={busy || !redo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(false)}>Redo</button>
-        <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
+        {onPinyinMode ? <select aria-label="Pinyin" title="Pinyin" value={pinyinMode}
+          onChange={e=>onPinyinMode(e.target.value as 'names'|'all'|'off')}
+          className="ml-auto max-w-32 bg-zinc-900 text-amber-200 text-[11px] py-1 border border-amber-400/30 rounded">
+          <option value="names">Pinyin · តួអង្គ</option>
+          <option value="all">Pinyin · ទាំងអស់</option>
+          <option value="off">Pinyin · បិទ</option>
+        </select> : <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
           title="Show Pinyin and pause for 3 seconds on introductions"
           className={`ml-auto px-2 py-0.5 rounded border text-[11px] font-medium ${showPinyin
             ? 'bg-amber-500/10 text-amber-200 border-amber-400/35'
             : 'border-zinc-700 text-zinc-400 hover:text-zinc-100'}`}>
           Pinyin
-        </button>
+        </button>}
         <button
           type="button"
           aria-pressed={autoFollowCues} onClick={onToggleAutoFollow}

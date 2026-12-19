@@ -20,6 +20,12 @@ Timing suggestions require a unique nearby match of the original text to confide
 
 The preview uses decoded frame timestamps on browsers with video frame callbacks and the playback clock elsewhere. Refresh the page after restarting the backend to use the new report.
 
+## Reading a name on screen
+
+**Pinyin · តួអង្គ** shows introductions for known cast members and matched title cards. Choose **ទាំងអស់** to show full dialogue readings or **បិទ** to turn them off. The selection is saved in this browser.
+
+Press **字 · អានឈ្មោះ** to pause, then drag around one name or role. For vertical credits, select the small role column separately from the larger name. This also works before importing subtitles. Only the selected pixels go to the Studio backend for macOS Vision OCR. The preview leaves subtitles and exports unchanged. Select a candidate or type the Chinese text to correct calligraphy. Khmer explanations are available for known roles, cast and glossary entries. Close the card to return to the paused video.
+
 ## Optional recovery
 
 Set `STUDIO_AUTO_RESUME_REVIEWS=true` before starting Studio to allow eligible interrupted jobs to resume automatically. The periodic monitor checks about every 45 seconds while the primary browser is connected and idle. A changed draft, failed batch or possibly active provider request requires manual review. Keep this option off to retain manual control over new provider requests.

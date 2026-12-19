@@ -354,20 +354,20 @@ export default function DashboardPage() {
   const [activeCueIndex, setActiveCueIndex] = useState<number | null>(null);
   const [autoFollowCues, setAutoFollowCues] = useState(true);
   const [showBilingualOverlay, setShowBilingualOverlay] = useState(true);
-  const [showPinyin, setShowPinyin] = useState(true);
+  const [pinyinMode,setPinyinMode] = useState<'names'|'all'|'off'>('names');
+  const showPinyin = pinyinMode !== 'off';
   useEffect(() => {
     try {
-      setShowPinyin(localStorage.getItem('studio.showPinyin') !== 'off');
-    } catch { /* Storage may be unavailable in private browsing. */ }
+      const saved = localStorage.getItem('studio.showPinyin');
+      if (saved === 'off' || saved === 'all') setPinyinMode(saved);
+    } catch {}
   }, []);
-  function togglePinyin() {
-    const enabled = !showPinyin;
-    setShowPinyin(enabled);
-    if (enabled) setShowBilingualOverlay(true);
-    try {
-      localStorage.setItem('studio.showPinyin', enabled ? 'on' : 'off');
-    } catch { /* Keep the current session preference. */ }
+  function choosePinyin(mode:typeof pinyinMode) {
+    setPinyinMode(mode);
+    if (mode === 'all') setShowBilingualOverlay(true);
+    try { localStorage.setItem('studio.showPinyin',mode); } catch {}
   }
+  const togglePinyin = () => choosePinyin(pinyinMode === 'all' ? 'off' : 'all');
   const [aligningVoice, setAligningVoice] = useState(false);
   const [timingOffsetMs, setTimingOffsetMs] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -2671,6 +2671,7 @@ export default function DashboardPage() {
               currentTimeSec={currentTimeSec}
               durationSec={videoDurationSec}
               activeSubtitle={activeStudioCue}
+              namesOnly={pinyinMode === 'names'}
               study={{ cast, cues: currentJob?.cues, glossary: currentJob?.episodeGlossary }}
               showPinyin={showPinyin}
               showBilingualOverlay={showBilingualOverlay}
@@ -2745,7 +2746,9 @@ export default function DashboardPage() {
               activeCueIndex={activeCueIndex}
               retranslatingIndex={retranslatingIndex}
               subtitleSearch={subtitleSearch}
-              showPinyin={showPinyin}
+              showPinyin={pinyinMode==='all'}
+              pinyinMode={pinyinMode}
+              onPinyinMode={choosePinyin}
               onTogglePinyin={togglePinyin}
               autoFollowCues={autoFollowCues}
               onSearchChange={setSubtitleSearch}
@@ -2773,7 +2776,7 @@ export default function DashboardPage() {
                   <span className="reel-ratio">9:16</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button type="button" aria-pressed={showPinyin} onClick={togglePinyin}
+                  <button type="button" aria-pressed={pinyinMode==='all'} onClick={togglePinyin}
                     title="Show Chinese and Pinyin in the preview only"
                     className="border border-slate-700 text-slate-300 hover:bg-slate-800 aria-pressed:border-amber-400/40 aria-pressed:bg-amber-400/10 aria-pressed:text-amber-200">
                     Pinyin
@@ -2801,7 +2804,7 @@ export default function DashboardPage() {
               <div className="reel-settings min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
                 <ReelPreview
                   key={currentJob.id || previewUrl}
-                  showPinyin={showPinyin}
+                  showPinyin={pinyinMode==='all'}
                   src={hasVideo ? (currentJob.id ? '/api/jobs/'+currentJob.id+'/video-stream' : previewUrl || undefined) : undefined}
                   start={parseClockToSec(reelStart)} duration={Number(reelDuration) || 75}
                   cues={currentJob.cues || []} title={reelTitle} badge={reelBadge}

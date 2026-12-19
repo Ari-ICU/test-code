@@ -747,6 +747,25 @@ export class TranslationController {
     return task;
   }
 
+  private readingSelection = false;
+
+  @Post('read-selection')
+  async readSelection(@Body() body: {strips?:string[]}) {
+    const strips = body?.strips;
+    if (!Array.isArray(strips) || !strips.length || strips.length > 3 ||
+        strips.some(s => typeof s !== 'string' || s.length !== 61440 || /[^A-Za-z0-9+/]/.test(s)))
+      throw new BadRequestException('Invalid text selection');
+    if (this.readingSelection) throw new ConflictException('OCR busy');
+    this.readingSelection = true;
+    try {
+      const bin = require('../engine/hardsubAligner').ensureHardsubOcrBinary();
+      if (!bin) throw new Error();
+      return await require('../engine/selectedText').readSelection(strips,bin);
+    } catch {
+      throw new BadRequestException('Local OCR unavailable');
+    } finally { this.readingSelection = false; }
+  }
+
   @Get(':jobId/study-cards')
   async studyCards(@Param('jobId') jobId: string) {
     const job = this.translationService.getJob(validateJobId(jobId));

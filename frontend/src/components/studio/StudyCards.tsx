@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
+import { normalizeLabel } from './NameReader';
 import { pronunciation } from './pronunciation';
 
 type Term = { chinese: string; khmer: string };
@@ -18,7 +19,7 @@ const roles = [
 
 type Title = { at: number; candidates?: string[]; chinese?: string; khmer?: string; side?: string; note?: string };
 
-export function introductions({ cast = [], glossary = '', cues = [] }: StudyData, titles: Title[] = []): Card[] {
+export function introductions({ cast = [], glossary = '', cues = [] }: StudyData, titles: Title[] = [], namesOnly = false): Card[] {
   const terms = new Map<string, Term>();
   for (const term of cast) if (term.chinese && term.khmer) terms.set(term.chinese, term);
   for (const pair of [...glossary.split('\n').map(line => line.split(/\s*(?:->|→)\s*/)), ...roles]) {
@@ -29,15 +30,18 @@ export function introductions({ cast = [], glossary = '', cues = [] }: StudyData
   const cards: Card[] = [];
   const seen = new Set<string>();
   for (const title of titles) {
-    const chinese = title.chinese || title.candidates?.find(name => terms.has(name));
+    const chinese = title.chinese || title.candidates?.map(name =>
+      terms.has(name) ? name : normalizeLabel(name)).find(name => terms.has(name));
     if (!chinese || seen.has(chinese)) continue;
+    if (namesOnly && (roles.some(([role])=>role===chinese) ||
+        /^(总监制|总策划|导演|监制|策划|编剧|出品人|制片人)/.test(normalizeLabel(chinese)))) continue;
     // Prefer the cast and curated title over the provisional episode glossary.
     const khmer = cast.find(c => c.chinese === chinese)?.khmer || title.khmer || terms.get(chinese)?.khmer;
     if (!khmer) continue;
     cards.push({ at:title.at, chinese, khmer, note:title.note, side:title.side });
     seen.add(chinese);
   }
-  const ordered = Array.from(terms.values()).sort((a,b) => b.chinese.length - a.chinese.length);
+  const ordered = (namesOnly ? [...cast] : Array.from(terms.values())).filter(t=>t.chinese && t.khmer).sort((a,b) => b.chinese.length - a.chinese.length);
   for (const cue of cues) {
     if (!Number.isFinite(cue.startMs)) continue;
     const speaker = cast.find(c => c.id === cue.characterId);
@@ -51,12 +55,12 @@ export function introductions({ cast = [], glossary = '', cues = [] }: StudyData
   return cards.sort((a,b) => a.at - b.at);
 }
 
-export function StudyCards({ videoRef, source, data, enabled }: {
-  videoRef: React.RefObject<HTMLVideoElement | null>; source: string; data: StudyData; enabled: boolean;
+export function StudyCards({ videoRef, source, data, enabled, namesOnly }: {
+  videoRef: React.RefObject<HTMLVideoElement | null>; source: string; data: StudyData; enabled: boolean; namesOnly?:boolean;
 }) {
   const [titles, setTitles] = useState<Title[]>([]);
   const [shown, show] = useState<Card | null>(null);
-  const cards = useMemo(() => introductions(data, titles), [data.cast, data.cues, data.glossary, titles]);
+  const cards = useMemo(() => introductions(data, titles, namesOnly), [data.cast, data.cues, data.glossary, titles, namesOnly]);
   const latest = useRef(cards);
   useEffect(() => { latest.current = cards; }, [cards]);
 
@@ -115,7 +119,7 @@ export function StudyCards({ videoRef, source, data, enabled }: {
       video.removeEventListener('play', clear);
       video.removeEventListener('ended', clear);
     };
-  }, [videoRef, enabled, source]);
+  }, [videoRef, enabled, source, namesOnly]);
 
   if (!shown || !enabled) return null;
   return <div role="status" className="study-intro" data-side={shown.side || 'right'}>

@@ -239,3 +239,17 @@ test('An independent VAD and word match recovers an otherwise suppressed repeate
   });
   assert.equal(anchors.filter(a=>a.text==='快走').length,2);
 });
+
+import {TranslationController} from '../src/translation/translation.controller';
+test('Name reader accepts fixed-size grayscale strips only and preserves vertical order',async()=>{
+  const api = new TranslationController({} as any);
+  const strip = Buffer.alloc(480*96);
+  strip[0]=123;
+  strip[480*95]=87;
+  const {bitmap} = require('../src/engine/selectedText');
+  const bmp = bitmap(strip);
+  assert.equal(bmp[54],87);
+  assert.equal(bmp[54+480*95*3],123);
+  for(const strips of [[],['file:///tmp/input'],['!'.repeat(61440)],Array(4).fill(strip.toString('base64'))])
+    await assert.rejects(api.readSelection({strips}),/Invalid text selection/);
+});

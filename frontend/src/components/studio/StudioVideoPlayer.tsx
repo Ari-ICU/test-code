@@ -1,5 +1,6 @@
 'use client';
 
+import { NameReader } from './NameReader';
 import { StudyCards, StudyData } from './StudyCards';
 import { studyCue, pronunciation } from './pronunciation';
 import React, { useRef, useState } from 'react';
@@ -27,6 +28,7 @@ interface StudioVideoPlayerProps {
   durationSec: number;
   activeSubtitle?: StudioCue | null;
   study?: StudyData;
+  namesOnly?: boolean;
   showPinyin: boolean;
   showBilingualOverlay: boolean;
   onToggleBilingual: () => void;
@@ -49,6 +51,7 @@ export function StudioVideoPlayer({
   durationSec,
   activeSubtitle: rawSubtitle,
   study,
+  namesOnly,
   showPinyin,
   showBilingualOverlay,
   onToggleBilingual,
@@ -60,7 +63,9 @@ export function StudioVideoPlayer({
   onSeek
 }: StudioVideoPlayerProps) {
   const activeSubtitle = studyCue(rawSubtitle);
-  const reading = showPinyin && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
+  const [selecting,setSelecting] = useState(false);
+  const closeReader = React.useCallback(()=>setSelecting(false),[]);
+  const reading = showPinyin && !namesOnly && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
@@ -144,9 +149,10 @@ export function StudioVideoPlayer({
               }}
             />
 
-            {study && <StudyCards videoRef={videoRef} source={src || ''} data={study} enabled={showPinyin}/>}
+            {selecting && <NameReader videoRef={videoRef} data={study || {}} close={closeReader}/>}
+            {study && <StudyCards videoRef={videoRef} source={src || ''} data={study} namesOnly={namesOnly} enabled={showPinyin && !selecting}/>}
             {/* Readable Khmer Subtitle Overlay */}
-            {activeSubtitle && (
+            {!selecting && activeSubtitle && (
               <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">
                 <div className="inline-block bg-black/85 px-4 py-1.5 rounded-md border border-white/10 max-w-3xl shadow-lg">
                   <div className="font-khmer text-white font-medium text-base sm:text-lg lg:text-xl leading-[1.7]">
@@ -208,6 +214,10 @@ export function StudioVideoPlayer({
             <span className="text-zinc-100">{formatTimecode(currentTimeSec)}</span>
             <span className="text-zinc-400">/</span>
             <span className="text-slate-400">{formatTimecode(durationSec)}</span>
+            {hasVideo && <button type="button" aria-pressed={selecting}
+            className="shrink-0 whitespace-nowrap rounded px-2 py-1 font-khmer border border-teal-400/30 text-teal-200 hover:bg-teal-500/10"
+            title="Pause and select a name or credit for Pinyin and Khmer"
+            onClick={()=>setSelecting(s=>!s)}>字 · អានឈ្មោះ</button>}
           </div>
 
           {/* Center: Frame & Playback Transport */}
