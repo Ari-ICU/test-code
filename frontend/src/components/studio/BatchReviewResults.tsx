@@ -58,7 +58,7 @@ export function ReviewError({message}: {message: string}) {
   return (
     <details className="min-w-0 break-words">
       <summary className="cursor-pointer">
-        Batch #{batch[1]} · {issue} Draft retained. Use Retry Failed.
+        Batch #{batch[1]} · {issue} Draft retained. Use Resume unfinished.
       </summary>
       <div className="mt-1 select-text text-zinc-400">{message}</div>
     </details>

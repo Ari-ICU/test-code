@@ -1610,7 +1610,8 @@ export default function DashboardPage() {
     setCurrentJob((prev) => {
       if (!prev || !prev.cues || index < 0 || index >= prev.cues.length) return prev;
       const latest = prev.cues[index] as StudioCue;
-      if (expected && (prev.id !== expected.jobId || latest.locked || latest.humanApproved ||
+      if (latest.locked || latest.humanApproved) return prev;
+      if (expected && (prev.id !== expected.jobId ||
         latest.index !== expected.cue.index || latest.text !== expected.cue.text ||
         latest.translatedText !== expected.cue.translatedText)) return prev;
       const updated = [...prev.cues];
@@ -2719,6 +2720,7 @@ export default function DashboardPage() {
             />
           ) : !showReelPanel ? (
             <StudioSubtitleEditor
+              key={currentJob?.id || 'preview'}
               report={currentJob?.qualityReport}
               cast={cast}
               onReview={reviewCue}

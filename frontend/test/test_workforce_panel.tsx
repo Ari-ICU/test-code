@@ -267,5 +267,15 @@ const failedMarkup = renderToStaticMarkup(<BatchReviewResults batch={{
   stage:'failed', correctedCount:0, geminiReview:{status:'failed', retries:0},
   lastError:'Strict JSON validation rejected Gemini Pro batch 18 (invalid_schema: Unexpected review field "correction" on subtitle #283)'
 }}/>);
-assert.match(failedMarkup, /Batch #18.*unsupported correction format.*Retry Failed/);
+assert.match(failedMarkup, /Batch #18.*unsupported correction format.*Resume unfinished/);
 assert.match(failedMarkup, /<details.*subtitle #283.*<\/details>/);
+
+
+import {canResumeBatch} from '../src/components/studio/BatchReviewResults';
+import {ChangedText} from '../src/components/studio/ReviewChanges';
+assert.equal(canResumeBatch({...correctedBatch,chatgptReview:{status:'running',retries:0}}),true);
+assert.equal(canResumeBatch({stage:'translation_completed',correctedCount:0}),true);
+assert.equal(canResumeBatch({stage:'changes_requested',correctedCount:0}),false);
+assert.equal(canResumeBatch({stage:'approved',correctedCount:1}),false);
+const delta=renderToStaticMarkup(<ChangedText draft="សួស្តី បង" text="សួស្តី ប្អូន"/>);
+assert.match(delta, /សួស្តី .*<mark[^>]*>ប្អូន<\/mark>/);

@@ -2,7 +2,7 @@
 import {ChangedText} from './ReviewChanges';
 
 import { studyCue, pronunciation, searchReading } from './pronunciation';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Captions, Lock, Unlock, Check, AlertTriangle,
   CheckCircle2,
@@ -80,6 +80,37 @@ export function StudioSubtitleEditor({
 }: StudioSubtitleEditorProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
 
+  // One undo entry per editing session, so an IME composition is never
+  // replayed character by character. A later provider edit invalidates it.
+  type Edit = {id:number; source:string; before:string; after:string};
+  const editing = useRef<Edit | null>(null);
+  const [undo,setUndo] = useState<Edit[]>([]);
+  const [redo,setRedo] = useState<Edit[]>([]);
+  const finishEdit = () => {
+    const entry = editing.current;
+    editing.current = null;
+    if (entry && entry.before !== entry.after) {
+      setUndo(list=>[...list.slice(-99),entry]);
+      setRedo([]);
+    }
+    onCueBlur?.();
+  };
+  const replay = (back:boolean) => {
+    const source = back ? undo : redo;
+    const entry = source.at(-1);
+    if (!entry || busy) return;
+    const index = cues.findIndex(c=>c.index===entry.id);
+    const cue = cues[index];
+    if (!cue || cue.locked || cue.humanApproved || cue.text !== entry.source ||
+        cue.translatedText !== (back ? entry.after : entry.before)) {
+      (back ? setUndo : setRedo)(source.slice(0,-1));
+      return;
+    }
+    (back ? setUndo : setRedo)(source.slice(0,-1));
+    (back ? setRedo : setUndo)(list=>[...list,entry]);
+    onCueTextChange(index,back ? entry.before : entry.after);
+  };
+
   const counts = useMemo(() => {
     let untranslated = 0;
     let issues = 0;
@@ -123,6 +154,8 @@ export function StudioSubtitleEditor({
             {cues.length}
           </span>
         </div>
+        <button type="button" disabled={busy || !undo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(true)}>Undo</button>
+        <button type="button" disabled={busy || !redo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(false)}>Redo</button>
         <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
           title="Show Pinyin and pause for 3 seconds on introductions"
           className={`ml-auto px-2 py-0.5 rounded border text-[11px] font-medium ${showPinyin
@@ -328,8 +361,13 @@ export function StudioSubtitleEditor({
                 <textarea lang="km" aria-label="Khmer translation"
                   readOnly={protectedLine} rows={rowLines}
                   value={cue.translatedText || ''}
-                  onChange={(e) => onCueTextChange(idx, e.target.value)}
-                  onBlur={() => onCueBlur?.()}
+                  onChange={e=>{
+                    if (!editing.current || editing.current.id!==cue.index)
+                      editing.current={id:cue.index,source:cue.text,before:cue.translatedText || '',after:''};
+                    editing.current.after=e.target.value;
+                    onCueTextChange(idx,e.target.value);
+                  }}
+                  onBlur={finishEdit}
                   className="w-full bg-[#121316] border border-[#2a2e37] focus:border-teal-500/60 rounded px-2.5 py-1.5 text-[14px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none resize-none placeholder:text-zinc-400"
                   placeholder="Enter or generate Khmer translation..."
                 />
