@@ -1,0 +1,133 @@
+import './assert-isolated';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import * as path from 'node:path';
+import * as fs from 'node:fs';
+import {TranslationService} from '../src/translation/translation.service';
+import {WorkforceController} from '../src/workforce/workforce.controller';
+import {auditCuesTimestampQa, validateTimestampProposal} from '../src/workforce/timestamp-validator';
+const {probeVideoFile} = require('../src/engine/videoPipeline');
+const {autoRepairCuesForExport,runFullQualityControl} = require('../src/engine/qualityControl');
+const {validateSrtContent} = require('../src/engine/subtitleParser');
+const {isProjectDevProcess} = require('../../scripts/dev');
+const root = process.env.STUDIO_TEST_ROOT!;
+
+test('A sibling checkout is never a restart target',()=>{
+  const cwd = root+'-backup/frontend';
+  assert.equal(isProjectDevProcess({command:'node',args:'node '+cwd+'/node_modules/.bin/next dev',cwd},root),false);
+});
+test('Media end applies to deterministic proposals and direct edits',()=>{
+  const cues = [{index:1,startMs:9800,endMs:9700,text:'快走'}];
+  assert.deepEqual(auditCuesTimestampQa(cues,{maxDurationSec:10}).proposals,[]);
+  assert.equal(validateTimestampProposal(cues,0,9600,10001,{reason:'test',maxDurationSec:10}).valid,false);
+});
+test('Background review has a short receipt and rejects duplicate jobs',async()=>{
+  let finish;
+  const svc = new WorkforceController({runWorkforcePipeline:()=>new Promise(resolve=>{finish=resolve})} as any);
+  const {runId} = svc.submit('job1','review',{});
+  assert.equal(svc.runStatus('job1',runId).status,'running');
+  assert.throws(()=>svc.submit('job1','retry',{}));
+  assert.throws(()=>svc.runStatus('other',runId));
+  finish({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(svc.runStatus('job1',runId).status,'finished');
+});
+test('Splitting after a softsub MKV burns visible Khmer into each MP4',async()=>{
+  const service = new TranslationService({} as any,{broadcast(){},addLog(){}} as any);
+  const filePath = path.join(service.uploadsDir,'v5black.mp4');
+  fs.mkdirSync(service.uploadsDir,{recursive:true});
+  const {cues}=autoRepairCuesForExport([1,2].map((id,i)=>({
+    index:id,subtitleId:id,originalId:id,text:'快走',translatedText:'ឆាប់ទៅ!',startMs:1000+i*6000,endMs:3000+i*6000,humanApproved:true
+  })),{targetLanguage:'km'});
+  assert.ok(runFullQualityControl(cues,{targetLanguage:'km'}).passed);
+  assert.deepEqual(auditCuesTimestampQa(cues,{maxDurationSec:12}).issues,[]);
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=black:s=320x180:r=10:d=12','-f','lavfi','-i','anullsrc=d=12','-c:v','libx264','-c:a','aac',filePath]);
+  const srtPath=path.join(service.outputsDir,'v5.srt');
+  const job={id:'job_v5',filePath,fileName:'black.mp4',inputType:'video',status:'completed',targetLanguage:'km',cues,cuesVersion:1,outputs:{srtPath}};
+  service.activeJobs.set(job.id,job);
+  const out=await service.muxVideo(job.id,'mkv',{burnSubtitles:false});
+  assert.ok(validateSrtContent(fs.readFileSync(srtPath,'utf8')).valid);
+  const mkv=await probeVideoFile(out.muxedVideoPath);
+  assert.ok(mkv.hasVideo && mkv.audioStreams.length && mkv.subtitleStreams.length && Math.abs(mkv.durationSec-12)<0.2);
+  assert.equal(service.getMuxedVideoDownload(job.id,'missing'),null);
+  const split=await service.exportEpisodeParts(job.id,{partCount:2,aspect:'16:9'});
+  assert.equal(split.parts.length,2);
+  for(const part of split.parts){
+    const media=await probeVideoFile(part.outputPath);
+    assert.ok(media.hasVideo && media.audioStreams.length && Math.abs(media.durationSec-part.durationSec)<0.5);
+    const frame=execFileSync('ffmpeg',['-v','error','-ss',String(part.partIndex===1?2:3),'-i',part.outputPath,'-frames:v','1','-vf','scale=320:180','-pix_fmt','gray','-f','rawvideo','-']);
+    assert.ok(frame.some(value=>value>80),'missing visible subtitles on black frame');
+  }
+});
+
+import {ProjectStore} from '../src/projects/store';
+import {contextFor, Library} from '../src/localization/library';
+import {readWaveform} from '../src/engine/waveform';
+const {buildVoiceoverWavTrack,mixVoiceoverWithSfx} = require('../src/engine/subBurner');
+const {validateAudioSegments,analyzeWavClipping} = require('../src/engine/qualityControl');
+
+test('Optional SQLite migration preserves live and previous revisions without changing JSON',()=>{
+  const dir=path.join(root,'projects-v5');
+  const store=new ProjectStore(dir);
+  const project=store.create({title:'First',format:'txt',settings:{},knowledge:[],segments:[],chapters:[]});
+  const second=store.change(project.id,1,p=>{p.title='Second'});
+  const file=path.join(dir,project.id+'.json');
+  const original=fs.readFileSync(file);
+  assert.equal(store.migrateToSqlite(),1);
+  assert.throws(()=>store.migrateToSqlite(),/already exist/);
+  assert.deepEqual(store.read(project.id),second);
+  assert.equal(store.read(project.id,true).title,'First');
+  store.change(project.id,2,p=>{p.title='Third'});
+  store.close();
+  const reopened=new ProjectStore(dir);
+  assert.equal(reopened.read(project.id).title,'Third');
+  assert.throws(()=>reopened.change(project.id,2,()=>{}),/changed/);
+  assert.equal(reopened.recover(project.id).title,'Second (recovered)');
+  assert.deepEqual(fs.readFileSync(file),original);
+  reopened.close();
+});
+
+test('Series recall ranks only eligible memories and excludes future episodes and same-job edits',()=>{
+  const lib=new Library(path.join(root,'series-v5'));
+  let s=lib.change({action:'profile',title:'Test',episodeId:'1'});
+  for(const episodeId of ['2','3']) s=lib.change({action:'profile',title:'Test',id:s.id,revision:s.revision,episodeId});
+  const cue={text:'快走',subtitleId:4,humanApproved:true};
+  for(const [id,episodeId,translatedText] of [['later','3','FUTURE'],['now','2','CURRENT'],['past','1','ឆាប់ទៅ!']]){
+    lib.remember({id,episodeId,seriesId:s.id,glossaryVersion:s.version},{...cue,translatedText});
+  }
+  const context=contextFor(lib.get(s.id),'2',[{text:cue.text}],'now');
+  assert.match(context,/ឆាប់ទៅ/);
+  assert.doesNotMatch(context,/FUTURE|CURRENT/);
+});
+
+test('Check quantities without penalizing Khmer digits or editing the line',()=>{
+  const cue={index:42,text:'第１２层',translatedText:'ជាន់ទី១២',startMs:0,endMs:2200};
+  const check = c=>runFullQualityControl([c]).issues.filter(i=>i.category==='quantity');
+  assert.equal(check(cue).length,0);
+  assert.equal(check({...cue,translatedText:'ជាន់ទី២១'})[0].severity,'warning');
+});
+
+test('Dubbing checks missing speech, placement, signal, waveform and mixed PCM',async()=>{
+  const mp3=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=700:duration=0.4','-f','mp3','pipe:1']);
+  const voice=path.join(root,'voice-v5.wav');
+  const mix=path.join(root,'mix-v5.wav');
+  const cues=[{index:1,text:'快走',translatedText:'ឆាប់ទៅ!',startMs:100,endMs:800},
+    {index:2,text:'[雷声]',startMs:820,endMs:990},
+    {index:3,text:'你好',translatedText:'សួស្តី',startMs:1100,endMs:1800}];
+  await assert.rejects(buildVoiceoverWavTrack(cues,2000,voice,async(_,lang,c)=>c.index===3?null:mp3),/subtitle #3/);
+  const placements=[];
+  await buildVoiceoverWavTrack(cues,2000,voice,async()=>mp3,'km',()=>{},placements);
+  assert.deepEqual(placements.map(p=>p.cueIndex),[0,2]);
+  assert.ok(validateAudioSegments(cues,placements,{minGapMs:45,requireAllSegments:true,durationMs:2000}).passed);
+  assert.ok(!validateAudioSegments(cues,placements,{durationMs:1000}).passed);
+  assert.ok(!validateAudioSegments(cues,[placements[0],{...placements[1],placedStartMs:placements[0].placedEndMs+10}],{minGapMs:45}).passed);
+  await mixVoiceoverWithSfx(voice,voice,mix);
+  for(const file of [voice,mix]){
+    const audio=analyzeWavClipping(file);
+    assert.ok(audio.passed && audio.peakRatio>0 && audio.clippedSamples===0);
+  }
+  const peaks=await readWaveform(voice);
+  assert.equal(peaks.length,20);
+  assert.ok(peaks.some(p=>p>0));
+});

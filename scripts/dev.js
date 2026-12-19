@@ -78,9 +78,11 @@ function isProjectDevProcess(procInfo, repoRoot = rootDir) {
     Boolean(cwd) &&
     (path.resolve(cwd) === resolvedRoot ||
       path.resolve(cwd).startsWith(`${resolvedRoot}${path.sep}`));
-  const argsInRepo = args.includes(resolvedRoot);
+  // A sibling checkout such as gemini-router-backup shares the prefix.
+  // Require an exact path boundary and prefer the listener's known cwd.
+  const argsInRepo = !cwd && args.includes(resolvedRoot + path.sep);
   const looksLikeRepoServer =
-    /src\/main\.ts|next\s+dev|next-server|gemini-router/i.test(args);
+    /src[\\/]main\.ts\b|next\s+dev\b|next-server\b/i.test(args);
 
   return (cwdInRepo && looksLikeRepoServer) || (argsInRepo && looksLikeRepoServer);
 }

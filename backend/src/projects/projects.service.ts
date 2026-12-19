@@ -63,6 +63,7 @@ export class ProjectsService implements OnModuleInit {
   readonly store = new ProjectStore();
   private live = new Map<string, AbortController>();
   constructor(private workforce: WorkforceService) {}
+  onModuleDestroy() { this.store.close(); }
   onModuleInit() {
     for (const id of this.store.ids()) {
       try {

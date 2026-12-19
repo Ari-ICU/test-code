@@ -518,7 +518,15 @@ function readingUnits(text) {
   return count;
 }
 
+// Compare digit groups without treating Khmer or full-width digits as changes.
+// Written-out numbers are ambiguous, so callers surface differences for review.
+function numericTokens(value) {
+  return (String(value || '').normalize('NFKC').replace(/[០-៩]/g, d => String(d.charCodeAt(0) - 0x17e0))
+    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1').match(/\d+(?:\.\d+)?/g) || []).sort().join(',');
+}
+
 module.exports = {
+  numericTokens,
   readingUnits,
   KHMER_CHAR_RE,
   KHMER_LETTER_RE,

@@ -9,6 +9,8 @@ export interface StudioCue {
   locked?: boolean;
   humanApproved?: boolean;
   originalTranslation?: string;
+  geminiSuggestion?: string;
+  chatgptSuggestion?: string;
   characterId?: string;
   dubbingText?: string;
   revisionHistory?: {agent:string;text:string;timestamp:string;reason?:string}[];

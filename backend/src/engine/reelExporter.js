@@ -423,18 +423,17 @@ function ensureReelOverlayBinary() {
 async function probeMediaInfo(inputPath) {
   const { stdout } = await execFileAsync('ffprobe', [
     '-v', 'error',
-    '-select_streams', 'v:0',
-    '-show_entries', 'stream=width,height,duration',
+    '-show_entries', 'stream=codec_type,width,height,duration',
     '-show_entries', 'format=duration',
     '-of', 'json',
     inputPath
   ]);
   const info = JSON.parse(stdout || '{}');
-  const stream = info.streams?.[0] || {};
+  const stream = info.streams?.find(s => s.codec_type === 'video') || {};
   const width = Number(stream.width) || 1920;
   const height = Number(stream.height) || 1080;
   const durationSec = Number(info.format?.duration) || Number(stream.duration) || 0;
-  return { width, height, durationSec };
+  return { width, height, durationSec, hasAudio: info.streams?.some(s => s.codec_type === 'audio') };
 }
 
 /**
@@ -499,14 +498,10 @@ async function exportVerticalReel(inputPath, outputPath, options = {}) {
   onProgress(2, 'Inspecting video dimensions & duration...');
 
   const media = await probeMediaInfo(inputPath);
-  const startSec = Math.min(
-    Math.max(0, parseTimestampToSeconds(options.startTime ?? options.startSec ?? 0)),
-    Math.max(0, media.durationSec - 3)
-  );
-  const requestedDur = Number(options.durationSec) || 75;
-  const durationSec = media.durationSec > 0
-    ? Math.max(3, Math.min(requestedDur, media.durationSec - startSec))
-    : requestedDur;
+  const startSec = Math.max(0, parseTimestampToSeconds(options.startTime ?? options.startSec ?? 0));
+  if (media.durationSec <= startSec) throw new Error('Clip starts outside the video');
+  const durationSec = Math.min(Number(options.durationSec) || 75, media.durationSec - startSec);
+  if (durationSec <= 0) throw new Error('Invalid clip duration');
 
   const badge = options.badge ?? 'រឿងគំនូរជីវចលចិន';
   const title = options.title ?? 'ឈុតប្រយុទ្ធពិសេស!';
@@ -623,9 +618,9 @@ async function exportVerticalReel(inputPath, outputPath, options = {}) {
       `[0:v]${fgCropFilter}[fg];` +
       `[bg][fg]overlay=(W-w)/2:(H-h)/2[v1]`;
 
-    const filterComplex = overlayPngPath && fs.existsSync(overlayPngPath)
-      ? `${bgFilter};[v1][1:v]overlay=0:0,fade=t=out:st=${fadeStart}:d=0.7[vout];[0:a]afade=t=out:st=${fadeStart}:d=0.7[aout]`
-      : `${bgFilter};[v1]fade=t=out:st=${fadeStart}:d=0.7[vout];[0:a]afade=t=out:st=${fadeStart}:d=0.7[aout]`;
+    const overlay = overlayPngPath && fs.existsSync(overlayPngPath) ? '[1:v]overlay=0:0,' : '';
+    const audio = effMedia.hasAudio ? `;[0:a]afade=t=out:st=${fadeStart}:d=0.7[aout]` : '';
+    const filterComplex = `${bgFilter};[v1]${overlay}fade=t=out:st=${fadeStart}:d=0.7[vout]${audio}`;
 
     const buildArgs = (videoCodecArgs) => {
       const a = ['-y', '-ss', String(effectiveStartSec), '-t', String(durationSec), '-i', effectiveInputPath];
@@ -635,7 +630,7 @@ async function exportVerticalReel(inputPath, outputPath, options = {}) {
       a.push(
         '-filter_complex', filterComplex,
         '-map', '[vout]',
-        '-map', '[aout]?',
+        ...(effMedia.hasAudio ? ['-map', '[aout]'] : []),
         ...videoCodecArgs,
         '-pix_fmt', 'yuv420p',
         '-r', '30',
@@ -766,7 +761,7 @@ async function exportHorizontalPart(inputPath, outputPath, options = {}) {
   }
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const startSec = Math.max(0, parseTimestampToSeconds(options.startSec ?? 0));
-  const durationSec = Math.max(2, Number(options.durationSec) || 60);
+  const durationSec = Math.max(0.1, Number(options.durationSec) || 60);
   const wantVoiceover = Boolean(options.voiceover) && typeof options.synthesizeTts === 'function';
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });

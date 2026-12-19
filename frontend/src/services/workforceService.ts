@@ -32,12 +32,22 @@ export const workforceService = {
     });
   },
 
-  runJobAction<T = any>(
+  async runJobAction<T = any>(
     jobId: string,
     action: string,
     body: Record<string, unknown> = {}
   ) {
-    return apiRequest<T>(`/api/workforce/jobs/${encodeURIComponent(jobId)}/${action}`, {
+    const root = `/api/workforce/jobs/${encodeURIComponent(jobId)}`;
+    if (['start', 'review', 'retry'].includes(action)) {
+      const {runId} = await apiRequest<{runId: string}>(root + '/runs/' + action, {method:'POST', body});
+      for (;;) {
+        const run = await apiRequest<{status:string; message?:string}>(root + '/runs/' + runId, {cache:'no-store'});
+        if (run.status === 'error') throw new Error(run.message || 'Review interrupted');
+        if (run.status === 'finished') return run as T;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+    }
+    return apiRequest<T>(root + '/' + action, {
       method: 'POST',
       body
     });
@@ -45,7 +55,7 @@ export const workforceService = {
 
   reviewTimestampProposal<T = any>(jobId: string, proposalId: string, decision: 'approve' | 'reject') {
     return apiRequest<T>(
-      `/api/workforce/jobs/${encodeURIComponent(jobId)}/timestamps/${encodeURIComponent(proposalId)}/${decision}`,
+      `/api/workforce/jobs/${encodeURIComponent(jobId)}/proposals/${encodeURIComponent(proposalId)}/${decision}`,
       { method: 'POST', body: {} }
     );
   }

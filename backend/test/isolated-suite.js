@@ -4,12 +4,12 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const suites = {
-  tabs: 'test_account_tabs.ts', studio: 'test_studio_v2.ts', parser: 'test_parser.js', chatgpt: 'workforce-chatgpt.test.js',
+  dialogue: 'dialogue.test.js', tabs: 'test_account_tabs.ts', studio: 'test_studio_v2.ts', parser: 'test_parser.js', chatgpt: 'workforce-chatgpt.test.js',
   'status-sync': 'workforce-status-sync.test.js', qa: 'test_security_and_qa.ts',
   phase1: 'test_phase1_security.ts', phase2: 'test_phase2_cue_validation.ts',
   phase4: 'test_phase4_router_ws_chatgpt.ts', phase6: 'test_phase6_low_priority.ts',
   workforce: 'test_workforce.ts', detection: 'test_account_detection.ts', recovery: 'test_recovery_v3.ts',
-  v3: 'test_studio_v3.ts', universal: 'test_universal.ts', v4:'test_v4.ts'
+  v3: 'test_studio_v3.ts', universal: 'test_universal.ts', v4:'test_v4.ts', v5:'test_v5.ts'
 };
 const requested = process.argv.slice(2).map(key => key === 'v2' ? 'studio' : key);
 if (requested.some(key => !Object.hasOwn(suites,key))) throw Error('Unknown test suite');

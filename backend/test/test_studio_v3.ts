@@ -57,7 +57,14 @@ test('one Gemini task per key, partial output fails closed and manual recovery r
   assert.equal(await ctrl.refreshAuthStatus(),false);
   assert.equal(await ctrl.refreshAuthStatus(true),true);
   ctrl.page.evaluate=async()=>({totalContainers:1,extractedText:'this incomplete answer is long enough to fool a length check',isStopVisible:true});
-  await assert.rejects(ctrl._waitForResponseComplete(0,8),/Timed out/);
+  const now = Date.now;
+  let elapsed = 0;
+  try {
+    Date.now = () => elapsed;
+    ctrl.page.waitForTimeout = async ms => { elapsed += ms; };
+    await assert.rejects(ctrl._waitForResponseComplete(0,2000),/Timed out/);
+    assert.ok(elapsed >= 92000 && elapsed < 95000);
+  } finally { Date.now = now; }
 });
 
 test('Khmer graphemes, protected text, serialization, and independent dubbing adaptation',()=>{

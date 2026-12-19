@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execFileSync, spawn } = require('child_process');
-const { cleanTranslatedSubtitleText } = require('./khmerUtils');
+const { cleanTranslatedSubtitleText, isSoundEffectCue } = require('./khmerUtils');
+const { validateAudioSegments, analyzeWavClipping } = require('./qualityControl');
 const { extractCleanSfxTrack } = require('./vocalRemover');
 
 const MODELS_DIR = path.resolve(__dirname, '..', '..', 'data', 'models');
@@ -415,6 +416,7 @@ async function decodeMp3ToFittedPcm(mp3Buf, availableSec, sampleRate = 24000, op
     );
   }
 
+  options.onSpeed?.(trimmedDurSec * sampleRate * 2 / Math.max(1, pcm.length));
   return applyPcmEdgeFade(pcm, sampleRate);
 }
 
@@ -486,7 +488,7 @@ async function buildVoiceoverWavTrack(
       const i = nextIdx++;
       const cue = sortedCues[i];
       const speechText = cleanSpeechForTts(cue.dubbingText || cue.translatedText || cue.text);
-      if (!speechText) {
+      if (!speechText || cue.soundEffect || isSoundEffectCue(cue.text)) {
         completed++;
         continue;
       }
@@ -508,12 +510,15 @@ async function buildVoiceoverWavTrack(
       try {
         const mp3Buf = await synthesizeTts(speechText, targetLang, cue);
         if (mp3Buf && mp3Buf.length > 0) {
+          let speedRatio = 1;
           const pcm = await decodeMp3ToFittedPcm(mp3Buf, availableSec, sampleRate, {
+            onSpeed: speed => { speedRatio = speed; },
             naturalSec,
             allowSlowdown: true
           });
-          if (pcm.length >= 4) {
-            cuePcms[i] = { cueIndex: i, startMs: targetStartMs, origStartMs: cue.startMs, pcm };
+          if (pcm.length >= 4 && pcm.some((_, offset) =>
+            offset % 2 === 0 && Math.abs(pcm.readInt16LE(offset)) > 32)) {
+            cuePcms[i] = { cueIndex: i, speedRatio, startMs: targetStartMs, origStartMs: cue.startMs, pcm };
           }
         }
       } catch (_) {}
@@ -528,8 +533,12 @@ async function buildVoiceoverWavTrack(
   const workers = Array.from({ length: Math.min(8, sortedCues.length) }, () => worker());
   await Promise.all(workers);
 
-  const hasAnyAudio = cuePcms.some(Boolean);
-  if (!hasAnyAudio) return null;
+  const placements = [];
+  const missing = sortedCues.filter((cue, i) =>
+    !cuePcms[i] && !cue.soundEffect && !isSoundEffectCue(cue.text) && (cue.translatedText || cue.text)?.trim());
+  if (missing.length) throw new Error('Missing or silent dubbed audio for subtitle #' +
+    missing.slice(0, 8).map(c => c.subtitleId ?? c.index).join(', #'));
+  if (!cuePcms.some(Boolean)) return null;
 
   const fd = fs.openSync(wavPath, 'w');
   const minGapSamples = Math.round(0.045 * sampleRate); // 45ms clean separation between speakers
@@ -572,16 +581,18 @@ async function buildVoiceoverWavTrack(
       fs.writeSync(fd, item.pcm, 0, item.pcm.length);
       cursorSample += Math.floor(item.pcm.length / 2);
       const placedEndMs = Math.round((cursorSample / sampleRate) * 1000);
-      if (Array.isArray(outPlacements)) {
-        outPlacements.push({
-          cueIndex: item.cueIndex,
-          origStartMs: item.origStartMs,
-          placedStartMs,
-          placedEndMs,
-          driftMs: placedStartMs - item.origStartMs
-        });
-      }
+      placements.push({
+        cueIndex: item.cueIndex,
+        origStartMs: item.origStartMs,
+        placedStartMs, placedEndMs, speedRatio: item.speedRatio,
+        driftMs: placedStartMs - item.origStartMs
+      });
     }
+
+    const qa = validateAudioSegments(sortedCues, placements, {requireAllSegments: true, durationMs, minGapMs: 45});
+    if (!qa.passed) throw new Error(qa.issues.filter(i => i.severity === 'error').slice(0, 3).map(i => i.message).join(' · '));
+    if (qa.issues.length) onProgress(16, qa.issues[0].message);
+    if (Array.isArray(outPlacements)) placements.forEach(p => outPlacements.push(p));
 
     const totalSamples = Math.max(cursorSample, Math.ceil((durationMs / 1000) * sampleRate));
     if (totalSamples > cursorSample) {
@@ -599,7 +610,14 @@ async function buildVoiceoverWavTrack(
     fs.closeSync(fd);
   }
 
+  verifyDubbedWav(wavPath);
   return wavPath;
+}
+
+function verifyDubbedWav(file) {
+  const check = analyzeWavClipping(file);
+  if (!check.checked || !check.readable || !check.passed || !check.peakRatio)
+    throw new Error('Dubbed WAV failed audio checks. Check missing speech, silence or clipping.');
 }
 
 function runFfmpegAsync(args) {
@@ -873,6 +891,8 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
       startMs: Math.max(0, Math.round(c.startMs ?? 0)),
       endMs: Math.round(c.endMs ?? 0),
       text: c.humanApproved || c.locked ? c.translatedText : cleanTranslatedSubtitleText(c.translatedText || c.text || '', 'km'),
+      subtitleId: c.originalId ?? c.subtitleId ?? c.index ?? idx + 1,
+      soundEffect: isSoundEffectCue(c.text),
       dubbingText: c.dubbingText,
       speakerId: c.speakerId,
       emotion: c.emotion,
@@ -927,6 +947,13 @@ async function burnSubtitlesIntoVideo(videoPath, cues, outputVideoPath, options 
       finalAudioPath = voiceoverWavPath;
     } else if (sfxAudioPath) {
       finalAudioPath = sfxAudioPath;
+    }
+
+    if (voiceoverWavPath && finalAudioPath !== voiceoverWavPath) verifyDubbedWav(finalAudioPath);
+    if (voiceoverWavPath && sfxAudioPath) {
+      let mode;
+      try { mode = JSON.parse(fs.readFileSync(sfxAudioPath + '.meta.json', 'utf8')).mode; } catch {}
+      onProgress(17, 'Dub checked · ' + (mode === 'dsp_vad' ? 'DSP with voice or subtitle timing' : mode || 'provided SFX'));
     }
 
     let concatPath = null;

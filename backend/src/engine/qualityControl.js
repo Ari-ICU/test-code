@@ -14,7 +14,7 @@
 const fs = require('fs');
 const { formatMsToSrtTime, resolveStableSubtitleId } = require('./subtitleParser');
 const {
-  readingUnits,
+  readingUnits, numericTokens,
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
   isLikelyOcrNoiseSegment,
@@ -264,12 +264,17 @@ function validateAudioSegments(cues, dubbedPlacements, options = {}) {
       });
     }
 
-    if (i > 0 && Number.isFinite(startMs) && startMs < Number(placements[i - 1].placedEndMs)) {
+    if (options.durationMs > 0 && endMs > options.durationMs) {
+      issues.push({category:'audio_sync', severity:'error', cueIndex:cueIdx+1,
+        message:'Speech extends past the video at cue #' + (list[cueIdx]?.subtitleId ?? cueIdx+1) + '. Shorten the dubbing text.'});
+    }
+    const minGap = Number(options.minGapMs) || 0;
+    if (i > 0 && Number.isFinite(startMs) && startMs < Number(placements[i - 1].placedEndMs) + minGap) {
       issues.push({
         category: 'audio_sync',
         severity: 'error',
         cueIndex: cueIdx + 1,
-        message: `Dubbed audio overlap detected at cue #${cueIdx + 1}`
+        message: `Dubbed audio overlap or insufficient separation at cue #${cueIdx + 1}`
       });
     }
 
@@ -299,7 +304,7 @@ function validateAudioSegments(cues, dubbedPlacements, options = {}) {
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
       const text = String(c.translatedText || c.text || '').trim();
-      if (!text || isSoundEffectCue(c.text)) continue;
+      if (!text || c.soundEffect || isSoundEffectCue(c.text)) continue;
       if (!placedIndices.has(i)) {
         missingCount++;
         issues.push({
@@ -374,6 +379,10 @@ function runFullQualityControl(cues, options = {}) {
         cueIndex: idx,
         message: `Cue #${idx} translation issue: ${chk.reasons.join(', ')}`
       });
+    }
+    if (targetLang === 'km' && c.translatedText && numericTokens(c.text) !== numericTokens(c.translatedText)) {
+      issues.push({category:'quantity', severity:'warning', cueIndex:idx,
+        message:'Check Chinese and Khmer quantities and units at subtitle #' + idx});
     }
     // Flag extreme length anomalies (hallucinated paragraph or severely truncated translation)
     const srcLen = normalizeForDup(c.text).length;

@@ -1,4 +1,5 @@
 'use client';
+import {ChangedText} from './ReviewChanges';
 
 import { studyCue, pronunciation, searchReading } from './pronunciation';
 import React, { useMemo, useState } from 'react';
@@ -342,6 +343,8 @@ export function StudioSubtitleEditor({
                 <details className="text-[11px] text-zinc-400">
                   <summary className="cursor-pointer">History &amp; dubbing</summary>
                   <p className="my-2">First draft · {cue.originalTranslation || cue.translatedText}</p>
+                  {cue.geminiSuggestion && <p className="mb-2">Gemini · <ChangedText draft={cue.originalTranslation || ''} text={cue.geminiSuggestion}/></p>}
+                  {cue.chatgptSuggestion && <p className="mb-2">ChatGPT · <ChangedText draft={cue.geminiSuggestion || cue.originalTranslation || ''} text={cue.chatgptSuggestion}/></p>}
                   {cue.revisionHistory?.map((r,i)=><div key={i} className="my-2 border-t border-zinc-700 pt-2">
                     <span>{r.agent} · {new Date(r.timestamp).toLocaleString()}</span>
                     <p className="text-zinc-200">{r.text}</p>{r.reason}

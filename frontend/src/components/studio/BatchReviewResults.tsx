@@ -95,3 +95,7 @@ export function BatchReviewResults({ batch }: { batch: Batch }) {
     </div>
   );
 }
+
+export function canResumeBatch(batch: Batch & {pendingRecheck?:boolean}) {
+  return !!batch.pendingRecheck || ['waiting','translating','translation_completed','reviewing','rechecking','failed'].includes(batchStatus(batch));
+}

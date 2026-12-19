@@ -1,12 +1,8 @@
 import { Project, Segment } from './store';
 import { relevant, settings } from './knowledge';
 const { detect } = require('./intelligence');
-const { conflictsWithSource, readingUnits, isLikelyOcrNoiseSegment } = require('../engine/khmerUtils');
+const { conflictsWithSource, readingUnits, isLikelyOcrNoiseSegment, numericTokens } = require('../engine/khmerUtils');
 
-const numbers = (s: string) =>
-  (s.replace(/[០-៩]/g, (n) => String(n.charCodeAt(0) - 0x17e0)).match(/\d+(?:\.\d+)?/g) || [])
-    .sort()
-    .join(',');
 export function blockers(text: string, source = '') {
   const errors: string[] = [];
   if (conflictsWithSource(source, text)) errors.push('Khmer meaning conflicts with the Chinese source');
@@ -45,7 +41,7 @@ export function quality(p: Project) {
       if (isLikelyOcrNoiseSegment(s.source)) warnings.push('Possible OCR noise');
     }
     if (s.target) {
-      if (numbers(s.source) !== numbers(s.target)) warnings.push('Check quantities');
+      if (numericTokens(s.source) !== numericTokens(s.target)) warnings.push('Check quantities');
       if (/[A-Za-z]{2,}|[\p{Script=Thai}\p{Script=Hangul}\p{Script=Hiragana}]/u.test(s.target))
         warnings.push('Check language mixing');
       const before = used.get(s.target);

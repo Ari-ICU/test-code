@@ -1,6 +1,7 @@
 'use client';
 
-import { BatchReviewResults, batchStatus, getBatchBadge } from '@/components/studio/BatchReviewResults';
+import { ChangedText } from '@/components/studio/ReviewChanges';
+import { BatchReviewResults, batchStatus, canResumeBatch, getBatchBadge } from '@/components/studio/BatchReviewResults';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import GeminiAccountCard from '@/components/studio/GeminiAccountCard';
@@ -257,10 +258,8 @@ export default function WorkforcePage() {
   const selectedJobMeta = useMemo(() => jobs.find((j) => j.id === selectedJobId), [jobs, selectedJobId]);
   const cuesCount = selectedJobMeta?.cues?.length || 0;
 
-  const isRunning =
-    translator?.status === 'WORKING' ||
-    reviewer?.status === 'REVIEWING' ||
-    jobState?.approvalStatus === 'in_progress';
+  const isRunning = snapshot?.runtime?.activeIds.includes(selectedJobId) ??
+    (translator?.status === 'WORKING' || reviewer?.status === 'REVIEWING' || jobState?.approvalStatus === 'in_progress');
 
   const translatorReady =
     translator?.derivedStatus === 'READY' || translator?.derivedStatus === 'BUSY';
@@ -274,8 +273,14 @@ export default function WorkforcePage() {
 
   const allDiscoveredModels = detection?.models?.discovered || [];
   const selectableModels = detection?.models?.verifiedSelectable || snapshot?.discoveredModels || [];
-  const approvedBatches = (jobState?.batches || []).filter((b) => status === 'approved' || status === 'ai_corrected').length;
+  const [unresolvedOnly, setUnresolvedOnly] = useState(false);
+  const findings = (jobState?.translationFindings || []).filter(f => !unresolvedOnly || (!f.humanApproved && !f.reverted));
+  const approvedBatches = (jobState?.batches || []).filter(b => ['approved','ai_corrected'].includes(batchStatus(b))).length;
 
+  const completed = jobState?.batches.filter(b => b.geminiReview?.status === 'completed' &&
+    ['completed','skipped'].includes(b.chatgptReview?.status || '')).length || 0;
+  const elapsed = Date.now() - Date.parse(jobState?.startedAt || '');
+  const remaining = (jobState?.batches.length || 0) - completed;
   const reviewerModelAccessStatus: AccessStatusValue | null = useMemo(() => {
     if (!reviewer?.actualModel) return 'UNAVAILABLE';
     const match = allDiscoveredModels.find(
@@ -336,6 +341,9 @@ export default function WorkforcePage() {
               <span className="text-zinc-500">· {formatShortTime(snapshot.lastVerifiedAt)}</span>
             )}
           </span>
+          {snapshot?.runtime && <span className="text-xs text-zinc-400">
+            Backend {snapshot.runtime.rssMiB} MiB · {snapshot.runtime.queuedJobs} queued
+          </span>}
           <button
             type="button"
             onClick={handleDiagnosticRefresh}
@@ -362,6 +370,13 @@ export default function WorkforcePage() {
                 </span>
               )}
             </h1>
+            {!!jobState?.batches?.length && <div className="mt-1 flex items-center gap-2 text-xs text-teal-200" role="status">
+              <progress aria-label="Reviewed batches" className="h-1.5 w-24 accent-teal-400" max={jobState.batches.length} value={completed}/>
+              {completed}/{jobState.batches.length} reviewed
+              {isRunning && completed > 0 && elapsed >= 10000 && remaining > 0 && !jobState.resuming &&
+                <span className="text-zinc-400">· {(completed*60000/elapsed).toFixed(1)} batches/min · about {Math.ceil(remaining*elapsed/completed/60000)} min left</span>}
+            </div>}
+            {!isRunning && jobState?.warnings?.map(w=><p key={w} className="mt-1 text-xs text-amber-300">{w}</p>)}
             <p className="text-xs text-zinc-400 mt-0.5">
               Gemini translation, semantic review and final Khmer QA.{' '}
               <Link className="text-teal-300 hover:underline" href="/accounts#chatgpt">Manage ChatGPT profiles →</Link>
@@ -409,11 +424,11 @@ export default function WorkforcePage() {
                 <button
                   type="button"
                   onClick={() => handleJobAction('retry', {})}
-                  disabled={busy || !jobState?.batches.some(b => batchStatus(b) === 'failed')}
+                  disabled={busy || !jobState?.batches.some(canResumeBatch)}
                   className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-[#1c202a] hover:bg-[#252a37] border border-[#2d3343] text-zinc-300 text-xs disabled:opacity-40 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Retry Failed
+                  Resume unfinished
                 </button>
               </>
             ) : (
@@ -587,12 +602,16 @@ export default function WorkforcePage() {
 
             {activeTab === 'translation_qa' && (
               <div role="region" aria-label="Translation QA" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
-                {jobState?.translationFindings?.length ? (
-                  jobState.translationFindings.map((f: any) => (
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
+                  <input type="checkbox" checked={unresolvedOnly} onChange={e=>setUnresolvedOnly(e.target.checked)}/>
+                  Unresolved only · {findings.length} shown
+                </label>
+                {findings.length ? (
+                  findings.map((f) => (
                     <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-2 text-xs">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-amber-300">Cue #{f.cueIndex + 1}</span>
+                          <span className="font-mono text-amber-300">Cue #{f.subtitleId ?? f.cueIndex + 1}</span>
                           {f.agent && (
                             <span
                               className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
@@ -601,7 +620,7 @@ export default function WorkforcePage() {
                                   : 'bg-purple-500/15 text-purple-300 border-purple-500/35'
                               }`}
                             >
-                              {f.agent === 'chatgpt_reviewer' ? 'ChatGPT Final QA' : 'Gemini Pro QA'}
+                              {f.agent === 'chatgpt_reviewer' ? 'ChatGPT Final QA' : f.agent === 'deterministic_qa' ? 'Automated QA' : 'Gemini Pro QA'}
                             </span>
                           )}
                         </div>
@@ -626,6 +645,7 @@ export default function WorkforcePage() {
                         </span>
                       </div>
                       <div className="text-zinc-400">{f.message}</div>
+                      <p lang="zh" className="text-zinc-300">{f.originalChinese}</p>
                       {f.originalKhmer && f.suggestedKhmer && f.originalKhmer !== f.suggestedKhmer && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                           <div className="rounded bg-[#0d0f15] border border-[#222634] px-2.5 py-1.5">
@@ -634,7 +654,7 @@ export default function WorkforcePage() {
                           </div>
                           <div className="rounded bg-[#0e1318] border border-emerald-500/25 px-2.5 py-1.5">
                             <span className="text-[10px] text-emerald-400/80 block mb-0.5">Suggested Correction</span>
-                            <div className="font-khmer text-zinc-100">{f.suggestedKhmer}</div>
+                            <div className="font-khmer text-zinc-100"><ChangedText text={f.suggestedKhmer} draft={f.originalKhmer}/></div>
                           </div>
                         </div>
                       )}
@@ -646,7 +666,7 @@ export default function WorkforcePage() {
                       <div className="flex items-center gap-2 pt-0.5">
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || isRunning || f.humanApproved || f.reverted}
                           onClick={() => handleJobAction(`findings/${f.id}/approve`)}
                           className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-medium disabled:opacity-50"
                         >
@@ -654,7 +674,7 @@ export default function WorkforcePage() {
                         </button>
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || isRunning || f.humanApproved || f.reverted}
                           onClick={() => handleJobAction(`findings/${f.id}/revert`)}
                           className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-600/50 text-zinc-300 text-[11px] font-medium disabled:opacity-50"
                         >
@@ -664,18 +684,19 @@ export default function WorkforcePage() {
                     </div>
                   ))
                 ) : (
-                  <div className="py-10 text-center text-xs text-zinc-500">No translation QA findings recorded yet.</div>
+                  <div className="py-10 text-center text-xs text-zinc-500">No matching QA findings.</div>
                 )}
               </div>
             )}
 
             {activeTab === 'timestamp_qa' && (
               <div role="region" aria-label="Timing QA" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
+                {jobState?.timestampIssues?.map((issue,i)=><p key={i} className={issue.severity==='error'?'text-xs text-red-300':'text-xs text-amber-200'}>{issue.message}</p>)}
                 {jobState?.timestampProposals?.length ? (
                   jobState.timestampProposals.map((p) => (
                     <div key={p.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-1.5 text-xs">
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-purple-300">Cue #{p.cueIndex + 1} Timing Proposal</span>
+                        <span className="font-mono text-purple-300">Cue #{p.subtitleId ?? p.cueIndex + 1} Timing Proposal</span>
                         <span className="capitalize text-zinc-400">{p.status}</span>
                       </div>
                       <div className="font-mono text-zinc-200">
@@ -687,6 +708,7 @@ export default function WorkforcePage() {
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="button"
+                            disabled={busy || isRunning}
                             onClick={() => handleJobAction(`proposals/${p.id}/approve`)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[11px]"
                           >
@@ -695,6 +717,7 @@ export default function WorkforcePage() {
                           </button>
                           <button
                             type="button"
+                            disabled={busy || isRunning}
                             onClick={() => handleJobAction(`proposals/${p.id}/reject`)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-700/40 hover:bg-zinc-700/60 border border-zinc-600/50 text-zinc-300 text-[11px]"
                           >

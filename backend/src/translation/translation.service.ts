@@ -466,16 +466,26 @@ export class TranslationService {
     return series;
   }
 
+  private readonly reviewSeries = new WeakMap<object, ReturnType<Library['get']>>();
+
+  beginReviewContext(job: any) {
+    if (job.seriesId) this.reviewSeries.set(job, this.library.get(job.seriesId));
+  }
+
+  endReviewContext(job: any) {
+    this.reviewSeries.delete(job);
+  }
+
   localizationContext(job: any, cues: any[] = []) {
     if (!job.seriesId) return job.movieContext || '';
-    return [job.movieContext,contextFor(this.library.get(job.seriesId),job.episodeId,cues)].filter(Boolean).join('\n');
+    return [job.movieContext,contextFor(this.reviewSeries.get(job) || this.library.get(job.seriesId),job.episodeId,cues,job.id)].filter(Boolean).join('\n');
   }
 
   private translationOptions(job: any) {
     const series = job.seriesId ? this.library.get(job.seriesId) : null;
     return {
       movieContext: this.localizationContext(job),
-      batchContext: series ? (cues: any[]) => [job.movieContext,contextFor(series,job.episodeId,cues)].join('\n') : undefined,
+      batchContext: series ? (cues: any[]) => [job.movieContext,contextFor(series,job.episodeId,cues,job.id)].join('\n') : undefined,
       resolveGlossary: (raw: string) => this.library.suggest(job,raw)
     };
   }
@@ -1732,7 +1742,7 @@ export class TranslationService {
   async muxVideo(
     jobId: string,
     format: 'mkv' | 'mp4' = 'mp4',
-    options: { burnSubtitles?: boolean; bilingual?: boolean; voiceover?: boolean; coverHardsubs?: boolean; async?: boolean } = {}
+    options: { burnSubtitles?: boolean; bilingual?: boolean; voiceover?: boolean; coverHardsubs?: boolean; captionStyle?: string; async?: boolean } = {}
   ) {
     const job = this.activeJobs.get(jobId);
     if (!job || job.inputType !== 'video') {
@@ -1762,13 +1772,15 @@ export class TranslationService {
     const bilingual = Boolean(options.bilingual);
     const voiceover = burn && Boolean(options.voiceover);
     const coverHardsubs = burn && Boolean(options.coverHardsubs);
+    const captionStyle = burn && ['clean','box','subtitle'].includes(options.captionStyle) ? options.captionStyle : 'bold';
+    const styleTag = captionStyle === 'bold' ? '' : '_' + captionStyle;
     const baseName = path.basename(job.fileName, path.extname(job.fileName));
     const targetLang = job.targetLanguage || 'km';
     const ext = format === 'mp4' ? '.mp4' : '.mkv';
     const suffix = burn ? (bilingual ? `${targetLang}.bilingual.subtitled` : `${targetLang}.subtitled`) : `${targetLang}.softsub`;
-    const outVideoName = `${baseName}.${job.id}.${job.cuesVersion || 0}.${suffix}${voiceover?'_vo':''}${coverHardsubs?'_cover':''}${ext}`;
+    const outVideoName = `${baseName}.${job.id}.${job.cuesVersion || 0}.${suffix}${styleTag}${voiceover?'_vo':''}${coverHardsubs?'_cover':''}${ext}`;
     const outVideoPath = path.join(this.outputsDir, outVideoName);
-    const cacheKey = `${format}_${burn ? (coverHardsubs ? 'burn_cover' : 'burn') : 'soft'}${bilingual ? '_bi' : ''}${voiceover ? '_vo_cloned_sfx' : ''}`;
+    const cacheKey = `${format}_${burn ? (coverHardsubs ? 'burn_cover' : 'burn') : 'soft'}${bilingual ? '_bi' : ''}${voiceover ? '_vo_cloned_sfx' : ''}${styleTag}`;
     const videoUrl = `/outputs/${encodeURIComponent(outVideoName)}`;
     const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
     const currentCuesVersion = job.cuesVersion || 0;
@@ -1874,7 +1886,7 @@ export class TranslationService {
             await burnSubtitlesIntoVideo(job.filePath, job.cues, outVideoPath, {
               bilingual,
               voiceover,
-              coverHardsubs,
+              coverHardsubs, captionStyle,
               preserveSfx: voiceover,
               sfxAudioPath,
               targetLanguage: targetLang,
@@ -1960,6 +1972,7 @@ export class TranslationService {
     if (key && job.muxedFiles?.[key] && fs.existsSync(job.muxedFiles[key].filePath)) {
       return job.muxedFiles[key];
     }
+    if (key) return null;
     if (job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath)) {
       return {
         filePath: job.outputs.muxedVideoPath,
@@ -2004,6 +2017,15 @@ export class TranslationService {
     return { targetDir: this.outputsDir, isCustom: false };
   }
 
+  private async verifyClip(job: any, version: number, output: string, expected: number, audio: boolean) {
+    const result = await probeVideoFile(output);
+    if ((job.cuesVersion || 0) !== version || this.activeJobs.get(job.id) !== job)
+      throw new ConflictException('Subtitles changed during export. Export the current draft again.');
+    if (!result.hasVideo || !result.durationSec || Math.abs(result.durationSec - expected) > 0.5 ||
+        (audio && !result.audioStreams.length))
+      throw new Error('Clip failed video, audio or duration verification');
+  }
+
   async exportReel(
     jobId: string,
     options: {
@@ -2027,9 +2049,11 @@ export class TranslationService {
     }
     this.assertExportAllowed(jobId);
 
-    // Prefer already burned-in Khmer subtitled MP4 if present; otherwise burn ONLY this clip's Khmer cues automatically!
-    const hasAlreadyBurned = Boolean(job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath));
-    const sourceVideoPath = hasAlreadyBurned ? job.outputs.muxedVideoPath : job.filePath;
+    // Always render the current cues once. The last mux could be softsub,
+    // bilingual, dubbed, or cropped differently from this clip.
+    const sourceVideoPath = job.filePath;
+    const version = job.cuesVersion || 0;
+    const exportId = crypto.randomUUID();
     if (!sourceVideoPath || !fs.existsSync(sourceVideoPath)) {
       throw new Error('Source video file not found on disk');
     }
@@ -2038,14 +2062,17 @@ export class TranslationService {
       .basename(job.fileName, path.extname(job.fileName))
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, 48);
+    const original = await probeVideoFile(sourceVideoPath);
     const startSec = parseTimestampToSeconds(options.startTime ?? 0);
+    if (!original.durationSec || startSec < 0 || startSec >= original.durationSec)
+      throw new BadRequestException('Choose a start time within this video');
     const durSec = Math.max(10, Math.min(900, Number(options.durationSec) || 75));
     const stampTag = formatSecondsToClock(startSec).replace(/:/g, 'm') + 's';
     const wantVoiceover = Boolean(options.voiceover);
-    const outFileName = `${baseName}_${job.id}_Reel_${stampTag}${wantVoiceover ? '_vo' : ''}_9x16.mp4`;
+    const outFileName = `${baseName}_${job.id}_Reel_${stampTag}${wantVoiceover ? '_vo' : ''}_9x16_${exportId}.mp4`;
     const { targetDir } = this.resolveOutputDir(options.outputDir);
     const outFilePath = path.join(targetDir, outFileName);
-    const cacheKey = `reel_${stampTag}_${durSec}s${wantVoiceover ? '_vo' : ''}`;
+    const cacheKey = `reel_${exportId}_${stampTag}_${durSec}s${wantVoiceover ? '_vo' : ''}`;
     const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
     const reelUrl = `/outputs/${encodeURIComponent(outFileName)}`;
 
@@ -2064,7 +2091,7 @@ export class TranslationService {
       cta: options.cta || 'តាមដានទំព័រដើម្បីមើលភាគបន្ត!',
       pageName: options.pageName || 'The Donghua',
       cues: job.cues || [],
-      alreadyBurned: hasAlreadyBurned,
+      alreadyBurned: false,
       voiceover: wantVoiceover,
       targetLanguage: job.targetLanguage || 'km',
       synthesizeTts: wantVoiceover
@@ -2082,6 +2109,7 @@ export class TranslationService {
       }
     });
 
+    await this.verifyClip(job, version, outFilePath, res.durationSec, original.audioStreams.length > 0 || wantVoiceover);
     job.muxedFiles = job.muxedFiles || {};
     job.muxedFiles[cacheKey] = {
       filePath: outFilePath,
@@ -2162,8 +2190,11 @@ export class TranslationService {
     }
     this.assertExportAllowed(jobId);
 
-    const hasAlreadyBurned = Boolean(job.outputs?.muxedVideoPath && fs.existsSync(job.outputs.muxedVideoPath));
-    const sourceVideoPath = hasAlreadyBurned ? job.outputs.muxedVideoPath : job.filePath;
+    // Always render the current cues once. The last mux could be softsub,
+    // bilingual, dubbed, or cropped differently from this clip.
+    const sourceVideoPath = job.filePath;
+    const version = job.cuesVersion || 0;
+    const exportId = crypto.randomUUID();
     if (!sourceVideoPath || !fs.existsSync(sourceVideoPath)) {
       throw new Error('Source video file not found on disk');
     }
@@ -2171,7 +2202,7 @@ export class TranslationService {
     const partCount = Math.max(2, Math.min(5, Math.round(Number(options.partCount) || 4)));
     const aspect = options.aspect === '16:9' ? '16:9' : '9:16';
     const wantVoiceover = Boolean(options.voiceover);
-    const media = await probeMediaInfo(sourceVideoPath);
+    const media = await probeVideoFile(sourceVideoPath);
     if (!media.durationSec || media.durationSec < 10) {
       throw new Error('Unable to detect video duration for splitting');
     }
@@ -2209,11 +2240,12 @@ export class TranslationService {
     job.muxedFiles = job.muxedFiles || {};
 
     for (const win of windows) {
+      if ((job.cuesVersion || 0) !== version) throw new ConflictException('Subtitles changed during export.');
       const partTag = `Part${win.partIndex}of${win.totalParts}`;
       const suffix = aspect === '9:16' ? '9x16' : '16x9';
-      const outFileName = `${baseName}_${job.id}_${partTag}${wantVoiceover ? '_vo' : ''}_${suffix}.mp4`;
+      const outFileName = `${baseName}_${job.id}_${partTag}${wantVoiceover ? '_vo' : ''}_${suffix}_${exportId}.mp4`;
       const outFilePath = path.join(targetDir, outFileName);
-      const cacheKey = `ep_${partTag}_${suffix}${wantVoiceover ? '_vo' : ''}`;
+      const cacheKey = `ep_${exportId}_${partTag}_${suffix}${wantVoiceover ? '_vo' : ''}`;
       const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
 
       const onPartProgress = (p: number, msg: string) => {
@@ -2243,7 +2275,7 @@ export class TranslationService {
           cta: partCta,
           pageName: options.pageName || 'The Donghua',
           cues: job.cues || [],
-          alreadyBurned: hasAlreadyBurned,
+          alreadyBurned: false,
           voiceover: wantVoiceover,
           targetLanguage: job.targetLanguage || 'km',
           synthesizeTts,
@@ -2254,7 +2286,7 @@ export class TranslationService {
           startSec: win.startSec,
           durationSec: win.durationSec,
           cues: job.cues || [],
-          alreadyBurned: hasAlreadyBurned,
+          alreadyBurned: false,
           voiceover: wantVoiceover,
           targetLanguage: job.targetLanguage || 'km',
           synthesizeTts,
@@ -2262,6 +2294,7 @@ export class TranslationService {
         });
       }
 
+      await this.verifyClip(job, version, outFilePath, win.durationSec, media.audioStreams.length > 0 || wantVoiceover);
       job.muxedFiles[cacheKey] = {
         filePath: outFilePath,
         fileName: outFileName,

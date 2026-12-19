@@ -42,8 +42,8 @@ export function validateTimestampProposal(
   if (!Array.isArray(cues) || cueIndex < 0 || cueIndex >= cues.length) {
     return { valid: false, error: 'Invalid cue index' };
   }
-  if (!Number.isFinite(proposedStartMs) || !Number.isFinite(proposedEndMs)) {
-    return { valid: false, error: 'Timestamps must be finite numbers' };
+  if (!Number.isSafeInteger(proposedStartMs) || !Number.isSafeInteger(proposedEndMs)) {
+    return { valid: false, error: 'Timestamps must be finite numbers in whole milliseconds' };
   }
   if (proposedStartMs < 0 || proposedEndMs < 0) {
     return { valid: false, error: 'Negative timestamps are not allowed' };
@@ -58,7 +58,7 @@ export function validateTimestampProposal(
   if (dur > MAX_CUE_DURATION_MS) {
     return { valid: false, error: `Duration ${dur}ms exceeds maximum ${MAX_CUE_DURATION_MS}ms` };
   }
-  if (options.maxDurationSec && options.maxDurationSec > 0 && proposedEndMs > options.maxDurationSec * 1000 + 500) {
+  if (options.maxDurationSec && options.maxDurationSec > 0 && proposedEndMs > Math.round(options.maxDurationSec * 1000)) {
     return { valid: false, error: 'Proposed end timestamp exceeds media duration' };
   }
 
@@ -120,7 +120,7 @@ export function auditCuesTimestampQa(
   const nowIso = new Date().toISOString();
   const seenWindows = new Map<string, number>();
   const maxDurationMs =
-    Number(options.maxDurationSec) > 0 ? Number(options.maxDurationSec) * 1000 + 500 : 0;
+    Number(options.maxDurationSec) > 0 ? Math.round(Number(options.maxDurationSec) * 1000) : 0;
 
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
@@ -155,6 +155,7 @@ export function auditCuesTimestampQa(
       const nextStart = i < list.length - 1 ? Number(list[i + 1].startMs) : startMs + 1500;
       const safeEnd = Math.min(startMs + 1200, nextStart > startMs + 300 ? nextStart - 20 : startMs + 400);
       const check = validateTimestampProposal(list, i, startMs, safeEnd, {
+        maxDurationSec: options.maxDurationSec,
         reason: 'Repair inverted timestamp span',
         evidence: 'Deterministic endMs <= startMs check'
       });
@@ -190,7 +191,8 @@ export function auditCuesTimestampQa(
           startMs,
           endMs
         });
-      } else if (startMs < Number(prev.endMs)) {
+      } else if (startMs < Number(prev.endMs) &&
+          !(startMs === Number(prev.startMs) && endMs === Number(prev.endMs))) {
         const overlapMs = Number(prev.endMs) - startMs;
         issues.push({
           cueIndex: i,
@@ -205,6 +207,7 @@ export function auditCuesTimestampQa(
         const proposedEnd = Math.max(endMs, proposedStart + 350);
         const check = validateTimestampProposal(list, i, proposedStart, proposedEnd, {
           reason: `Resolve ${overlapMs}ms overlap with cue #${prevId}`,
+          maxDurationSec: options.maxDurationSec,
           evidence: 'Deterministic overlap detection'
         });
         if (check.valid) {

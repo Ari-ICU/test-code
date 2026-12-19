@@ -11,11 +11,13 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
+import { AudioWaveform } from './AudioWaveform';
 import { followScroll, dragWindow, type TimingAction, type CueWindow } from './timelineTiming';
 import { StudioCue, formatTimecode, formatMsToSrtShort } from './types';
 
 interface StudioTimelineProps {
   fileName: string;
+  jobId?: string;
   durationSec: number;
   currentTimeSec: number;
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -40,7 +42,7 @@ interface StudioTimelineProps {
 }
 
 export function StudioTimeline({
-  fileName,
+  fileName, jobId,
   durationSec,
   currentTimeSec,
   videoRef,
@@ -331,11 +333,11 @@ export function StudioTimeline({
           </div>
           <div className="h-7 border-b border-[#232730] px-2.5 flex items-center gap-2 text-zinc-400">
             <span className="w-1.5 h-3.5 rounded-sm bg-violet-500" />
-            <span className="truncate">A1 · Voiceover</span>
+            <span className="truncate">A1 · Dub cues</span>
           </div>
           <div className="h-7 px-2.5 flex items-center gap-2 text-zinc-400">
             <span className="w-1.5 h-3.5 rounded-sm bg-teal-500" />
-            <span className="truncate">A2 · SFX / BGM</span>
+            <span className="truncate">A2 · Source audio</span>
           </div>
         </div>
 
@@ -429,16 +431,8 @@ export function StudioTimeline({
               })}
             </div>
 
-            {/* A2: Original SFX / BGM Audio Track */}
-            <div className="h-7 relative flex items-center px-1">
-              {isVideo && (
-                <div
-                  className="h-4 rounded-sm bg-teal-600/25 border border-teal-500/40 px-2 flex items-center"
-                  style={{ width: `${Math.max(40, (durationSec || effectiveDuration) * pxPerSec)}px` }}
-                >
-                  <span className="text-[9px] text-teal-200/80 truncate">Original Audio / SFX Bed</span>
-                </div>
-              )}
+            <div className="h-7 relative flex items-center overflow-hidden">
+              {isVideo && jobId && <AudioWaveform jobId={jobId} scale={pxPerSec}/>}
             </div>
 
             {/* Live Playhead */}

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { ProjectSqlite } from './project-sqlite';
 import { atomicWrite } from '../jobs/checkpoints';
 
 export type Stage = '101' | '102' | '103' | 'recheck' | 'human' | 'approved';
@@ -86,7 +87,26 @@ const valid = /^project_[a-f0-9-]{36}$/;
 const key = () => 'project_' + randomUUID();
 
 export class ProjectStore {
-  constructor(private dir = path.resolve(__dirname, '../../data/projects')) {}
+  private sqlite?: ProjectSqlite;
+  constructor(private dir = path.resolve(__dirname, '../../data/projects')) {
+    this.sqlite = ProjectSqlite.open(dir);
+  }
+
+  close() { this.sqlite?.close(); }
+
+  private *migrationRows() {
+    for (const id of this.ids()) {
+      const current = this.read(id);
+      const backup = fs.existsSync(this.file(id,true)) ? this.read(id,true) : current;
+      yield {id,revision:current.revision,current:this.encode(current),backup:this.encode(backup)};
+    }
+  }
+
+  migrateToSqlite() {
+    const count = ProjectSqlite.migrate(this.dir,this.migrationRows());
+    this.sqlite = ProjectSqlite.open(this.dir);
+    return count;
+  }
   private file(id: string, backup = false) {
     check(valid.test(id), 'Invalid project ID');
     const filename = path.join(this.dir, id + (backup ? '.bak' : '') + '.json');
@@ -96,6 +116,7 @@ export class ProjectStore {
     return filename;
   }
   ids() {
+    if (this.sqlite) return this.sqlite.ids();
     if (!fs.existsSync(this.dir)) return [];
     this.file(key());
     return [
@@ -109,9 +130,10 @@ export class ProjectStore {
   }
   read(id: string, backup = false): Project {
     const f = this.file(id, backup);
-    if (!fs.existsSync(f)) throw new NotFoundException('Project snapshot unavailable');
+    const raw = this.sqlite ? this.sqlite.read(id,backup) : fs.existsSync(f) ? fs.readFileSync(f,'utf8') : undefined;
+    if (raw === undefined) throw new NotFoundException('Project snapshot unavailable');
     try {
-      const { schema, hash, data } = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const { schema, hash, data } = JSON.parse(raw);
       if (
         schema === 1 &&
         data.id === id &&
@@ -124,10 +146,17 @@ export class ProjectStore {
     } catch {}
     throw new ConflictException('Damaged or incompatible snapshot. Recover the backup as a new project.');
   }
-  private write(p: Project, backup = false) {
+  private encode(p: Project) {
     p.sourceHash = sourceHash(p);
     const hash = digest(JSON.stringify(p));
-    atomicWrite(this.file(p.id, backup), JSON.stringify({ schema: 1, hash, data: p }));
+    return JSON.stringify({ schema: 1, hash, data: p });
+  }
+  private write(p: Project, backup = false) {
+    if (this.sqlite) {
+      if (!backup) this.sqlite.write(p.id,p.revision,this.encode(p));
+      return;
+    }
+    atomicWrite(this.file(p.id, backup),this.encode(p));
   }
   create(input: Omit<Project, 'id' | 'revision'>) {
     const p = { ...input, id: key(), revision: 1 };

@@ -2784,3 +2784,63 @@ test('Persistent invalid JSON stops at the second split without committing parti
   assert.equal(result.ok, false);
   assert.equal(result.reviewsById.size, 0);
 });
+
+const v5Cue = {text: '快走', translatedText: 'ឆាប់ទៅ!'};
+function recoveryExecutor(translatorReply) {
+  const approve = prompt => approvals(reviewIds(prompt));
+  const {calls,executor} = createThreeStageExecutor({translatorReply,proReply:approve,chatgptHandler:approve});
+  return {calls, options:{executorOverride:executor,enableChatGptQa:true,skipTranslationIfPresent:true,batchSize:1}};
+}
+
+test('Retry after a translation failure also reviews untouched sibling drafts', async t => {
+  const {svc,jobId,cleanup} = createWorkforceHarness({cues:[v5Cue,{text:'快走'},v5Cue]});
+  t.after(cleanup);
+  let fail = true;
+  const {calls,options} = recoveryExecutor(()=>fail?'invalid':'[2] ឆាប់ទៅ!');
+  const initial = await svc.runWorkforcePipeline(jobId,options);
+  assert.deepEqual(initial.batches.map(b=>b.stage),['translation_completed','failed','translation_completed']);
+  fail = false;
+  calls.length = 0;
+  const state = await svc.runWorkforcePipeline(jobId,{...options,retryOnlyFailed:true});
+  assert.equal(state.workflowStage,'COMPLETED');
+  assert.ok(state.batches.every(b=>b.geminiReview.status==='completed' && b.chatgptReview.status==='completed'));
+  assert.equal(calls.filter(c=>!c.opts.accountId).length,1);
+});
+
+test('Interrupted final review keeps Gemini work and resumes every pending batch', async t => {
+  const {svc,jobId,cleanup} = createWorkforceHarness({cues:[v5Cue,v5Cue,v5Cue]});
+  t.after(cleanup);
+  const {calls,options} = recoveryExecutor();
+  const state = await svc.runWorkforcePipeline(jobId,options);
+  const [final,pro,draft] = state.batches;
+  final.chatgptReview = {status:'running',retries:0};
+  pro.stage = 'reviewing';
+  pro.geminiReview = {status:'running',retries:0};
+  delete pro.chatgptReview;
+  draft.stage = 'translation_completed';
+  delete draft.geminiReview;
+  delete draft.chatgptReview;
+  state.approvalStatus = 'in_progress';
+  svc.persistJobState(state);
+  svc.jobStates.clear();
+  svc.loadPersistedJobStatesFromDisk();
+  calls.length = 0;
+  const saved = await svc.runWorkforcePipeline(jobId,{...options,retryOnlyFailed:true});
+  assert.equal(saved.workflowStage,'COMPLETED');
+  assert.deepEqual(calls.filter(c=>c.opts.accountId==='acc_primary').flatMap(c=>reviewIds(c.prompt)),[2,3]);
+  assert.deepEqual(calls.filter(c=>c.opts.accountId==='acc_chatgpt_1').flatMap(c=>reviewIds(c.prompt)),[1,2,3]);
+});
+
+test('Timing approval refreshes the export gate and cannot be decided twice',async t=>{
+  const {svc,jobId,cleanup} = createWorkforceHarness({cues:[v5Cue,{...v5Cue,startMs:1600,endMs:2600}]});
+  t.after(cleanup);
+  const state = await svc.runWorkforcePipeline(jobId,recoveryExecutor().options);
+  assert.equal(state.stageStates.deterministic_qa.status,'FAILED');
+  const id = state.timestampProposals[0].id;
+  const decision = await svc.approveTimestampProposal(jobId,id);
+  assert.equal(decision.remainingTimestampIssues,0);
+  assert.equal(state.stageStates.deterministic_qa.status,'COMPLETED');
+  assert.equal(evaluateExportSafety({workforceState:state}).allowed,true);
+  await assert.rejects(svc.approveTimestampProposal(jobId,id));
+  assert.throws(()=>svc.rejectTimestampProposal(jobId,id));
+});

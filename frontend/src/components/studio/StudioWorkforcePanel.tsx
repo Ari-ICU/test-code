@@ -1,6 +1,7 @@
 'use client';
 
-import { BatchReviewResults, batchStatus, getBatchBadge, type ReviewResult } from './BatchReviewResults';
+import { ChangedText } from '@/components/studio/ReviewChanges';
+import { BatchReviewResults, batchStatus, canResumeBatch, getBatchBadge, type ReviewResult } from './BatchReviewResults';
 import React, { useState } from 'react';
 import Link from 'next/link';
 import {
@@ -296,6 +297,7 @@ export interface WorkforceSnapshotData {
   lastVerifiedAt?: string | null;
   configWarnings?: string[];
   detection?: DetectionSnapshotData | null;
+  runtime?: {rssMiB:number; queuedJobs:number; activeIds:string[]};
   activeJobId: string | null;
   jobs: Record<
     string,
@@ -304,12 +306,14 @@ export interface WorkforceSnapshotData {
       fileName: string;
       approvalStatus: string;
       workflowStage?:string;
+      resuming?:boolean;
       warnings?:string[];
       linguisticEstimates?: Record<string,Record<string,number>>;
       startedAt?:string;
       updatedAt?:string;
       stageStates?:Record<string,{status:string}>;
       batches: Array<{
+        pendingRecheck?: boolean;
         batchIndex: number;
         totalBatches: number;
         startCueIndex: number;
@@ -326,6 +330,7 @@ export interface WorkforceSnapshotData {
         lastError: string | null;
       }>;
       translationFindings: Array<{
+        agent?:string;
         id: string;
         cueIndex: number;
         severity: string;
@@ -350,6 +355,7 @@ export interface WorkforceSnapshotData {
         endMs: number;
       }>;
       timestampProposals: Array<{
+        subtitleId?: number;
         id: string;
         cueIndex: number;
         originalStartMs: number;
@@ -566,10 +572,8 @@ export function StudioWorkforcePanel({
   const translator = snapshot?.employees?.gemini_translator;
   const reviewer = snapshot?.employees?.gemini_pro_reviewer;
   const jobState = currentJobId ? snapshot?.jobs?.[currentJobId] : undefined;
-  const isRunning =
-    translator?.status === 'WORKING' ||
-    reviewer?.status === 'REVIEWING' ||
-    jobState?.approvalStatus === 'in_progress';
+  const isRunning = snapshot?.runtime?.activeIds.includes(currentJobId || '') ??
+    (translator?.status === 'WORKING' || reviewer?.status === 'REVIEWING' || jobState?.approvalStatus === 'in_progress');
 
   const discoveredModels = snapshot?.discoveredModels || [];
   const fallbackSuggestions = snapshot?.fallbackSuggestions || [];
@@ -730,11 +734,11 @@ export function StudioWorkforcePanel({
                 <button
                   type="button"
                   onClick={onRetryFailed}
-                  disabled={!currentJobId || busy || jobRunning || cuesCount === 0}
+                  disabled={!currentJobId || busy || jobRunning || !jobState?.batches.some(canResumeBatch)}
                   className="inline-flex items-center gap-1 h-7 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-300 text-[11px] disabled:opacity-40 transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  Retry Failed
+                  Resume unfinished
                 </button>
               </>
             ) : (
@@ -1302,7 +1306,7 @@ export function StudioWorkforcePanel({
                   <p>{f.errorCategory || f.category} · {f.severity} · AI estimate {typeof f.confidence==='number'?Math.round(f.confidence*100)+'%':'unavailable'}</p>
                   {f.suggestedKhmer && (
                     <div className="font-khmer text-zinc-100 bg-[#181a1f] rounded px-2 py-1 border border-[#232730]">
-                      {f.suggestedKhmer}
+                      <ChangedText draft={f.originalKhmer} text={f.suggestedKhmer}/>
                     </div>
                   )}
                   {!f.humanApproved && !isRunning && <form className="space-y-1" onSubmit={e=>{
@@ -1330,7 +1334,7 @@ export function StudioWorkforcePanel({
                 <div key={p.id} className="rounded bg-[#121316] border border-[#2a2e37] p-2.5 space-y-1.5 text-[11px]">
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-[10px] text-purple-300">
-                      Cue #{p.cueIndex + 1} Timing Proposal
+                      Cue #{p.subtitleId ?? p.cueIndex + 1} Timing Proposal
                     </span>
                     <span className="text-[10px] capitalize text-zinc-400">{p.status}</span>
                   </div>

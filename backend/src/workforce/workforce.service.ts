@@ -153,6 +153,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   private reviewQueue = Promise.resolve();
   private readonly reviewSignals = new Map<string, AbortController>();
   private activeJobRuns = new Set<string>();
+  private readonly interruptedJobs = new Set<string>();
 
   constructor(
     private readonly browserService: BrowserService,
@@ -823,6 +824,27 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     this.retryTimers.clear();
   }
 
+  // Never replay a possibly submitted browser request on startup. Automatic
+  // recovery is opt-in and limited to checkpoints between requests.
+  private resumeReadyCheckpoint() {
+    if (process.env.STUDIO_AUTO_RESUME_REVIEWS !== 'true' || this.activeJobRuns.size) return;
+    for (const id of this.interruptedJobs) {
+      const state = this.jobStates.get(id);
+      const job = this.translationService.getJob(id);
+      if (!state || !job || state.approvalStatus !== 'pending' || job.status !== 'completed' ||
+          job.contextChanged || job.cuesVersion !== state.cuesVersion ||
+          state.batches.some(b => b.stage === 'failed' || b.stage === 'translating' || b.stage === 'reviewing' ||
+            b.stage === 'rechecking' || b.geminiReview?.status === 'running' || b.chatgptReview?.status === 'running' ||
+            b.geminiReview?.status === 'failed' || b.chatgptReview?.status === 'failed')) continue;
+      this.interruptedJobs.delete(id);
+      void this.runWorkforcePipeline(id, {
+        retryOnlyFailed: true, enableChatGptQa: state.enableChatGptQa,
+        allowGeminiOnlyCompletion: state.allowGeminiOnlyCompletion
+      }).catch(() => this.addWorkflowWarning(state, 'Automatic recovery paused. Check the accounts and resume manually.'));
+      break;
+    }
+  }
+
   private async runPeriodicMonitorCheck() {
     if (this.activeJobRuns.size > 0 || this.accountDetectionService.isCurrentlyDetecting()) {
       return;
@@ -835,6 +857,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    this.resumeReadyCheckpoint();
+    if (this.activeJobRuns.size) return;
     const now = Date.now();
     const staleMs = 5 * 60 * 1000;
     const isStale = now - this.lastFullDetectionMs >= staleMs;
@@ -888,12 +912,20 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     return cursor === job.cues.length ? changed : null;
   }
 
+  // Keep selection identical for export recovery and manual retries. A draft may
+  // be ready but have no review yet if a sibling failed during translation.
+  private needsRetry(b: BatchRecord, chatGpt: boolean) {
+    return b.pendingRecheck || ['waiting', 'translating', 'translation_completed', 'reviewing', 'rechecking', 'failed'].includes(b.stage)
+      || b.geminiReview?.status === 'running' || b.geminiReview?.status === 'failed'
+      || (chatGpt && (b.chatgptReview?.status === 'running' || b.chatgptReview?.status === 'failed'));
+  }
+
   exportCheck(jobId: string) {
     const job = this.translationService.getJob(jobId);
     if (!job) throw new NotFoundException('Job not found');
     const { exportGate } = this.translationService.evaluateJobExportSafety(jobId);
     const state = this.jobStates.get(jobId);
-    const failed = state?.batches.filter(b => b.stage === 'failed' || b.pendingRecheck).map(b => b.batchIndex + 1) || [];
+    const failed = state?.batches.filter(b => this.needsRetry(b, true)).map(b => b.batchIndex + 1) || [];
     const stale = !!state && state.cuesVersion !== job.cuesVersion;
     const changed = stale && failed.length ? this.changedReviewBatches(job, state) : new Set<number>();
     return {
@@ -915,6 +947,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       this.cancelledJobs.add(id);
     }
     this.jobStates.clear();
+    this.interruptedJobs.clear();
+    this.mediaDurationSecByJob.clear();
     this.inFlightBatches.clear();
     this.activeJobId = null;
     this.activeChatGptAccountId = null;
@@ -1284,6 +1318,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             const job = this.translationService.getJob(parsed.jobId);
             if (!job && ['job.json','archive.backup.json'].some(file => fs.existsSync(path.join(this.jobsDataDir, entry.name, file)))) continue;
             if (parsed.approvalStatus === 'in_progress') {
+              this.interruptedJobs.add(parsed.jobId);
               parsed.approvalStatus = 'pending';
               parsed.workflowStage = 'PARTIAL';
               parsed.warnings = [...(parsed.warnings || []), 'Interrupted. Retry to resume incomplete reviews.'];
@@ -1825,6 +1860,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       lastVerifiedAt: this.lastVerifiedAt,
       configWarnings: [...this.configWarnings],
       detection: this.latestDetection,
+      runtime: {
+        rssMiB: Math.round(process.memoryUsage().rss / 1048576),
+        queuedJobs: Math.max(0, this.activeJobRuns.size - 1),
+        activeIds: [...this.activeJobRuns]
+      },
       activeJobId: this.activeJobId,
       jobs: jobsObj,
       activityLog: this.activityLog.slice(-60)
@@ -2890,14 +2930,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (cached !== undefined) return cached;
     let durationSec = 0;
     try {
-      if (job.filePath && fs.existsSync(job.filePath)) {
+      if (job.inputType !== 'subtitle' && job.filePath && fs.existsSync(job.filePath)) {
         const media = await probeMediaInfo(job.filePath);
         durationSec = Number(media?.durationSec) || 0;
       }
     } catch (_) {
       durationSec = 0;
     }
-    this.mediaDurationSecByJob.set(job.id, durationSec);
+    if (durationSec > 0) this.mediaDurationSecByJob.set(job.id, durationSec);
     return durationSec;
   }
 
@@ -2953,7 +2993,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     state: JobWorkforceState,
     options: { allowGeminiOnlyCompletion?: boolean; cancelled?: boolean; humanActed?: boolean } = {}
   ) {
-    const allowGeminiOnly = options.allowGeminiOnlyCompletion !== false;
+    const allowGeminiOnly = (options.allowGeminiOnlyCompletion ?? state.allowGeminiOnlyCompletion) !== false;
     if (!state.stageStates) {
       state.stageStates = this.createInitialStageStates();
     }
@@ -3050,7 +3090,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       detStatus === 'FAILED' ||
       (!allowGeminiOnly && cgStatus === 'FAILED');
 
+    const incomplete = state.batches.some(b => this.needsRetry(b, true));
     const partialOutcome =
+      incomplete ||
       transStatus === 'PARTIAL' ||
       proStatus === 'PARTIAL' ||
       proStatus === 'SKIPPED' ||
@@ -3072,7 +3114,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       state.batches.length > 0 && state.batches.every((b) => b.stage === 'approved');
     if (hardFailure) {
       state.approvalStatus = 'failed';
-    } else if (allBatchesApproved && unresolvedFindings.length === 0) {
+    } else if (allBatchesApproved && unresolvedFindings.length === 0 && !incomplete) {
       state.approvalStatus = 'approved';
     } else {
       state.approvalStatus = 'changes_requested';
@@ -3114,6 +3156,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('Workforce pipeline is already running for this job');
     }
 
+    this.interruptedJobs.delete(jobId);
     this.activeJobRuns.add(jobId);
     this.cancelledJobs.delete(jobId);
     const previous = this.reviewQueue;
@@ -3132,6 +3175,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       await previous;
       controller.signal.throwIfAborted();
       this.activeJobId = jobId;
+      this.translationService.beginReviewContext?.(job);
       // Ensure every cue carries an explicit stable subtitle identity from the start
       for (let ci = 0; ci < job.cues.length; ci++) {
         ensureStableCueIdentity(job.cues[ci], ci + 1);
@@ -3163,13 +3207,27 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException('No matching batch history. Refresh the job before retrying.');
       }
       const retryIndices = options.retryOnlyFailed ? new Set(existingState!.batches
-        .filter(b => b.stage === 'failed' || b.pendingRecheck || b.geminiReview?.status === 'failed' ||
-          b.geminiReview?.status === 'running' ||
-          (useLiveChatGpt && (b.chatgptReview?.status === 'failed' || b.chatgptReview?.status === 'running')))
+        .filter(b => this.needsRetry(b, useLiveChatGpt))
         .map(b => b.batchIndex)) : undefined;
-      if (retryIndices && !retryIndices.size) return existingState!;
+      if (retryIndices && !retryIndices.size) {
+        // A crash may occur after the last reviewer persisted its result
+        // but before deterministic checks and stage summaries were saved.
+        if (existingState.approvalStatus === 'pending' && existingState.workflowStage === 'PARTIAL' &&
+            existingState.batches.every(b => b.geminiReview?.status === 'completed')) {
+          this.setStageState(existingState, 'gemini_translator', 'COMPLETED', 'Recovered saved draft');
+          this.setStageState(existingState, 'gemini_pro_reviewer', 'COMPLETED', 'Recovered Gemini reviews');
+          const finalDone = existingState.batches.every(b => b.chatgptReview?.status === 'completed');
+          this.setStageState(existingState, 'chatgpt_reviewer', finalDone ? 'COMPLETED' : 'SKIPPED',
+            finalDone ? 'Recovered final reviews' : 'Final reviews not available for every batch');
+          this.runDeterministicQa(job, existingState, await this.cacheMediaDurationSec(job));
+          this.recomputeWorkflowOutcome(existingState, {allowGeminiOnlyCompletion});
+          this.persistJobState(existingState);
+        }
+        return existingState!;
+      }
       const finalOnly = new Set(existingState?.batches.filter(b => retryIndices?.has(b.batchIndex) &&
-        b.geminiReview?.status === 'completed' && b.chatgptReview?.status === 'failed').map(b => b.batchIndex));
+        useLiveChatGpt && !b.pendingRecheck && b.geminiReview?.status === 'completed' &&
+        (b.chatgptReview?.status === 'failed' || b.chatgptReview?.status === 'running')).map(b => b.batchIndex));
       const resumeChatGpt = retryIndices && retryIndices.size === finalOnly.size;
       const verification = resumeChatGpt ? null : await this.verifyModels(true, options.executorOverride);
       controller.signal.throwIfAborted();
@@ -3189,6 +3247,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const state: JobWorkforceState = {
         jobId,
         fileName: job.fileName || jobId,
+        resuming: !!options.retryOnlyFailed,
+        enableChatGptQa: useLiveChatGpt, allowGeminiOnlyCompletion,
         linguisticEstimates: options.retryOnlyFailed ? {...existingState?.linguisticEstimates} : {},
         startedAt: new Date().toISOString(),
         approvalStatus: 'in_progress',
@@ -3202,8 +3262,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         updatedAt: new Date().toISOString()
       };
       if (resumeChatGpt) {
-        state.stageStates.gemini_translator = existingState.stageStates.gemini_translator;
-        state.stageStates.gemini_pro_reviewer = existingState.stageStates.gemini_pro_reviewer;
+        this.setStageState(state, 'gemini_translator', 'COMPLETED', 'Kept saved translations');
+        this.setStageState(state, 'gemini_pro_reviewer', 'COMPLETED', 'Kept completed Gemini reviews');
         this.persistJobState(state);
       } else {
         this.setStageState(state, 'gemini_translator', 'RUNNING', `Translating ${job.cues.length} subtitle lines`);
@@ -3323,12 +3383,22 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 `Lines to translate:\n${numberedLines}\n` +
                 `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
 
+              // Reroute only before enqueue. A timeout or lost reply may mean
+              // the original provider already received the prompt.
+              const eligible = assignedWorker && activeWorkers
+                ? this.browserService.getReadyWorkers().filter(w => w.provider !== 'chatgpt' &&
+                  activeWorkers.some(a=>a.accountId === w.id) && (batchModel === 'auto' ||
+                  w.availableModels?.includes(batchModel))) : [];
+              const alternate = assignedWorker && !eligible.some(w=>w.id===assignedWorker.accountId)
+                ? eligible.find(w => w.id !== assignedWorker.accountId && !this.browserService.isAccountBusy(w.id))
+                : undefined;
+              if (alternate) this.addWorkflowWarning(state, 'Switched translator before sending batch ' + (batch.batchIndex + 1));
               const rawReply = await exec.enqueuePrompt(prompt, {
                 signal: controller.signal,
                 timeoutMs: 420000,
                 newChat: true,
                 model: batchModel,
-                ...(assignedWorker ? { accountId: assignedWorker.accountId } : {}),
+                ...(assignedWorker ? { accountId: alternate?.id || assignedWorker.accountId } : {}),
                 statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
               });
               controller.signal.throwIfAborted();
@@ -3472,18 +3542,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           return state;
         }
 
-        if (totalFailedTrans > 0) {
-          this.setStageState(
-            state,
-            'gemini_translator',
-            'PARTIAL',
-            `Translated ${totalTranslated} line(s), ${totalFailedTrans} failed`
-          );
-          this.addWorkflowWarning(
-            state,
-            `Gemini Translator partially completed (${totalTranslated} translated, ${totalFailedTrans} failed).`
-          );
-        } else if (totalNewlyTranslated === 0 && totalSkippedPreTranslated > 0) {
+        if (totalNewlyTranslated === 0 && totalSkippedPreTranslated > 0) {
           this.setStageState(
             state,
             'gemini_translator',
@@ -3518,81 +3577,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       await this.runReviewerStage(job, state, verification?.reviewer, exec, useLiveChatGpt, !options.executorOverride, retryIndices, finalOnly);
 
       // ---- STAGE 4: Deterministic Khmer & Timing QA ----
-      const qaOptions = this.buildDeterministicQaOptions(job);
-      const timingAudit = auditCuesTimestampQa(job.cues, {
-        maxDurationSec: await this.cacheMediaDurationSec(job)
-      });
-      state.timestampIssues = timingAudit.issues;
-      // Merge new deterministic proposals without duplicating existing IDs
-      const existingPropIds = new Set(state.timestampProposals.map((p) => p.id));
-      for (const prop of timingAudit.proposals) {
-        if (!existingPropIds.has(prop.id)) {
-          state.timestampProposals.push(prop);
-        }
-      }
-      if (timingAudit.issues.length > 0) {
-        this.employees.gemini_pro_reviewer.timestampIssuesFound = Math.max(
-          this.employees.gemini_pro_reviewer.timestampIssuesFound,
-          timingAudit.issues.length
-        );
-        this.emitEvent('timestamp_issue_found', 'gemini_pro_reviewer', {
-          jobId,
-          status: this.employees.gemini_pro_reviewer.status,
-          message: `Deterministic Timing QA found ${timingAudit.issues.length} timing issue(s)`
-        });
-      }
-
-      let detKhmerErrors = 0;
-      for (let i = 0; i < job.cues.length; i++) {
-        const cue = job.cues[i];
-        if (!cue || isSoundEffectCue(cue.text)) continue;
-        const cueStableId = getStableCueId(cue, i + 1);
-        const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
-        if (!det.ok) {
-          detKhmerErrors++;
-          const alreadyLogged = state.translationFindings.some(
-            (f) =>
-              (f.subtitleId !== undefined ? f.subtitleId === cueStableId : f.cueIndex === i) &&
-              f.agent === 'deterministic_qa' &&
-              !f.applied &&
-              !f.reverted
-          );
-          if (!alreadyLogged) {
-            state.translationFindings.push({
-              id: `qa_det_${jobId}_${cueStableId}_${Date.now()}`,
-              cueIndex: i,
-              subtitleId: cueStableId,
-              severity: 'error',
-              category: 'deterministic_guard',
-              agent: 'deterministic_qa',
-              message: `Deterministic Khmer QA error: ${det.reasons.join(', ')}`,
-              originalChinese: cue.originalChinese || cue.text || '',
-              originalKhmer: cue.originalTranslation || cue.translatedText || '',
-              applied: false,
-              timestamp: new Date().toISOString()
-            });
-          }
-        }
-      }
-
-      const blockingTimingErrors = timingAudit.issues.filter((i) => i.severity === 'error').length;
-      if (blockingTimingErrors > 0 || detKhmerErrors > 0) {
-        this.setStageState(
-          state,
-          'deterministic_qa',
-          'FAILED',
-          `Deterministic QA found ${detKhmerErrors} Khmer error(s) and ${blockingTimingErrors} timing error(s)`
-        );
-      } else {
-        this.setStageState(
-          state,
-          'deterministic_qa',
-          'COMPLETED',
-          timingAudit.issues.length > 0
-            ? `Passed blocking checks with ${timingAudit.issues.length} timing warning(s)`
-            : 'All deterministic Khmer & timing checks passed'
-        );
-      }
+      this.runDeterministicQa(job, state, await this.cacheMediaDurationSec(job));
 
       this.recomputeWorkflowOutcome(state, {
         allowGeminiOnlyCompletion,
@@ -3612,11 +3597,100 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         this.updateEmployee('gemini_translator', { status: 'IDLE', currentTask: null });
       }
       return state;
+    } catch (error) {
+      const unfinished = this.jobStates.get(jobId);
+      if (unfinished?.approvalStatus === 'in_progress') {
+        unfinished.approvalStatus = 'pending';
+        unfinished.workflowStage = 'PARTIAL';
+        this.addWorkflowWarning(unfinished, 'Run interrupted. Check the last provider response before resuming.');
+        this.persistJobState(unfinished);
+      }
+      throw error;
     } finally {
       controller.abort();
+      this.translationService.endReviewContext?.(job);
       this.reviewSignals.delete(jobId);
       this.activeJobRuns.delete(jobId);
       release();
+    }
+  }
+
+  private runDeterministicQa(job: any, state: JobWorkforceState, maxDurationSec: number) {
+    const jobId = job.id;
+    const qaOptions = this.buildDeterministicQaOptions(job);
+    const timingAudit = auditCuesTimestampQa(job.cues, {
+      maxDurationSec
+    });
+    state.timestampIssues = timingAudit.issues;
+    // Merge new deterministic proposals without duplicating existing IDs
+    const existingPropIds = new Set(state.timestampProposals.map((p) => p.id));
+    for (const prop of timingAudit.proposals) {
+      if (!existingPropIds.has(prop.id)) {
+        state.timestampProposals.push(prop);
+      }
+    }
+    if (timingAudit.issues.length > 0) {
+      this.employees.gemini_pro_reviewer.timestampIssuesFound = Math.max(
+        this.employees.gemini_pro_reviewer.timestampIssuesFound,
+        timingAudit.issues.length
+      );
+      this.emitEvent('timestamp_issue_found', 'gemini_pro_reviewer', {
+        jobId,
+        status: this.employees.gemini_pro_reviewer.status,
+        message: `Deterministic Timing QA found ${timingAudit.issues.length} timing issue(s)`
+      });
+    }
+
+    let detKhmerErrors = 0;
+    for (let i = 0; i < job.cues.length; i++) {
+      const cue = job.cues[i];
+      if (!cue || isSoundEffectCue(cue.text)) continue;
+      const cueStableId = getStableCueId(cue, i + 1);
+      const det = detectTranslationIssues(cue.text, cue.translatedText, 'km', qaOptions);
+      if (!det.ok) {
+        detKhmerErrors++;
+        const alreadyLogged = state.translationFindings.some(
+          (f) =>
+            (f.subtitleId !== undefined ? f.subtitleId === cueStableId : f.cueIndex === i) &&
+            f.agent === 'deterministic_qa' &&
+            !f.applied &&
+            !f.reverted
+        );
+        if (!alreadyLogged) {
+          state.translationFindings.push({
+            id: `qa_det_${jobId}_${cueStableId}_${Date.now()}`,
+            cueIndex: i,
+            subtitleId: cueStableId,
+            severity: 'error',
+            category: 'deterministic_guard',
+            agent: 'deterministic_qa',
+            message: `Deterministic Khmer QA error: ${det.reasons.join(', ')}`,
+            originalChinese: cue.originalChinese || cue.text || '',
+            originalKhmer: cue.originalTranslation || cue.translatedText || '',
+            applied: false,
+            timestamp: new Date().toISOString()
+          });
+        }
+      }
+    }
+
+    const blockingTimingErrors = timingAudit.issues.filter((i) => i.severity === 'error').length;
+    if (blockingTimingErrors > 0 || detKhmerErrors > 0) {
+      this.setStageState(
+        state,
+        'deterministic_qa',
+        'FAILED',
+        `Deterministic QA found ${detKhmerErrors} Khmer error(s) and ${blockingTimingErrors} timing error(s)`
+      );
+    } else {
+      this.setStageState(
+        state,
+        'deterministic_qa',
+        'COMPLETED',
+        timingAudit.issues.length > 0
+          ? `Passed blocking checks with ${timingAudit.issues.length} timing warning(s)`
+          : 'All deterministic Khmer & timing checks passed'
+      );
     }
   }
 
@@ -3656,11 +3730,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
       (b) => (!retryIndices || retryIndices.has(b.batchIndex)) &&
-        (finalOnly.has(b.batchIndex) || b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking' ||
-          // Failed batches are only reviewable when an explicit failed-batch retry
-          // selected them; without this gate a persisted 'failed' stage could never
-          // be re-reviewed without a prior crash-interruption reset.
-          (Boolean(retryIndices) && retryIndices!.has(b.batchIndex) && b.stage === 'failed'))
+        (finalOnly.has(b.batchIndex) || b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking')
     );
     if (reviewableBatches.length === 0) {
       this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', 'No reviewable batches');
@@ -3784,11 +3854,6 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     for (let rIdx = 0; rIdx < reviewableBatches.length; rIdx++) {
       const batch = reviewableBatches[rIdx];
       if (this.cancelledJobs.has(job.id)) break;
-
-      // Guard: never review incomplete translation batch
-      if (!finalOnly.has(batch.batchIndex) && batch.stage !== 'translation_completed' && batch.stage !== 'changes_requested' && batch.stage !== 'rechecking') {
-        continue;
-      }
 
       const lockKey = `${job.id}:rev:${batch.batchIndex}`;
       if (this.inFlightBatches.has(lockKey)) continue;
@@ -4084,7 +4149,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const pStart = rev.proposedStartMs;
               const pEnd = rev.proposedEndMs;
               const tsVal = validateTimestampProposal(job.cues, globalIdx, pStart, pEnd, {
-                reason: rev.reason || 'Reviewer timestamp suggestion',
+                reason: rev.reason || '',
                 evidence: rev.timestampEvidence || '',
                 maxDurationSec: await this.cacheMediaDurationSec(job)
               });
@@ -4096,7 +4161,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 originalEndMs: Number(cue.endMs),
                 proposedStartMs: pStart,
                 proposedEndMs: pEnd,
-                reason: rev.reason || 'Reviewer suggested timing adjustment',
+                reason: rev.reason || '',
                 evidence: rev.timestampEvidence || '',
                 source: 'reviewer_ai',
                 status: tsVal.valid ? 'proposed' : 'rejected',
@@ -4126,6 +4191,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           batch.missingReviewCount = bMissingIds.length;
           batch.missingReviewIds = [...bMissingIds];
           batch.timestampIssuesCount = bTsIssues;
+          // Checkpoint the pending hand-off with the Gemini result.
+          if (useLiveChatGpt) batch.chatgptReview = {status:'running', retries:0};
           batch.stage = bRejected > 0 || bMissing > 0 ? 'changes_requested' : 'approved';
           batch.updatedAt = new Date().toISOString();
 
@@ -4167,7 +4234,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
         // Stage 3: Pipelined ChatGPT Chrome Final QA Pass 2
         // Runs concurrently with Gemini Pro's NEXT batch (N+1) so Room 102 and Room 103 overlap (~40-50% faster QA).
-        if (!finalOnly.has(batch.batchIndex)) batch.chatgptReview = { status: 'skipped', retries: 0 };
+        batch.chatgptReview = finalOnly.has(batch.batchIndex)
+          ? {status: 'failed', retries: batch.chatgptReview?.retries || 0, error: 'Reconnect ChatGPT to resume final review'}
+          : {status: 'skipped', retries: 0};
         const readyChatGptReviewers =
           useLiveChatGpt && typeof this.browserService.getReadyWorkers === 'function'
             ? this.browserService.getReadyWorkers().filter((w) => w.provider === 'chatgpt')
@@ -4759,13 +4828,20 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   /**
    * Approve and apply a validated timestamp proposal to the job's cues (resolved by stable subtitleId).
    */
-  public approveTimestampProposal(jobId: string, proposalId: string) {
+  public async approveTimestampProposal(jobId: string, proposalId: string) {
     const job = this.translationService.getJob(jobId);
     const state = this.jobStates.get(jobId);
     if (!job || !state) throw new NotFoundException('Job workforce state not found');
     const prop = state.timestampProposals.find((p) => p.id === proposalId);
     if (!prop) throw new NotFoundException('Timestamp proposal not found');
 
+    const version = job.cuesVersion;
+    const maxDurationSec = await this.cacheMediaDurationSec(job);
+    if (job.inputType === 'video' && !maxDurationSec)
+      throw new ConflictException('Cannot verify the media duration. Restore the source and retry.');
+    if (job !== this.translationService.getJob(jobId) || state !== this.jobStates.get(jobId) ||
+        version !== job.cuesVersion || this.activeJobRuns.has(jobId) || prop.status !== 'proposed')
+      throw new ConflictException('Review is active or this proposal has changed. Refresh before approving.');
     const located = findCueByStableId(job.cues, prop.subtitleId, prop.cueIndex);
     if (!located) throw new NotFoundException('Subtitle cue not found');
     const { cue, arrayIndex } = located;
@@ -4774,7 +4850,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const check = validateTimestampProposal(job.cues, arrayIndex, prop.proposedStartMs, prop.proposedEndMs, {
       reason: prop.reason,
       evidence: prop.evidence,
-      maxDurationSec: this.mediaDurationSecByJob.get(jobId) || 0
+      maxDurationSec
     });
     if (!check.valid) {
       prop.status = 'rejected';
@@ -4786,17 +4862,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     if (cue.locked || cue.humanApproved || cue.startMs !== prop.originalStartMs || cue.endMs !== prop.originalEndMs)
       throw new ConflictException('Protected cue or outdated timing proposal.');
-    cue.startMs = prop.proposedStartMs;
-    cue.endMs = prop.proposedEndMs;
-    cue.startTime = formatMsToSrtTime(prop.proposedStartMs);
-    cue.endTime = formatMsToSrtTime(prop.proposedEndMs);
-    this.translationService.updateCues(jobId, job.cues, { actor: 'system', allowTimestampChanges: true });
-
+    const next = job.cues.slice();
+    next[arrayIndex] = {
+      ...cue, startMs: prop.proposedStartMs, endMs: prop.proposedEndMs,
+      startTime: formatMsToSrtTime(prop.proposedStartMs), endTime: formatMsToSrtTime(prop.proposedEndMs)
+    };
+    this.translationService.updateCues(jobId, next, { actor: 'system', allowTimestampChanges: true });
     prop.status = 'accepted';
     prop.decidedAt = new Date().toISOString();
-    state.timestampIssues = auditCuesTimestampQa(job.cues, {
-      maxDurationSec: this.mediaDurationSecByJob.get(jobId) || 0
-    }).issues;
+    this.runDeterministicQa(job, state, maxDurationSec);
     this.recomputeWorkflowOutcome(state, { humanActed: true });
     this.persistJobState(state);
 
@@ -4812,6 +4886,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     if (!state) throw new NotFoundException('Job workforce state not found');
     const prop = state.timestampProposals.find((p) => p.id === proposalId);
     if (!prop) throw new NotFoundException('Timestamp proposal not found');
+    if (this.activeJobRuns.has(jobId) || prop.status !== 'proposed')
+      throw new ConflictException('Review is active or this proposal has already been decided.');
     prop.status = 'rejected';
     prop.decidedAt = new Date().toISOString();
     this.recomputeWorkflowOutcome(state, { humanActed: true });

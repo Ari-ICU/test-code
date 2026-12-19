@@ -1,5 +1,6 @@
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
-import { validateJobId } from '../security/path-safety';
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, NotFoundException, Param, Post } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { sanitizeErrorMessage, validateJobId } from '../security/path-safety';
 import { WorkforceService } from './workforce.service';
 
 @Controller('api/workforce')
@@ -46,6 +47,41 @@ export class WorkforceController {
       ok: true,
       modelConfig: this.workforceService.updateModelConfig(body || {})
     };
+  }
+
+  // The existing synchronous endpoints remain available to API clients.
+  // Browser clients poll this small receipt instead of holding an HTTP
+  // connection across a queue wait and multiple long model requests.
+  private readonly runs = new Map<string, {
+    jobId: string; status: 'running' | 'finished' | 'error'; message?: string;
+  }>();
+
+  @Post('jobs/:jobId/runs/:action')
+  @HttpCode(202)
+  submit(@Param('jobId') jobId: string, @Param('action') action: string, @Body() body: any) {
+    const id = validateJobId(jobId);
+    if (![ 'start', 'review', 'retry' ].includes(action)) throw new BadRequestException('Unknown review action');
+    if ([...this.runs.values()].some(r => r.jobId === id && r.status === 'running'))
+      throw new ConflictException('Review is already queued or running');
+    const runId = randomUUID();
+    this.runs.set(runId, { jobId: id, status: 'running' });
+    const task = action === 'start' ? this.startPipeline(id, body)
+      : action === 'review' ? this.reviewOnly(id, body) : this.retryFailed(id, body);
+    void task.then(
+      () => this.runs.set(runId, {jobId: id, status: 'finished'}),
+      error => this.runs.set(runId, {jobId: id, status: 'error', message: sanitizeErrorMessage(error)})
+    ).finally(() => {
+      setTimeout(() => this.runs.delete(runId), 15 * 60_000).unref();
+    });
+    return {runId};
+  }
+
+  @Get('jobs/:jobId/runs/:runId')
+  runStatus(@Param('jobId') jobId: string, @Param('runId') runId: string) {
+    const run = this.runs.get(runId);
+    if (!run || run.jobId !== validateJobId(jobId))
+      throw new NotFoundException('Run expired or server restarted. Refresh to resume saved batches.');
+    return run;
   }
 
   @Post('jobs/:jobId/start')

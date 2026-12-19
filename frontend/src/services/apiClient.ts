@@ -45,6 +45,7 @@ export async function apiRequest<T = any>(path: string, options: ApiRequestOptio
 }
 
 export function getWebSocketUrl(path = '/ws'): string {
+  if (process.env.NEXT_PUBLIC_WS_URL) return process.env.NEXT_PUBLIC_WS_URL;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}${path}`;
+  return `${proto}//${window.location.hostname}:3456${path}`;
 }

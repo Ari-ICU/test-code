@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import { readWaveform } from '../engine/waveform';
 import { TranslationService } from './translation.service';
 import {
   assertSafePath,
@@ -570,7 +571,7 @@ export class TranslationController {
   @Post(':jobId/mux-video')
   async muxVideo(
     @Param('jobId') jobId: string,
-    @Body() body?: { format?: 'mkv' | 'mp4'; burnSubtitles?: boolean; bilingual?: boolean; voiceover?: boolean; coverHardsubs?: boolean; async?: boolean }
+    @Body() body?: { format?: 'mkv' | 'mp4'; burnSubtitles?: boolean; bilingual?: boolean; voiceover?: boolean; coverHardsubs?: boolean; captionStyle?: string; async?: boolean }
   ) {
     try {
       const safeId = validateJobId(jobId);
@@ -580,6 +581,7 @@ export class TranslationController {
         bilingual: body?.bilingual,
         voiceover: body?.voiceover,
         coverHardsubs: body?.coverHardsubs,
+        captionStyle: body?.captionStyle,
         async: Boolean(body?.async)
       });
     } catch (err: any) {
@@ -725,6 +727,24 @@ export class TranslationController {
       }
       return res.status(500).json({ error: 'Failed to prepare SFX audio track' });
     }
+  }
+
+  private readonly waveforms = new WeakMap<object, Promise<number[]>>();
+
+  @Get(':jobId/waveform')
+  async waveform(@Param('jobId') jobId: string) {
+    const job = this.translationService.getJob(validateJobId(jobId));
+    if (job?.inputType !== 'video' || !job.filePath) throw new NotFoundException('Video unavailable');
+    const video = assertSafePath(job.filePath, getApprovedMediaRoots(this.rootDir), {label:'video file'});
+    let task = this.waveforms.get(job);
+    if (!task) {
+      task = readWaveform(video).catch(() => {
+        this.waveforms.delete(job);
+        throw new BadRequestException('Could not read source audio');
+      });
+      this.waveforms.set(job,task);
+    }
+    return task;
   }
 
   @Get(':jobId/study-cards')

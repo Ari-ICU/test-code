@@ -296,6 +296,9 @@ export interface MissingReviewSummary {
 }
 
 export interface JobWorkforceState {
+  resuming?: boolean;
+  enableChatGptQa?: boolean;
+  allowGeminiOnlyCompletion?: boolean;
   jobId: string;
   fileName: string;
   linguisticEstimates?: Record<string,import('./review-validator').ReviewScores>;
@@ -346,6 +349,7 @@ export interface TranslatorPoolMember {
 }
 
 export interface WorkforceSnapshot {
+  runtime?: { rssMiB: number; queuedJobs: number; activeIds: string[] };
   employees: {
     gemini_translator: EmployeeState;
     gemini_pro_reviewer: EmployeeState;

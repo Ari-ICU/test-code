@@ -105,10 +105,33 @@ function memoryGrams(m: Memory) {
   return grams;
 }
 
-export function matches(series: Series, cue: any, context = '') {
+// Candidate lookup is scoped to a single series snapshot. A fuzzy match
+// requires a shared bigram. Single-character replies require an exact match.
+const memoryIndex = new WeakMap<Series, Map<string, Memory[]>>();
+function candidates(series: Series, source: string, grams: Set<string>) {
+  let index = memoryIndex.get(series);
+  if (!index) {
+    index = new Map();
+    for (const m of series.memory) {
+      const keys = memoryGrams(m);
+      for (const key of keys.size ? keys : ['=' + m.chinese]) {
+        let bucket = index.get(key);
+        if (!bucket) index.set(key, bucket = []);
+        bucket.push(m);
+      }
+    }
+    memoryIndex.set(series, index);
+  }
+  const result = new Set<Memory>();
+  for (const key of grams.size ? grams : ['=' + source])
+    for (const m of index.get(key) || []) result.add(m);
+  return [...result];
+}
+
+export function matches(series: Series, cue: any, context = '', eligible: (m: Memory) => boolean = () => true) {
   const source = String(cue.text || '').trim();
   const a = bigrams(source);
-  return series.memory.filter(m => m.approved && m.seriesId === series.id && m.glossaryVersion === series.version &&
+  return candidates(series,source,a).filter(m => eligible(m) && m.approved && m.seriesId === series.id && m.glossaryVersion === series.version &&
     (!m.characterId || !cue.characterId || m.characterId === cue.characterId) &&
     (!m.emotion || !cue.emotion || m.emotion === cue.emotion))
     .map(m => {
@@ -153,9 +176,10 @@ const genreGuides: [RegExp,string][] = [
   [/action|动作/i,'Keep commands and threats short while retaining the actor and target.']
 ];
 
-export function contextFor(series: Series, episode: string, cues: any[] = []) {
+export function contextFor(series: Series, episode: string, cues: any[] = [], jobId?: string) {
+  const episodeOrder = new Map(series.episodes.map((e,i)=>[e.id,i]));
   const current = series.episodes.findIndex(e=>e.id === episode);
-  const past = series.episodes.slice(0,current < 0 ? undefined : current).slice(-2)
+  const past = series.episodes.slice(0,Math.max(0,current)).slice(-2)
     .map(e=>({id:e.id,summary:e.summary.slice(0,500)}));
   const source = cues.map(c=>c.text).join('\n');
   const terms = activeTerms(series,episode);
@@ -172,12 +196,17 @@ export function contextFor(series: Series, episode: string, cues: any[] = []) {
   for (const cue of cues) {
     if (references.size >= 12) break;
     if (cue.humanApproved || cue.locked) continue;
-    for (const {m} of matches(series,cue,series.summary)) {
+    // Remove future, ambiguous and same-job references before ranking. A
+    // future match must never crowd an eligible past example out of the top two.
+    const eligible = (m: Memory) => {
+      if (m.jobId === (jobId || cue.jobId)) return false;
+      const prior = episodeOrder.get(m.episodeId);
+      if (m.episodeId !== episode && (current < 0 || prior == null || prior >= current)) return false;
+      if (/[你您我她他]/.test(cue.text) && (!cue.characterId || cue.characterId !== m.characterId)) return false;
+      return true;
+    };
+    for (const {m} of matches(series,cue,series.summary,eligible)) {
       if (references.size >= 12) break;
-      const priorIndex=series.episodes.findIndex(e=>e.id===m.episodeId);
-      if(current>=0 && priorIndex>current)continue;
-      if(m.episodeId===episode && m.jobId===cue.jobId && m.subtitleId>=cue.subtitleId)continue;
-      if(/[你您我她他]/.test(cue.text)&&(!cue.characterId||cue.characterId!==m.characterId))continue;
       references.set(m.jobId+':'+m.subtitleId,[m.chinese,m.khmer,m.characterId,m.emotion,m.context.slice(0,150)]);
     }
   }
@@ -319,6 +348,7 @@ export class Library {
     };
     if (index < 0) series.memory.push(record);
     else series.memory[index] = record;
+    memoryIndex.delete(series);
     this.save(series);
   }
 }

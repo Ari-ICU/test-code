@@ -6,6 +6,7 @@ import { cueAtTime } from '@/components/studio/timelineTiming';
 import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getWebSocketUrl } from '@/services/apiClient';
 import { SeriesLibrary } from '@/components/studio/SeriesLibrary';
 import { apiRequest, ApiError, browserService, jobsService, workforceService } from '@/services';
 import {
@@ -599,10 +600,7 @@ export default function DashboardPage() {
     let reconnectTimeout: any = null;
 
     function connect() {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl =
-        process.env.NEXT_PUBLIC_WS_URL ||
-        `${protocol}//${window.location.hostname}:3456`;
+      const wsUrl = getWebSocketUrl();
       try {
         ws = new WebSocket(wsUrl);
 
@@ -1179,7 +1177,7 @@ export default function DashboardPage() {
   };
 
   // Export & download MP4 with burned-in Khmer subtitles (async background encode + direct attachment download)
-  const handleMuxVideo = async (format: 'mp4' | 'mkv' = 'mp4') => {
+  const handleMuxVideo = async (format: 'mp4' | 'mkv' = 'mp4', captionStyle='bold', voiceover=false) => {
     if (!currentJob || isExportingVideo) return;
     setIsExportingVideo(true);
     pendingAutoDownloadRef.current = true;
@@ -1189,6 +1187,7 @@ export default function DashboardPage() {
       message: isMkv ? 'Muxing Khmer soft subtitles into MKV...' : 'Preparing Khmer subtitles for MP4...'
     });
     try {
+      await autosaveRef.current?.flush();
       const data = await jobsService.muxVideo<{
         ok?: boolean;
         status?: 'ready' | 'processing';
@@ -1198,7 +1197,7 @@ export default function DashboardPage() {
       }>(currentJob.id, {
         format,
         burnSubtitles: !isMkv,
-        voiceover: false,
+        captionStyle, voiceover,
         coverHardsubs: false,
         async: true
       });
@@ -2500,7 +2499,7 @@ export default function DashboardPage() {
                 setShowSettingsDrawer((prev) => !prev);
                 setShowReelPanel(false);
               }}
-              onExportMp4={() => handleMuxVideo('mp4')}
+              onExportMp4={(style,dub) => handleMuxVideo('mp4',style,dub)}
               onExportMkv={() => handleMuxVideo('mkv')}
               onOpenReelPanel={() => {
                 setShowSettingsDrawer(false);
@@ -2670,6 +2669,7 @@ export default function DashboardPage() {
 
             {/* Bottom Multi-Track Editing Timeline */}
             <StudioTimeline
+              jobId={currentJob?.id}
               videoRef={videoRef}
               playing={isVideoPlaying}
               key={currentJob?.id || 'preview'}

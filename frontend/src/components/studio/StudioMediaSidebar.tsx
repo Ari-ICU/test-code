@@ -43,7 +43,7 @@ interface StudioMediaSidebarProps {
   onLoadSrtClick: () => void;
   onUseSavedSrt: () => void;
   onOpenSettings: () => void;
-  onExportMp4: () => void;
+  onExportMp4: (captionStyle:string, voiceover:boolean) => void;
   onExportMkv: () => void;
   onOpenReelPanel: () => void;
   onSyncTiming: () => void;
@@ -76,6 +76,8 @@ export function StudioMediaSidebar({
   onSyncTiming,
   aligningVoice
 }: StudioMediaSidebarProps) {
+  const [captionStyle,setCaptionStyle] = React.useState('bold');
+  const [dub,setDub] = React.useState(false);
   const translatedCount = cues.filter((c) => Boolean((c.translatedText || '').trim())).length;
   const untranslatedCount = Math.max(0, cues.length - translatedCount);
 
@@ -273,15 +275,31 @@ export function StudioMediaSidebar({
             )}
             {inputType === 'video' && (
               <>
+                <details className="text-[11px] rounded border border-zinc-700 p-2">
+                  <summary className="cursor-pointer text-zinc-300">MP4 captions &amp; voice</summary>
+                  <select aria-label="MP4 caption style" className="mt-2 w-full bg-zinc-900 p-1" value={captionStyle} onChange={e=>setCaptionStyle(e.target.value)}>
+                    <option value="bold">Gold on black</option>
+                    <option value="subtitle">White on black</option>
+                    <option value="clean">White outline</option>
+                    <option value="box">Gold box</option>
+                  </select>
+                  <div className="my-2 bg-slate-700 rounded p-2 text-center leading-6" lang="km">
+                    <span className={'rounded px-1 font-khmer '+(captionStyle==='box'?'bg-yellow-400 text-black':captionStyle==='clean'?'text-white':captionStyle==='subtitle'?'bg-black text-white':'bg-black text-yellow-400')}>
+                      {cues.find(c=>c.translatedText)?.translatedText || 'សួស្តី'}
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={dub} onChange={e=>setDub(e.target.checked)}/>Add Khmer dubbing</label>
+                  {dub && <p className="mt-1 text-amber-200">Your speech engine may send dialogue to an online provider.</p>}
+                </details>
                 <button
                   type="button"
-                  onClick={onExportMp4}
+                  onClick={()=>onExportMp4(captionStyle,dub)}
                   disabled={isExportingVideo || isExportingReel || jobRunning || cues.length === 0}
                   className="w-full rounded-md bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] px-2.5 py-1.5 text-[11px] text-zinc-200 flex items-center justify-between transition-colors disabled:opacity-40"
                 >
                   <span className="flex items-center gap-1.5">
                     <Film className="w-3.5 h-3.5 text-zinc-400" />
-                    Export Burned MP4
+                    {dub ? 'Export Dubbed MP4' : 'Export Burned MP4'}
                   </span>
                   <span className="text-[10px] font-mono text-slate-400">.mp4</span>
                 </button>

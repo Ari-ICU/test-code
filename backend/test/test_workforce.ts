@@ -81,7 +81,9 @@ async function runWorkforceTests() {
   const uploadsDir = path.join(rootDir, 'data', 'uploads');
   const dummyVideoPath = path.join(uploadsDir, `${jobId}.mp4`);
   fs.mkdirSync(uploadsDir, { recursive: true });
-  fs.writeFileSync(dummyVideoPath, Buffer.alloc(128));
+  require('node:child_process').execFileSync('ffmpeg', [
+    '-v','error','-f','lavfi','-i','color=black:s=160x90:r=2:d=12','-c:v','libx264',dummyVideoPath
+  ]);
 
   try {
     console.log('\n[Workforce QA] Running Model Detection, Classification & AI Workforce Tests...');
@@ -527,7 +529,7 @@ async function runWorkforceTests() {
     // 9. Approve timestamp proposal, persistence, cancellation, auth endpoint
     // =========================================================================
     const propId = wfResult.timestampProposals[0].id;
-    const approveRes = wf.approveTimestampProposal(loaded.jobId, propId);
+    const approveRes = await wf.approveTimestampProposal(loaded.jobId, propId);
     assert.strictEqual(approveRes.ok, true);
     assert.strictEqual(activeJob.cues[0].startMs, 550);
     assert.strictEqual(activeJob.cues[0].endMs, 2600);
