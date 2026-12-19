@@ -3655,7 +3655,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
       (b) => (!retryIndices || retryIndices.has(b.batchIndex)) &&
-        (finalOnly.has(b.batchIndex) || b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking')
+        (finalOnly.has(b.batchIndex) || b.stage === 'translation_completed' || b.stage === 'changes_requested' || b.stage === 'rechecking' ||
+          // Failed batches are only reviewable when an explicit failed-batch retry
+          // selected them; without this gate a persisted 'failed' stage could never
+          // be re-reviewed without a prior crash-interruption reset.
+          (Boolean(retryIndices) && retryIndices!.has(b.batchIndex) && b.stage === 'failed'))
     );
     if (reviewableBatches.length === 0) {
       this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', 'No reviewable batches');
