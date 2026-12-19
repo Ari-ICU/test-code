@@ -1,10 +1,12 @@
 # Universal Chinese-to-Khmer Localization Studio
 
-## V4 engineering preview
+## V5 engineering preview
+
+See the [V5 guide](docs/v5/README.md) for review recovery, subtitle exports, Khmer QA, series memory, optional SQLite storage, editing and dubbing. Existing JSON projects work without migration.
 
 Run `npm run dev` and open [Projects](http://localhost:3000/projects) to import a novel or Chinese subtitles. Review source and context, preview the 4.0 batch, compare the three room outputs and approve each segment. The [media workspace](http://localhost:3000/) handles video and audio. Keep browser debugging local.
 
-**Human quality remains unverified.** See the [implementation report](docs/v4/RELEASE-NOTES.md), [checks](docs/v4/TEST-REPORT.md) and [limitations](docs/v4/KNOWN-LIMITATIONS.md). Read [migration and backup](docs/v4/DATA-SAFETY.md) before upgrading. The backend defaults to loopback. Use one backend process.
+**Human quality remains unverified.** For the V4 baseline see the [implementation report](docs/v4/RELEASE-NOTES.md), [checks](docs/v4/TEST-REPORT.md) and [limitations](docs/v4/KNOWN-LIMITATIONS.md). Read [migration and backup](docs/v4/DATA-SAFETY.md) before upgrading. The backend defaults to loopback. Use one backend process.
 
 - [Architecture](docs/v4/ARCHITECTURE.md), [prompt contract](docs/v4/PROMPT-SPECIFICATION.md) and [Khmer editorial standard](docs/v4/KHMER-LINGUISTIC-STANDARD.md)
 - [Novel workflow](docs/v4/NOVEL-WORKFLOW.md) and [provider recovery](docs/v4/BROWSER-RELIABILITY.md)

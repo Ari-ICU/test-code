@@ -2844,3 +2844,49 @@ test('Timing approval refreshes the export gate and cannot be decided twice',asy
   await assert.rejects(svc.approveTimestampProposal(jobId,id));
   assert.throws(()=>svc.rejectTimestampProposal(jobId,id));
 });
+
+test('Resume keeps an explicit ChatGPT opt-out and can finish local QA without provider calls', async t => {
+  const {svc, jobId, cleanup} = createWorkforceHarness({cues:[v5Cue]});
+  t.after(cleanup);
+  const {calls, options} = recoveryExecutor();
+  const state = await svc.runWorkforcePipeline(jobId, {
+    ...options, enableChatGptQa:false, allowGeminiOnlyCompletion:false
+  });
+  const batch = state.batches[0];
+  batch.stage = 'translation_completed';
+  delete batch.geminiReview;
+  const retry = {retryOnlyFailed:true, executorOverride:options.executorOverride};
+  const saved = await svc.runWorkforcePipeline(jobId, retry);
+  assert.equal(saved.enableChatGptQa, false);
+  assert.equal(saved.allowGeminiOnlyCompletion, false);
+  assert.ok(!calls.some(c=>c.opts.accountId==='acc_chatgpt_1'));
+  saved.approvalStatus = 'in_progress';
+  saved.stageStates.deterministic_qa.status = 'PENDING';
+  svc.persistJobState(saved);
+  svc.jobStates.clear();
+  svc.loadPersistedJobStatesFromDisk();
+  calls.length = 0;
+  const finished = await svc.runWorkforcePipeline(jobId, retry);
+  assert.equal(finished.stageStates.deterministic_qa.status, 'COMPLETED');
+  assert.equal(calls.length, 0);
+});
+
+test('Timing approval after restart checks the source duration before applying old proposals', async t => {
+  const {svc, jobId, job, cleanup} = createWorkforceHarness({cues:[v5Cue]});
+  t.after(cleanup);
+  job.inputType = 'video';
+  job.filePath = path.join(svc.jobsDataDir,'video.mp4');
+  require('node:child_process').execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i',
+    'color=black:s=160x90:r=2:d=3','-c:v','libx264',job.filePath]);
+  const state = await svc.runWorkforcePipeline(jobId,recoveryExecutor().options);
+  state.timestampProposals = [{
+    id:'legacy',cueIndex:0,subtitleId:1,originalStartMs:1000,originalEndMs:1800,
+    proposedStartMs:1000,proposedEndMs:3400,reason:'old',evidence:'old',status:'proposed'
+  }];
+  svc.persistJobState(state);
+  svc.jobStates.clear();
+  svc.mediaDurationSecByJob.clear();
+  svc.loadPersistedJobStatesFromDisk();
+  await assert.rejects(svc.approveTimestampProposal(jobId,'legacy'),/exceeds media duration/);
+  assert.equal(job.cues[0].endMs,1800);
+});

@@ -1,7 +1,7 @@
 'use client';
 
 import { ChangedText } from '@/components/studio/ReviewChanges';
-import { BatchReviewResults, batchStatus, canResumeBatch, getBatchBadge, type ReviewResult } from './BatchReviewResults';
+import { BatchReviewResults, batchStatus, canResumeReview, getBatchBadge, type ReviewResult } from './BatchReviewResults';
 import React, { useState } from 'react';
 import Link from 'next/link';
 import {
@@ -734,7 +734,7 @@ export function StudioWorkforcePanel({
                 <button
                   type="button"
                   onClick={onRetryFailed}
-                  disabled={!currentJobId || busy || jobRunning || !jobState?.batches.some(canResumeBatch)}
+                  disabled={!currentJobId || busy || jobRunning || !canResumeReview(jobState)}
                   className="inline-flex items-center gap-1 h-7 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-zinc-300 text-[11px] disabled:opacity-40 transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" />

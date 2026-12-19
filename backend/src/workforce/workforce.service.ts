@@ -3165,10 +3165,6 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const controller = new AbortController();
     this.reviewSignals.set(jobId, controller);
     const exec = options.executorOverride || this.getDefaultExecutor();
-    const useLiveChatGpt =
-      options.enableChatGptQa !== undefined ? Boolean(options.enableChatGptQa) : !options.executorOverride;
-    const allowGeminiOnlyCompletion = options.allowGeminiOnlyCompletion !== false;
-
     try {
       // A shared reviewer tab can only serve one job at a time. Within the
       // job each free translator and the two review rooms still run in parallel.
@@ -3206,6 +3202,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if (options.retryOnlyFailed && !existingState?.batches.length) {
         throw new ConflictException('No matching batch history. Refresh the job before retrying.');
       }
+      // A retry from the UI normally supplies no options. Keep the saved
+      // review policy, including an explicit opt-out of the final provider.
+      const savedPolicy = options.retryOnlyFailed ? existingState : undefined;
+      const useLiveChatGpt = options.enableChatGptQa ?? savedPolicy?.enableChatGptQa ?? !options.executorOverride;
+      const allowGeminiOnlyCompletion = options.allowGeminiOnlyCompletion ?? savedPolicy?.allowGeminiOnlyCompletion ?? true;
       const retryIndices = options.retryOnlyFailed ? new Set(existingState!.batches
         .filter(b => this.needsRetry(b, useLiveChatGpt))
         .map(b => b.batchIndex)) : undefined;

@@ -1,7 +1,7 @@
 'use client';
 
 import { ChangedText } from '@/components/studio/ReviewChanges';
-import { BatchReviewResults, batchStatus, canResumeBatch, getBatchBadge } from '@/components/studio/BatchReviewResults';
+import { BatchReviewResults, batchStatus, canResumeReview, getBatchBadge } from '@/components/studio/BatchReviewResults';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import GeminiAccountCard from '@/components/studio/GeminiAccountCard';
@@ -132,9 +132,9 @@ export default function WorkforcePage() {
         const validIds = new Set(list.map((j) => j.id));
         const runningJob = list.find((j) => j.status === 'running' || j.status === 'starting');
         setSelectedJobId((prev) => {
+          if (prev && validIds.has(prev)) return prev;
           if (runningJob) return runningJob.id;
           if (latestActiveJobId && validIds.has(latestActiveJobId)) return latestActiveJobId;
-          if (prev && validIds.has(prev)) return prev;
           return list[0]?.id || '';
         });
       }
@@ -424,7 +424,7 @@ export default function WorkforcePage() {
                 <button
                   type="button"
                   onClick={() => handleJobAction('retry', {})}
-                  disabled={busy || !jobState?.batches.some(canResumeBatch)}
+                  disabled={busy || !canResumeReview(jobState)}
                   className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-[#1c202a] hover:bg-[#252a37] border border-[#2d3343] text-zinc-300 text-xs disabled:opacity-40 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />

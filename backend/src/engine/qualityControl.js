@@ -199,27 +199,64 @@ function analyzeWavClipping(wavPath) {
   if (!wavPath || !fs.existsSync(wavPath)) {
     return { checked: false, readable: false, clippedSamples: 0, peakRatio: 0, passed: true };
   }
-  let buf;
-  try {
-    buf = fs.readFileSync(wavPath);
-  } catch (_) {
-    return { checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason: 'unreadable' };
-  }
-  if (buf.length <= 44) {
-    return { checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason: 'empty_or_truncated' };
-  }
-  const riff = buf.toString('ascii', 0, 4);
-  const wave = buf.toString('ascii', 8, 12);
-  if (riff !== 'RIFF' || wave !== 'WAVE') {
-    return { checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason: 'invalid_wav_header' };
-  }
+  const failure = reason => ({
+    checked: true, readable: false, clippedSamples: 0, peakRatio: 0, passed: false, reason
+  });
+  let fd;
   let clippedSamples = 0;
   let peakAbs = 0;
-  const totalSamples = Math.floor((buf.length - 44) / 2);
-  for (let i = 0; i < totalSamples; i++) {
-    const s = Math.abs(buf.readInt16LE(44 + i * 2));
-    if (s > peakAbs) peakAbs = s;
-    if (s >= 32700) clippedSamples++;
+  let totalSamples = 0;
+  try {
+    fd = fs.openSync(wavPath, 'r');
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.allocUnsafe(65536);
+    function read(position, length) {
+      let offset = 0;
+      while (offset < length) {
+        const n = fs.readSync(fd, buf, offset, length - offset, position + offset);
+        if (!n) return false;
+        offset += n;
+      }
+      return true;
+    }
+    if (!read(0, 12)) return failure('empty_or_truncated');
+    if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE')
+      return failure('invalid_wav_header');
+    const end = buf.readUInt32LE(4) + 8;
+    if (end > size) return failure('empty_or_truncated');
+    // FFmpeg can insert metadata between fmt and data. Only scan PCM frames.
+    let frameBytes = 0;
+    for (let pos = 12; pos + 8 <= end;) {
+      if (!read(pos, 8)) return failure('empty_or_truncated');
+      const kind = buf.toString('ascii', 0, 4);
+      const bytes = buf.readUInt32LE(4);
+      pos += 8;
+      if (pos + bytes > end) return failure('empty_or_truncated');
+      if (kind === 'fmt ') {
+        if (bytes < 16 || !read(pos, 16) || buf.readUInt16LE(0) !== 1 || buf.readUInt16LE(14) !== 16)
+          return failure('unsupported_wav_format');
+        frameBytes = 2 * buf.readUInt16LE(2);
+        if (!frameBytes || frameBytes !== buf.readUInt16LE(12)) return failure('invalid_wav_header');
+      } else if (kind === 'data') {
+        if (!frameBytes || bytes % frameBytes) return failure('invalid_wav_header');
+        for (let offset = 0; offset < bytes; offset += buf.length) {
+          const length = Math.min(buf.length, bytes - offset);
+          if (!read(pos + offset, length)) return failure('empty_or_truncated');
+          for (let i = 0; i < length; i += 2) {
+            const sample = Math.abs(buf.readInt16LE(i));
+            if (sample > peakAbs) peakAbs = sample;
+            if (sample >= 32700) clippedSamples++;
+          }
+        }
+        totalSamples += bytes / 2;
+      }
+      pos += bytes + (bytes % 2);
+    }
+    if (!totalSamples) return failure('empty_or_truncated');
+  } catch (_) {
+    return failure('unreadable');
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
   const peakRatio = Number((peakAbs / 32768).toFixed(4));
   const clipRate = totalSamples > 0 ? clippedSamples / totalSamples : 0;

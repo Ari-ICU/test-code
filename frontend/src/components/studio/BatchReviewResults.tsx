@@ -99,3 +99,15 @@ export function BatchReviewResults({ batch }: { batch: Batch }) {
 export function canResumeBatch(batch: Batch & {pendingRecheck?:boolean}) {
   return !!batch.pendingRecheck || ['waiting','translating','translation_completed','reviewing','rechecking','failed'].includes(batchStatus(batch));
 }
+
+// A restart just after the last provider response can leave only local QA pending.
+export function canResumeReview(state?: {
+  approvalStatus: string;
+  workflowStage?: string;
+  batches: Array<Batch & {pendingRecheck?: boolean}>;
+}) {
+  if (!state?.batches.length) return false;
+  return state.batches.some(canResumeBatch) ||
+    (state.approvalStatus === 'pending' && state.workflowStage === 'PARTIAL' &&
+     state.batches.every(batch => batch.geminiReview?.status === 'completed'));
+}

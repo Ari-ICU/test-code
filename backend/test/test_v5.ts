@@ -131,3 +131,20 @@ test('Dubbing checks missing speech, placement, signal, waveform and mixed PCM',
   assert.equal(peaks.length,20);
   assert.ok(peaks.some(p=>p>0));
 });
+
+test('WAV checks ignore metadata, scan later chunks and reject truncated PCM', () => {
+  const file = path.join(root, 'silent-v5.wav');
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','anullsrc=r=24000:cl=mono:d=2',
+    '-metadata','title=metadata is not audio','-c:a','pcm_s16le',file]);
+  const quiet = analyzeWavClipping(file);
+  assert.equal(quiet.totalSamples,48000);
+  assert.equal(quiet.peakRatio,0);
+  const pcm = fs.readFileSync(file);
+  for (let i=1; i<=64; i++) pcm.writeInt16LE(32767,pcm.length-i*2);
+  fs.writeFileSync(file,pcm);
+  const clipped = analyzeWavClipping(file);
+  assert.equal(clipped.clippedSamples,64);
+  assert.equal(clipped.passed,false);
+  fs.truncateSync(file,pcm.length-2);
+  assert.equal(analyzeWavClipping(file).readable,false);
+});

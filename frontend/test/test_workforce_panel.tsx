@@ -271,11 +271,15 @@ assert.match(failedMarkup, /Batch #18.*unsupported correction format.*Resume unf
 assert.match(failedMarkup, /<details.*subtitle #283.*<\/details>/);
 
 
-import {canResumeBatch} from '../src/components/studio/BatchReviewResults';
+import {canResumeBatch,canResumeReview} from '../src/components/studio/BatchReviewResults';
 import {ChangedText} from '../src/components/studio/ReviewChanges';
 assert.equal(canResumeBatch({...correctedBatch,chatgptReview:{status:'running',retries:0}}),true);
 assert.equal(canResumeBatch({stage:'translation_completed',correctedCount:0}),true);
 assert.equal(canResumeBatch({stage:'changes_requested',correctedCount:0}),false);
 assert.equal(canResumeBatch({stage:'approved',correctedCount:1}),false);
+const interrupted = {approvalStatus:'pending',workflowStage:'PARTIAL',
+  batches:[{stage:'approved',correctedCount:0,geminiReview:{status:'completed' as const,retries:0}}]};
+assert.equal(canResumeReview(interrupted),true);
+assert.equal(canResumeReview({...interrupted,approvalStatus:'approved'}),false);
 const delta=renderToStaticMarkup(<ChangedText draft="សួស្តី បង" text="សួស្តី ប្អូន"/>);
 assert.match(delta, /សួស្តី .*<mark[^>]*>ប្អូន<\/mark>/);
