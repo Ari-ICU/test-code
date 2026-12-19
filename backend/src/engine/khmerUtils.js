@@ -299,6 +299,15 @@ function stripAllowedEnglishTerms(text, explicitTerms = [], defaultTerms = DEFAU
   return out;
 }
 
+// Shared by media, individual lines, Workforce and project review. Only
+// reject clear contradictions, without forcing a single translation of 是.
+function conflictsWithSource(source, target, language = 'km') {
+  const code = String(language).toLowerCase();
+  if (code !== 'km' && !code.includes('khmer')) return false;
+  const words = text => String(text || '').replace(/[\s\p{P}]/gu, '');
+  return words(source) === '是' && /^(?:ច្បាំង|ប្រយុទ្ធ|សង្គ្រាម)$/u.test(words(target));
+}
+
 /**
  * Detect whether a translated cue is missing, untranslated, or contains foreign/broken Unicode.
  * Accepts optional:
@@ -340,11 +349,7 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
 
   const isKhmerTarget = code === 'km' || code.includes('khmer');
   if (isKhmerTarget) {
-    // A standalone acknowledgement cannot be translated as a battle cry.
-    if (src.replace(/[\s\p{P}]/gu, '') === '是' &&
-        /^(?:ច្បាំង|ប្រយុទ្ធ|សង្គ្រាម)$/u.test(trans.replace(/[\s\p{P}]/gu, ''))) {
-      reasons.push('acknowledgement_translated_as_battle');
-    }
+    if (conflictsWithSource(src, trans, code)) reasons.push('acknowledgement_translated_as_battle');
     if (CJK_KANA_HANGUL_RE.test(transForCjkCheck)) {
       reasons.push('untranslated_cjk');
     }
@@ -518,6 +523,7 @@ module.exports = {
   cleanTranslatedSubtitleText,
   extractGlossaryAllowedTerms,
   detectTranslationIssues,
+  conflictsWithSource,
   isSoundEffectCue,
   cleanHardsubOcrText,
   hasHardsubAdWatermark,

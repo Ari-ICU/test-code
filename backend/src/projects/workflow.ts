@@ -79,7 +79,7 @@ export function respond(
         item.issues.every((x) => typeof x === 'string' && x.length <= 1000),
       'Invalid issue list'
     );
-    check(!blockers(item.target).length, 'Invalid Khmer output');
+    check(!blockers(item.target, p.segments[start + i].source).length, 'Invalid Khmer output');
     return { s: p.segments[start + i], target: item.target.trim(), issues: item.issues };
   });
   for (const { s, target, issues } of changes) {
@@ -126,7 +126,7 @@ export function human(p: Project, command: any) {
   }
   if (command.action === 'review') {
     check(
-      ['102', '103', 'recheck'].includes(s.stage) && s.target && !blockers(s.target).length,
+      ['102', '103', 'recheck'].includes(s.stage) && s.target && !blockers(s.target, s.source).length,
       'Save a complete draft before reviewing'
     );
     check(
@@ -144,7 +144,7 @@ export function human(p: Project, command: any) {
   }
   if (command.action === 'approve') {
     check(s.stage === 'human' && !s.proposal, 'Finish review before approval');
-    check(!blockers(s.target).length, 'Resolve Khmer errors before approval');
+    check(!blockers(s.target, s.source).length, 'Resolve Khmer errors before approval');
     record(s, 'approve', 'human');
     s.memoryContext = memoryContext(p, s);
     version(s, 'approved', s.target, 'human');

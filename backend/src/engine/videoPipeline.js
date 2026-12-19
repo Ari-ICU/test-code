@@ -21,6 +21,7 @@ const { burnSubtitlesIntoVideo } = require('./subBurner');
 const {
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
+  conflictsWithSource,
   cleanHardsubOcrText,
   hasHardsubAdWatermark,
   isLikelyOcrNoiseSegment
@@ -594,25 +595,35 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
   }));
 }
 
-// A single substituted character can reverse a short response. Only use this
-// constraint for visible dialogue, never for guessed Whisper or VAD text.
-function shortHardsub(anchor) {
-  if (anchor.source !== 'hardsub') return '';
-  const han = String(anchor.text || '').replace(/[\s\p{P}]/gu, '');
-  return /^\p{Script=Han}{1,2}$/u.test(han) ? han : '';
+// Compare content without letting punctuation or spacing edits replace the
+// actual on-screen source. Keep numbers, Latin terms and mathematical signs.
+function sourceKey(text) {
+  return String(text || '').normalize('NFC').replace(/[\s，。！？、：；“”‘’「」『』…!?]/gu, '');
+}
+
+function visibleChinese(anchor) {
+  return anchor.source === 'hardsub' && /\p{Script=Han}/u.test(anchor.text || '');
 }
 
 function reconcileHardsub(anchor, cue, targetLang) {
-  const visible = shortHardsub(anchor);
-  if (!visible || cue.locked || cue.humanApproved) return false;
-  const returned = String(cue.text || '').replace(/[\s\p{P}]/gu, '');
-  const mismatch = returned !== visible ||
-    (visible === '是' && !detectTranslationIssues(visible, cue.translatedText, targetLang).ok);
+  if (!visibleChinese(anchor) || cue.locked || cue.humanApproved) return false;
+  const mismatch = sourceKey(cue.text) !== sourceKey(anchor.text) ||
+    !detectTranslationIssues(anchor.text, cue.translatedText, targetLang).ok;
   cue.text = anchor.text;
-  // The existing missing-translation pass will translate the original line
-  // with its neighbors. Never attach the conflicting translation to it.
+  // Never pair a translation of a different sentence with the visible source.
   if (mismatch) cue.translatedText = '';
   return mismatch;
+}
+
+function anchorTime(cue) {
+  return cue.startMs + ':' + cue.endMs;
+}
+
+// A nearby subtitle can have the same text or overlap both lines. Only reuse
+// a cached chunk if each visible cue has its own unambiguous time match.
+function coversVisibleChinese(anchors, cues) {
+  const times = new Set(cues.map(anchorTime));
+  return times.size === cues.length && anchors.every(a => !visibleChinese(a) || times.delete(anchorTime(a)));
 }
 
 /**
@@ -636,7 +647,7 @@ function buildAnchorLockedChunkPrompt(chunk, totalChunks, masterAnchors, options
   const clipKind = chunk.mediaType === 'video' ? 'video scene clip' : 'audio clip';
 
   const anchorLines = masterAnchors
-    .map((a) => `[${a.id}] (${a.startTime} --> ${a.endTime}) ${shortHardsub(a) ? '[ON SCREEN] ' : ''}${a.text || '[Listen to spoken voice at this timestamp]'}`)
+    .map((a) => `[${a.id}] (${a.startTime} --> ${a.endTime}) ${visibleChinese(a) ? '[ON SCREEN] ' : ''}${a.text || '[Listen to spoken voice at this timestamp]'}`)
     .join('\n');
 
   return (
@@ -672,13 +683,17 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
     .trim();
 
   const byId = new Map();
+  function record(id, body) {
+    // Ambiguous IDs require a fresh translation of the original cue.
+    byId.set(id, byId.has(id) ? '' : body);
+  }
   const lineRegex = /(?:^|\n)\s*(?:[-*•]\s*|\d+[.):]\s+)?(?:\*{1,2})?\[(\d+)\](?:\*{1,2})?\s*[:\-–—]?\s*([\s\S]*?)(?=\n\s*(?:[-*•]\s*|\d+[.):]\s+)?(?:\*{1,2})?\[\d+\](?:\*{1,2})?|\s*$)/g;
   let m;
   while ((m = lineRegex.exec(cleaned)) !== null) {
     const id = parseInt(m[1], 10);
     const body = m[2].trim();
     if (!isNaN(id) && body) {
-      byId.set(id, body);
+      record(id, body);
     }
   }
 
@@ -689,7 +704,7 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
       const id = parseInt(m[1], 10);
       const body = m[2].trim();
       if (!isNaN(id) && id >= 1 && id <= masterAnchors.length && body) {
-        byId.set(id, body);
+        record(id, body);
       }
     }
   }
@@ -701,7 +716,7 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
       const p = parseBilingualCueStrict(sc.text, targetLang);
       const candidateId = sc.originalIndex ?? sc.index;
       if (candidateId >= 1 && candidateId <= masterAnchors.length) {
-        byId.set(candidateId, `SRC: ${p.text} || KM: ${p.translatedText}`);
+        record(candidateId, `SRC: ${p.text} || KM: ${p.translatedText}`);
       }
     }
   }
@@ -994,6 +1009,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
         cleanTranslatedSubtitleText(translatedMap[c.index], targetLang), targetLang, options.episodeGlossary));
       if (cleaned.some(t=>!t)) throw new Error('Empty translation after cleanup. Retry this batch.');
       batchCues.forEach((cue,i)=>{
+        if (conflictsWithSource(cue.text, cleaned[i], targetLang)) return;
         cue.translatedText=cleaned[i];
         cue.batchVerified=true;
       });
@@ -1050,12 +1066,12 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
 
   let faultyIndices = collectFaultyIndices();
   for (let round = 1; round <= 3 && faultyIndices.length > 0; round++) {
-    if (options.signal?.aborted) break;
+    options.signal?.throwIfAborted();
 
     onProgress({
       phase: 'verifying_translations',
       percent: 96,
-      message: `Verifying & repairing ${faultyIndices.length} incomplete or mixed-script subtitle line(s) (pass ${round}/2)...`,
+      message: `Verifying & repairing ${faultyIndices.length} incomplete or mixed-script subtitle line(s) (pass ${round}/3)...`,
       cues
     });
 
@@ -1106,12 +1122,19 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
           newChat: true,
           signal: options.signal
         });
-        const parsedMap = parseBatchTranslationResponse(raw, batchCues);
+        // The repair prompt uses local row numbers, which can differ from
+        // imported SRT IDs. Reject unnumbered or reordered replies.
+        options.signal?.throwIfAborted();
+        const parsedMap = parseBatchTranslationResponse(raw, batchCues.map(c => ({index: c.index})), {strict:true});
         for (const c of batchCues) {
+          const current = cues[c.index - 1];
+          if (!current || current.locked || current.humanApproved || current.text !== c.text ||
+              current.translatedText !== c.translatedText || current.subtitleId !== c.subtitleId) continue;
           if (parsedMap[c.index]) {
-            const candidate = cleanTranslatedSubtitleText(parsedMap[c.index], targetLang);
+            const candidate = provisionalTerm(c.text, cleanTranslatedSubtitleText(parsedMap[c.index], targetLang),
+              targetLang, options.episodeGlossary);
             if (detectTranslationIssues(c.text, candidate, targetLang, options).ok) {
-              cues[c.index - 1].translatedText = candidate;
+              current.translatedText = candidate;
             }
           }
         }
@@ -1134,6 +1157,10 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
       cues[i].endTime = formatMsToSrtTime(cues[i].endMs);
     }
     const cleaned = cleanTranslatedSubtitleText(cues[i].translatedText || '', targetLang);
+    if (targetLang === 'km' && /\p{Script=Han}/u.test(cues[i].text) &&
+        (!cleaned || conflictsWithSource(cues[i].text, cleaned, targetLang))) {
+      throw new Error('Unresolved Chinese-to-Khmer translation at cue ' + cues[i].index + '. Review the source and retry.');
+    }
     cues[i].translatedText = cleaned || cleanTranslatedSubtitleText(cues[i].text || '', targetLang);
   }
   return cues;
@@ -1689,7 +1716,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           if (cachedContent) {
             cachedCues = parseSubtitles(cachedContent);
             const check = assessChunkCompleteness(cachedContent, cachedCues, chunkVoiceAnchors);
-            isCached = !check.incomplete;
+            isCached = !check.incomplete && coversVisibleChinese(masterAnchors, cachedCues);
           } else {
             // Never treat an empty cached SRT as valid if this chunk has detected dialogue/hardsub anchors
             isCached = masterAnchors.filter((a) => a.text).length === 0;
@@ -1709,10 +1736,10 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           });
           // A cached bilingual SRT may predate the source check. Match by
           // exact times, since skipped VAD slots can shift array positions.
-          const byTime = new Map(masterAnchors.map(a => [a.startMs + ':' + a.endMs, a]));
+          const byTime = new Map(masterAnchors.filter(visibleChinese).map(a => [anchorTime(a), a]));
           let needsRepair = false;
           for (const cue of restoredCues) {
-            const anchor = byTime.get(cue.startMs + ':' + cue.endMs);
+            const anchor = byTime.get(anchorTime(cue));
             if (anchor && reconcileHardsub(anchor, cue, targetLang)) needsRepair = true;
           }
           if (needsRepair) {
@@ -2315,6 +2342,7 @@ module.exports = {
   parseBilingualCueStrict,
   buildMasterChunkAnchors,
   parseAnchorLockedChunkResponse,
+  coversVisibleChinese,
   ensureAllCuesTranslated,
   parseEpisodeGlossaryResponse,
   extractEpisodeGlossaryViaBrowser,

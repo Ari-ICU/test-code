@@ -45,7 +45,7 @@ const {
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { findMatchingLocalFile, streamUploadToDisk } = require('../engine/httpUtils');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { cleanTranslatedSubtitleText, isSoundEffectCue } = require('../engine/khmerUtils');
+const { cleanTranslatedSubtitleText, detectTranslationIssues, isSoundEffectCue } = require('../engine/khmerUtils');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { extractCleanSfxTrack, findJobWorkDir } = require('../engine/vocalRemover');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -1635,6 +1635,10 @@ export class TranslationService {
     });
 
     const clean = cleanTranslatedSubtitleText(response, targetLang);
+    if (targetLang === 'km' && /\p{Script=Han}/u.test(params.text) &&
+        !detectTranslationIssues(params.text, clean, targetLang).ok) {
+      throw new BadRequestException('Khmer failed the source check. The existing translation was preserved.');
+    }
 
     return { translatedText: clean };
   }

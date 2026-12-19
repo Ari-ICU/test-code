@@ -27,6 +27,14 @@ const reply = (batch: any, target = 'សួស្តី') =>
     batchId: batch.batchId,
     items: batch.ids.map((id) => ({ id, target, issues: [] }))
   });
+const dialogue = { ...p, segments: [segment(0, '是！')] };
+const dialogueId = dialogue.segments[0].id;
+const response = reply(prepare(dialogue, dialogueId), 'ច្បាំង');
+assert.throws(() => respond(dialogue, dialogueId, response, 'browser'), /Invalid Khmer output/);
+assert.equal(dialogue.segments[0].target, '');
+assert.equal(dialogue.segments[0].stage, '101');
+respond(dialogue, dialogueId, reply(prepare(dialogue, dialogueId), 'បាទ!'), 'browser');
+assert.equal(dialogue.segments[0].target, 'បាទ!');
 const batch = prepare(p, first);
 assert(batch.prompt.includes(batch.batchId));
 assert.throws(() => respond(p, first, reply({ ...batch, batchId: 'other' }), 'browser'), /identity/);

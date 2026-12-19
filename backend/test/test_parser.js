@@ -693,6 +693,41 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
   ];
   assert.equal(detectTranslationIssues('是！', 'ច្បាំង!', 'km').ok, false);
   assert.equal(detectTranslationIssues('战！', 'ច្បាំង!', 'km').ok, true);
+  // No series, episode, length or genre assumptions. A changed negation
+  // invalidates the target, but harmless punctuation does not.
+  const { coversVisibleChinese } = require('../src/engine/videoPipeline');
+  const longAnchors = ['我不想去北京。', '下一站是上海！', '会议取消了'].map((text, i) => ({
+    ...emoAnchors[0], id: i + 1, text, startMs: i * 2000, endMs: i * 2000 + 1600
+  }));
+  const longResult = parseAnchorLockedChunkResponse([
+    '[1] SRC: 我想去北京 || KM: ខ្ញុំចង់ទៅប៉េកាំង',
+    '[2] SRC: 下一站是上海 || KM: ស្ថានីយបន្ទាប់គឺសៀងហៃ',
+    '[3] SRC: 会议取消了 || KM: កិច្ចប្រជុំត្រូវបានលុបចោល',
+    '[3] SRC: 会议取消了 || KM: ចូលប្រជុំ'
+  ].join('\n'), longAnchors);
+  assert.deepEqual(longResult.map(c => c.text), longAnchors.map(c => c.text));
+  assert.deepEqual(longResult.map(c => c.translatedText), ['', 'ស្ថានីយបន្ទាប់គឺសៀងហៃ', '']);
+  assert.equal(coversVisibleChinese(longAnchors, longResult), true);
+  assert.equal(coversVisibleChinese(longAnchors, longResult.slice(1)), false);
+  assert.equal(coversVisibleChinese(longAnchors, [longResult[0], longResult[0], longResult[2]]), false);
+  const imported = [
+    {index: 42, originalId: 42, text: '是', translatedText: ''},
+    {index: 87, originalId: 87, text: '不', translatedText: 'ទេ', locked: true}
+  ];
+  let attempts = 0;
+  await ensureAllCuesTranslated(imported, {enqueuePrompt: async () => ++attempts === 1 ? '[2] ច្បាំង' : '[1] បាទ!'});
+  assert.equal(attempts, 2);
+  assert.deepEqual(imported.map(c => [c.index, c.translatedText]), [[42, 'បាទ!'], [87, 'ទេ']]);
+  await assert.rejects(ensureAllCuesTranslated([{index: 10, text:'是', translatedText:''}],
+    {enqueuePrompt: async () => '[1] ច្បាំង'}), /Unresolved Chinese/);
+
+  const changed = [{index: 1, text: '明天', translatedText: ''}];
+  await ensureAllCuesTranslated(changed, {enqueuePrompt: async () => {
+    changed[0].text = '今天';
+    changed[0].translatedText = 'ថ្ងៃនេះ';
+    return '[1] ថ្ងៃស្អែក';
+  }});
+  assert.equal(changed[0].translatedText, 'ថ្ងៃនេះ');
   const replyAnchors = ['是', '战', '尊主', '是', '是'].map((text, i) => ({
     ...emoAnchors[0], id: i + 1, text, startMs: i * 1000, endMs: i * 1000 + 800
   }));

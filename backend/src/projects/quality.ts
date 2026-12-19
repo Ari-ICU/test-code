@@ -1,14 +1,15 @@
 import { Project, Segment } from './store';
 import { relevant, settings } from './knowledge';
 const { detect } = require('./intelligence');
-const { readingUnits, isLikelyOcrNoiseSegment } = require('../engine/khmerUtils');
+const { conflictsWithSource, readingUnits, isLikelyOcrNoiseSegment } = require('../engine/khmerUtils');
 
 const numbers = (s: string) =>
   (s.replace(/[០-៩]/g, (n) => String(n.charCodeAt(0) - 0x17e0)).match(/\d+(?:\.\d+)?/g) || [])
     .sort()
     .join(',');
-export function blockers(text: string) {
+export function blockers(text: string, source = '') {
   const errors: string[] = [];
+  if (conflictsWithSource(source, text)) errors.push('Khmer meaning conflicts with the Chinese source');
   if (!text.trim()) return ['Missing translation'];
   if (
     /[\uFFFD\u25CC\u0000-\u0008\u000B\u000C\u000E-\u001F]|\u17D2(?![\u1780-\u17A2])|(?:^|\s)[\u17B6-\u17D2]|\p{Cs}/u.test(
@@ -23,7 +24,7 @@ export function blockers(text: string) {
 export function quality(p: Project) {
   const used = new Map<string, Segment>();
   return p.segments.map((s, i) => {
-    const errors = blockers(s.target);
+    const errors = blockers(s.target, s.source);
     const warnings: string[] = [];
     const previous = p.segments[i - 1];
     if ((previous && s.chapter < previous.chapter) || !p.chapters[s.chapter])

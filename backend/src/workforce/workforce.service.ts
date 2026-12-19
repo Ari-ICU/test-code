@@ -80,6 +80,7 @@ const { formatMsToSrtTime, parseBatchTranslationResponse } = require('../engine/
 const {
   cleanTranslatedSubtitleText,
   detectTranslationIssues,
+  conflictsWithSource,
   isSoundEffectCue
 } = require('../engine/khmerUtils');
 
@@ -3238,6 +3239,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const texts = editable.map(({id, cue}) => provisionalTerm(cue.text,
                 cleanTranslatedSubtitleText(parsedMap[id] || '', 'km'), 'km', job.episodeGlossary));
               if (texts.some(text=>!text)) throw new Error('Incomplete Khmer translation');
+              const conflict = editable.find(({cue}, n) => conflictsWithSource(cue.text, texts[n]));
+              if (conflict) throw new Error('Khmer conflicts with Chinese at subtitle ' + conflict.id + '. Retry this batch.');
               editable.forEach(({i},n)=>{job.cues[batch.startCueIndex+i].translatedText = texts[n];});
               const batchOk = slice.length;
               batch.translatedCount = batchOk;

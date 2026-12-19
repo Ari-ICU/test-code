@@ -1624,9 +1624,13 @@ export default function DashboardPage() {
   };
 
   // Update cue translated text inline (debounced + monotonic revision autosave)
-  const handleCueChange = (index: number, newTranslated: string) => {
+  const handleCueChange = (index: number, newTranslated: string, expected?: {jobId:string; cue:SubtitleCue}) => {
     setCurrentJob((prev) => {
       if (!prev || !prev.cues || index < 0 || index >= prev.cues.length) return prev;
+      const latest = prev.cues[index] as StudioCue;
+      if (expected && (prev.id !== expected.jobId || latest.locked || latest.humanApproved ||
+        latest.index !== expected.cue.index || latest.text !== expected.cue.text ||
+        latest.translatedText !== expected.cue.translatedText)) return prev;
       const updated = [...prev.cues];
       updated[index] = { ...updated[index], translatedText: newTranslated };
       cuesRef.current = updated;
@@ -2009,7 +2013,8 @@ export default function DashboardPage() {
     if (!currentJob || !currentJob.cues || !currentJob.cues[index]) return;
     const allCues = currentJob.cues;
     const cue = allCues[index];
-    const textToTranslate = cue.text || cue.translatedText;
+    if ((cue as StudioCue).locked || (cue as StudioCue).humanApproved) return;
+    const textToTranslate = cue.text;
     if (!textToTranslate) return;
 
     const previousLines = allCues
@@ -2047,7 +2052,13 @@ export default function DashboardPage() {
       });
       const data = await parseJsonSafely<{ translatedText?: string }>(res, 'Re-translation failed');
       if (data?.translatedText) {
-        handleCueChange(index, data.translatedText);
+        const latest = cuesRef.current[index] as StudioCue | undefined;
+        if (!latest || latest.locked || latest.humanApproved || latest.index !== cue.index ||
+            latest.text !== cue.text || latest.translatedText !== cue.translatedText) {
+          reportStatus('Line changed during translation. Kept the latest edit.', 'info');
+          return;
+        }
+        handleCueChange(index, data.translatedText, {jobId: currentJob.id, cue});
         reportStatus('Updated subtitle line', 'success');
       }
     } catch (err: any) {
