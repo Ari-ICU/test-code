@@ -2921,17 +2921,8 @@ class GeminiBrowserController extends EventEmitter {
 
     await this.page.waitForTimeout(1500);
 
-    while (Date.now() - startTime < timeoutMs) {
-      if (options.signal?.aborted) {
-        throw new Error('Operation cancelled by user');
-      }
-      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
-      if (elapsedSec % 10 === 0 && elapsedSec > 0 && elapsedSec !== lastReportedSec) {
-        lastReportedSec = elapsedSec;
-        this.setStatus('busy', `Gemini translating dialogue... (${elapsedSec}s elapsed)`);
-      }
-
-      const snapshot = await this.page.evaluate((prevCount) => {
+    const captureSnapshot = async () =>
+      this.page.evaluate((prevCount) => {
         const errSelectors = ['.error-message', 'error-message', '[data-test-id*="error"]', '.response-error', '.toast-message'];
         for (const sel of errSelectors) {
           const el = document.querySelector(sel);
@@ -3020,9 +3011,22 @@ class GeminiBrowserController extends EventEmitter {
         return {
           totalContainers: containers.length,
           isStopVisible,
+          turnStatus,
           extractedText
         };
-      }, initialCount);
+    }, initialCount);
+
+    while (Date.now() - startTime < timeoutMs) {
+      if (options.signal?.aborted) {
+        throw new Error('Operation cancelled by user');
+      }
+      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
+      if (elapsedSec % 10 === 0 && elapsedSec > 0 && elapsedSec !== lastReportedSec) {
+        lastReportedSec = elapsedSec;
+        this.setStatus('busy', `Gemini translating dialogue... (${elapsedSec}s elapsed)`);
+      }
+
+      const snapshot = await captureSnapshot();
 
       if (snapshot.error) {
         if (/rate[ _-]?limit|too many requests|quota exceeded|reached (?:your|the) (?:daily )?limit/i.test(snapshot.error))
@@ -3047,11 +3051,13 @@ class GeminiBrowserController extends EventEmitter {
           } catch (_) {}
         }
 
+        const turnSettled =
+          snapshot.turnStatus === 'settled' || snapshot.turnStatus === 'complete';
         const incomplete = /\bTRANSLATION\s*:?\s*$/i.test(snapshot.extractedText) ||
           (snapshot.extractedText.match(/```/g) || []).length % 2 === 1;
         if (snapshot.extractedText === lastText && !snapshot.isStopVisible && !incomplete) {
           stableTicks++;
-          if (stableTicks >= 3) {
+          if (stableTicks >= (turnSettled ? 2 : 3)) {
             const lower = snapshot.extractedText.toLowerCase();
             if (
               lower.includes('i encountered an error') ||
@@ -3075,6 +3081,27 @@ class GeminiBrowserController extends EventEmitter {
 
       await this.page.waitForTimeout(800);
     }
+
+    // Deadline salvage: deep reviewer models frequently finish right around the
+    // timeout mark, and late UI re-renders (thoughts chips, code-block
+    // decorations) can keep resetting the stability ticks even after Gemini is
+    // done. If the last observed text is unchanged, generation has stopped and
+    // the markdown fences are balanced, return the streamed text instead of
+    // discarding it and failing the whole batch. Strict downstream JSON
+    // validation still guards against applying anything malformed.
+    try {
+      const finalSnap = await captureSnapshot();
+      if (
+        sawNewResponse &&
+        finalSnap.extractedText &&
+        finalSnap.extractedText === lastText &&
+        !finalSnap.isStopVisible &&
+        (finalSnap.extractedText.match(/```/g) || []).length % 2 === 0 &&
+        !/\bTRANSLATION\s*:?\s*$/i.test(finalSnap.extractedText)
+      ) {
+        return finalSnap.extractedText;
+      }
+    } catch (_) {}
 
     throw new Error('Timed out waiting for complete Gemini Web response');
   }

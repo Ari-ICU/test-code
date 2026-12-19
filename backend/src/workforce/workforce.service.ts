@@ -3294,6 +3294,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
               const rawReply = await exec.enqueuePrompt(prompt, {
                 signal: controller.signal,
+                timeoutMs: 420000,
                 newChat: true,
                 model: batchModel,
                 ...(assignedWorker ? { accountId: assignedWorker.accountId } : {}),
@@ -3817,6 +3818,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             try {
               rawReview = await exec.enqueuePrompt(reviewPrompt(batchPayload), {
                 signal: this.reviewSignals.get(job.id)?.signal,
+                timeoutMs: 480000,
                 model: reviewerModel,
                 accountId: 'acc_primary',
                 newChat: true,
@@ -3865,6 +3867,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             this.persistJobState(state);
             return exec.enqueuePrompt(reviewPrompt(group, hint), {
               signal: this.reviewSignals.get(job.id)?.signal,
+              timeoutMs: 480000,
               model: reviewerModel, accountId: 'acc_primary', newChat: true,
               idempotencyKey: proIdempotencyKey + ':repair:' + part,
               statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
@@ -4209,6 +4212,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 try {
                   rawFinalReview = await exec.enqueuePrompt(finalQaPrompt(postGeminiPayload), {
                     signal: this.reviewSignals.get(job.id)?.signal,
+                    timeoutMs: 360000,
                     ...(observedChatGptModel ? { model: observedChatGptModel } : {}),
                     accountId: chatGptWorker.id,
                     newChat: true,
@@ -4293,6 +4297,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 this.persistJobState(state);
                 return exec.enqueuePrompt(finalQaPrompt(group, hint), {
                   signal: this.reviewSignals.get(job.id)?.signal,
+                  timeoutMs: 360000,
                   ...(observedChatGptModel ? { model: observedChatGptModel } : {}), accountId: chatGptWorker.id, newChat: true,
                   idempotencyKey: batchIdempotencyKey + ':repair:' + part,
                   statusLabel: 'ChatGPT Final QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
