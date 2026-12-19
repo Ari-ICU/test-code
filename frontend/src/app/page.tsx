@@ -2656,6 +2656,7 @@ export default function DashboardPage() {
               currentTimeSec={currentTimeSec}
               durationSec={videoDurationSec}
               activeSubtitle={activeStudioCue}
+              study={{ cast, cues: currentJob?.cues, glossary: currentJob?.episodeGlossary }}
               showPinyin={showPinyin}
               showBilingualOverlay={showBilingualOverlay}
               onToggleBilingual={() => setShowBilingualOverlay((prev) => !prev)}

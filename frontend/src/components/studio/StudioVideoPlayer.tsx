@@ -1,5 +1,6 @@
 'use client';
 
+import { StudyCards, StudyData } from './StudyCards';
 import { studyCue, pronunciation } from './pronunciation';
 import React, { useRef, useState } from 'react';
 import {
@@ -25,6 +26,7 @@ interface StudioVideoPlayerProps {
   currentTimeSec: number;
   durationSec: number;
   activeSubtitle?: StudioCue | null;
+  study?: StudyData;
   showPinyin: boolean;
   showBilingualOverlay: boolean;
   onToggleBilingual: () => void;
@@ -46,6 +48,7 @@ export function StudioVideoPlayer({
   currentTimeSec,
   durationSec,
   activeSubtitle: rawSubtitle,
+  study,
   showPinyin,
   showBilingualOverlay,
   onToggleBilingual,
@@ -141,6 +144,7 @@ export function StudioVideoPlayer({
               }}
             />
 
+            {study && <StudyCards videoRef={videoRef} source={src || ''} data={study} enabled={showPinyin}/>}
             {/* Readable Khmer Subtitle Overlay */}
             {activeSubtitle && (
               <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">

@@ -45,3 +45,18 @@ assert.equal(pronunciation('Hello!\n你好！'), 'nǐ hǎo！');
 for (const view of [editor(''), player(true, true), reel(true)]) {
   assert.doesNotMatch(view, /Immortal realm/);
 }
+
+import { introductions } from '../src/components/studio/StudyCards';
+assert.equal(pronunciation('Adoptive father! 义父'), 'yì fù');
+assert.deepEqual(introductions({
+  cast: [{id:'1',chinese:'王林', khmer:'វ៉ាងលីន'}],
+  glossary: '王林 -> ផ្សេង\n仙界 -> ពិភពអមតៈ',
+  cues: [
+    {startMs: 30, text:'你好', characterId:'1'},
+    {startMs: 80, text:'王林'},
+    {startMs: 5000, text:'Adoptive father! 义父'},
+    {startMs: 9000, text:'仙界'}
+  ]
+}).map(c => [c.at,c.chinese,c.khmer]), [
+  [30,'王林','វ៉ាងលីន'], [5000,'义父','ឪពុកចិញ្ចឹម'], [9000,'仙界','ពិភពអមតៈ']
+]);
