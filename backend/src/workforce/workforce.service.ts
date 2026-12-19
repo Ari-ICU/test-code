@@ -3850,7 +3850,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             try {
               rawReview = await exec.enqueuePrompt(reviewPrompt(batchPayload), {
                 signal: this.reviewSignals.get(job.id)?.signal,
-                timeoutMs: 480000,
+                timeoutMs: 600000,
                 model: reviewerModel,
                 accountId: 'acc_primary',
                 newChat: true,
@@ -3899,7 +3899,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             this.persistJobState(state);
             return exec.enqueuePrompt(reviewPrompt(group, hint), {
               signal: this.reviewSignals.get(job.id)?.signal,
-              timeoutMs: 480000,
+              timeoutMs: 600000,
               model: reviewerModel, accountId: 'acc_primary', newChat: true,
               idempotencyKey: proIdempotencyKey + ':repair:' + part,
               statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'

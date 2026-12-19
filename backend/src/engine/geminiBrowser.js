@@ -3085,23 +3085,33 @@ class GeminiBrowserController extends EventEmitter {
     // Deadline salvage: deep reviewer models frequently finish right around the
     // timeout mark, and late UI re-renders (thoughts chips, code-block
     // decorations) can keep resetting the stability ticks even after Gemini is
-    // done. If the last observed text is unchanged, generation has stopped and
-    // the markdown fences are balanced, return the streamed text instead of
-    // discarding it and failing the whole batch. Strict downstream JSON
-    // validation still guards against applying anything malformed.
-    try {
-      const finalSnap = await captureSnapshot();
-      if (
-        sawNewResponse &&
-        finalSnap.extractedText &&
-        finalSnap.extractedText === lastText &&
-        !finalSnap.isStopVisible &&
-        (finalSnap.extractedText.match(/```/g) || []).length % 2 === 0 &&
-        !/\bTRANSLATION\s*:?\s*$/i.test(finalSnap.extractedText)
-      ) {
-        return finalSnap.extractedText;
+    // done. Bounded overtime grace: poll for up to 90 extra seconds; accept as
+    // soon as the streamed text goes stable (unchanged, generation stopped,
+    // balanced fences). Strict downstream JSON validation still guards against
+    // applying anything malformed or truncated.
+    const graceDeadline = Date.now() + 90000;
+    while (Date.now() < graceDeadline) {
+      if (options.signal?.aborted) {
+        throw new Error('Operation cancelled by user');
       }
-    } catch (_) {}
+      try {
+        const finalSnap = await captureSnapshot();
+        if (
+          sawNewResponse &&
+          finalSnap.extractedText &&
+          finalSnap.extractedText === lastText &&
+          !finalSnap.isStopVisible &&
+          (finalSnap.extractedText.match(/```/g) || []).length % 2 === 0 &&
+          !/\bTRANSLATION\s*:?\s*$/i.test(finalSnap.extractedText)
+        ) {
+          return finalSnap.extractedText;
+        }
+        if (finalSnap.extractedText && finalSnap.extractedText !== lastText) {
+          lastText = finalSnap.extractedText;
+        }
+      } catch (_) {}
+      await this.page.waitForTimeout(1500);
+    }
 
     throw new Error('Timed out waiting for complete Gemini Web response');
   }
