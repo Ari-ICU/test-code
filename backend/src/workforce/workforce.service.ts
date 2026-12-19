@@ -3164,7 +3164,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       }
       const retryIndices = options.retryOnlyFailed ? new Set(existingState!.batches
         .filter(b => b.stage === 'failed' || b.pendingRecheck || b.geminiReview?.status === 'failed' ||
-          (useLiveChatGpt && b.chatgptReview?.status === 'failed'))
+          b.geminiReview?.status === 'running' ||
+          (useLiveChatGpt && (b.chatgptReview?.status === 'failed' || b.chatgptReview?.status === 'running')))
         .map(b => b.batchIndex)) : undefined;
       if (retryIndices && !retryIndices.size) return existingState!;
       const finalOnly = new Set(existingState?.batches.filter(b => retryIndices?.has(b.batchIndex) &&
