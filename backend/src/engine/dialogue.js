@@ -7,8 +7,8 @@ function dialogue(text = '', script = han) {
   return text.split(/\r?\n|\\N|\s*[|｜]\s*|\s+\/\s+/u)
     .filter(part => script.test(part) || !/\p{L}/u.test(part))
     .map(part => part.trim()
-      .replace(/^[A-Za-z][A-Za-z'’.,!?…: \t-]*\s+(?=[\p{Script=Han}\p{Script=Khmer}])/u, '')
-      .replace(/\s+[A-Za-z][A-Za-z'’.,!?…: \t-]*$/u, '')
+      .replace(/^[A-Za-z][A-Za-z'’.,!?…:！？，。： \t-]*\s+(?=[\p{Script=Han}\p{Script=Khmer}])/u, '')
+      .replace(/\s+[A-Za-z][A-Za-z'’.,!?…:！？，。： \t-]*$/u, '')
       .trim())
     .filter(Boolean).join('\n') || text;
 }

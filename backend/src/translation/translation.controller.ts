@@ -727,6 +727,14 @@ export class TranslationController {
     }
   }
 
+  @Get(':jobId/study-cards')
+  async studyCards(@Param('jobId') jobId: string) {
+    const job = this.translationService.getJob(validateJobId(jobId));
+    if (job?.inputType !== 'video' || !job.filePath) throw new NotFoundException('Video unavailable');
+    const video = assertSafePath(job.filePath, getApprovedMediaRoots(this.rootDir), { label: 'video file' });
+    return require('../engine/titleCards').titleCards(video);
+  }
+
   @Get(':jobId/video-stream')
   async streamVideo(@Param('jobId') jobId: string, @Req() req: any, @Res() res: any) {
     const safeId = validateJobId(jobId);

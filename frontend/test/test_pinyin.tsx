@@ -60,3 +60,20 @@ assert.deepEqual(introductions({
 }).map(c => [c.at,c.chinese,c.khmer]), [
   [30,'王林','វ៉ាងលីន'], [5000,'义父','ឪពុកចិញ្ចឹម'], [9000,'仙界','ពិភពអមតៈ']
 ]);
+
+const highlighted = introductions({
+  glossary: 'Old Huang (老黄) -> ឡៅហ័ង\nGeneral / 将军 -> មេទ័ព',
+  cues: [{startMs:200, text:'老黄'}, {startMs:4100, text:'将军'}]
+}, [
+  {at:5200, candidates:['将军']},
+  {at:9000, candidates:['错字']},
+  {at:12000, chinese:'褚禄山', khmer:'ឈូ លូសាន'}
+]);
+assert.deepEqual(highlighted.map(c => [c.at,c.chinese]), [[200,'老黄'],[5200,'将军'],[12000,'褚禄山']]);
+assert.equal(pronunciation('Attack！ 杀'), 'shā');
+assert.equal(pronunciation('To unify the realm， 便可一统江山'), pronunciation('便可一统江山'));
+
+assert.equal(pronunciation('徐凤年'), 'xú fèng nián');
+assert.deepEqual(introductions({glossary:'Xu Xiao / 徐骁 -> ស៊ូ សៀវ\nWu Su / 吴素 -> អ៊ូ ស៊ូ'}, [
+  {at:1000, chinese:'徐骁', khmer:'ស្យូ សៀវ'}, {at:8000, candidates:['吴素']}
+]).map(c => c.khmer), ['ស្យូ សៀវ', 'អ៊ូ ស៊ូ']);
