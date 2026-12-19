@@ -2743,3 +2743,44 @@ test('Nested correction fields require fresh valid reviews before any changes ca
     assert.equal(invalid.ok, false);
   }
 });
+
+test('Repeated formatting errors retry only the failing subgroup and preserve successful sibling reviews', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: Array.from({length: 6}, () => ({text: '快走', translatedText: 'ឆាប់ទៅ!'}))
+  });
+  try {
+    const {executor, calls} = createThreeStageExecutor({
+      proReply: p => {
+        const ids = reviewIds(p);
+        if (ids.length === 6) return JSON.stringify({reviews: [{id: 4, approved:false, corrections: []}]});
+        if (ids[0] === 4 && ids.length === 3) return '{broken';
+        return approvals(ids);
+      },
+      chatgptHandler: p => approvals(reviewIds(p))
+    });
+    const state = await svc.runWorkforcePipeline(jobId, {
+      executorOverride: executor, enableChatGptQa: true, skipTranslationIfPresent: true
+    });
+    assert.deepEqual(calls.map(c => reviewIds(c.prompt)), [
+      [1,2,3,4,5,6], [1,2,3], [4,5,6], [4,5], [6], [1,2,3,4,5,6]
+    ]);
+    assert.match(calls[1].prompt, /wrong fields.*exactly these IDs once each: 1, 2, 3/);
+    assert.match(calls[3].prompt, /unreadable.*exactly these IDs once each: 4, 5/);
+    assert.equal(new Set(calls.map(c => c.opts.idempotencyKey)).size, calls.length);
+    assert.equal(state.batches[0].geminiReview.approved, 6);
+    assert.equal(state.batches[0].geminiReview.retries, 4);
+  } finally { cleanup(); }
+});
+
+test('Persistent invalid JSON stops at the second split without committing partial reviews', async () => {
+  const {recoverReview} = require('../src/workforce/review-recovery');
+  const items = Array.from({length: 20}, (_, i) => ({id:i+1}));
+  const sizes = [];
+  const result = await recoverReview('{broken', items, true, () => {}, async group => {
+    sizes.push(group.length);
+    return sizes.length === 1 ? approvals(group.map(row => row.id)) : '{broken';
+  });
+  assert.deepEqual(sizes, [10,10,5]);
+  assert.equal(result.ok, false);
+  assert.equal(result.reviewsById.size, 0);
+});

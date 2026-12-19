@@ -3791,7 +3791,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           }));
 
           const assertCurrent = this.batchGuard(job,batch);
-          const reviewPrompt = (items: {id: number}[]) =>
+          const reviewPrompt = (items: {id: number}[], hint = '') =>
             `You are a Senior Chinese-to-Khmer QA Manager.\n` +
             reviewContext +
             `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
@@ -3800,6 +3800,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             'For timing suggestions include proposedStartMs, proposedEndMs and timestampEvidence.\n' +
             reviewFormat(semanticDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+            (hint ? hint + '\n' : '') +
             `Batch:\n${JSON.stringify(items)}`;
 
           // Stage 2: Gemini Pro Reviewer (QA Pass 1)
@@ -3854,10 +3855,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           const validation = await recoverReview(rawReview, batchPayload, requireDetails, () => {
             this.reviewSignals.get(job.id)?.signal.throwIfAborted();
             assertCurrent();
-          }, (group, part) => {
+          }, (group, part, hint) => {
             batch.geminiReview!.retries++;
             this.persistJobState(state);
-            return exec.enqueuePrompt(reviewPrompt(group), {
+            return exec.enqueuePrompt(reviewPrompt(group, hint), {
               signal: this.reviewSignals.get(job.id)?.signal,
               model: reviewerModel, accountId: 'acc_primary', newChat: true,
               idempotencyKey: proIdempotencyKey + ':repair:' + part,
@@ -4137,7 +4138,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             chinese: c.text || '',
             khmer: c.translatedText || ''
           }));
-          const finalQaPrompt = (items: {id: number}[]) =>
+          const finalQaPrompt = (items: {id: number}[], hint = '') =>
             `You are the Final Khmer QA Editor (Pass 2 after Gemini Pro Review).\n` +
             reviewContext +
             `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
@@ -4145,6 +4146,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary context-specific terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
             reviewFormat(languageDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+            (hint ? hint + '\n' : '') +
             `Batch:\n${JSON.stringify(items)}`;
 
           batch.chatgptReview = { status: 'running', retries: 0 };
@@ -4280,11 +4282,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const valFinal = await recoverReview(rawFinalReview, postGeminiPayload, requireDetails, () => {
                 this.reviewSignals.get(job.id)?.signal.throwIfAborted();
                 finalGuard();
-              }, (group, part) => {
+              }, (group, part, hint) => {
                 cgRetryTotal++;
                 batch.chatgptReview!.retries++;
                 this.persistJobState(state);
-                return exec.enqueuePrompt(finalQaPrompt(group), {
+                return exec.enqueuePrompt(finalQaPrompt(group, hint), {
                   signal: this.reviewSignals.get(job.id)?.signal,
                   ...(observedChatGptModel ? { model: observedChatGptModel } : {}), accountId: chatGptWorker.id, newChat: true,
                   idempotencyKey: batchIdempotencyKey + ':repair:' + part,
