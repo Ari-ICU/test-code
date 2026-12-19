@@ -340,6 +340,11 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
 
   const isKhmerTarget = code === 'km' || code.includes('khmer');
   if (isKhmerTarget) {
+    // A standalone acknowledgement cannot be translated as a battle cry.
+    if (src.replace(/[\s\p{P}]/gu, '') === '是' &&
+        /^(?:ច្បាំង|ប្រយុទ្ធ|សង្គ្រាម)$/u.test(trans.replace(/[\s\p{P}]/gu, ''))) {
+      reasons.push('acknowledgement_translated_as_battle');
+    }
     if (CJK_KANA_HANGUL_RE.test(transForCjkCheck)) {
       reasons.push('untranslated_cjk');
     }

@@ -594,6 +594,27 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
   }));
 }
 
+// A single substituted character can reverse a short response. Only use this
+// constraint for visible dialogue, never for guessed Whisper or VAD text.
+function shortHardsub(anchor) {
+  if (anchor.source !== 'hardsub') return '';
+  const han = String(anchor.text || '').replace(/[\s\p{P}]/gu, '');
+  return /^\p{Script=Han}{1,2}$/u.test(han) ? han : '';
+}
+
+function reconcileHardsub(anchor, cue, targetLang) {
+  const visible = shortHardsub(anchor);
+  if (!visible || cue.locked || cue.humanApproved) return false;
+  const returned = String(cue.text || '').replace(/[\s\p{P}]/gu, '');
+  const mismatch = returned !== visible ||
+    (visible === '是' && !detectTranslationIssues(visible, cue.translatedText, targetLang).ok);
+  cue.text = anchor.text;
+  // The existing missing-translation pass will translate the original line
+  // with its neighbors. Never attach the conflicting translation to it.
+  if (mismatch) cue.translatedText = '';
+  return mismatch;
+}
+
 /**
  * Build a strict 1-to-1 ID-locked prompt where Gemini hears the attached audio/video clip
  * and translates every master anchor [1..K] without ever drifting timestamps or dropping lines.
@@ -615,7 +636,7 @@ function buildAnchorLockedChunkPrompt(chunk, totalChunks, masterAnchors, options
   const clipKind = chunk.mediaType === 'video' ? 'video scene clip' : 'audio clip';
 
   const anchorLines = masterAnchors
-    .map((a) => `[${a.id}] (${a.startTime} --> ${a.endTime}) ${a.text || '[Listen to spoken voice at this timestamp]'}`)
+    .map((a) => `[${a.id}] (${a.startTime} --> ${a.endTime}) ${shortHardsub(a) ? '[ON SCREEN] ' : ''}${a.text || '[Listen to spoken voice at this timestamp]'}`)
     .join('\n');
 
   return (
@@ -623,7 +644,7 @@ function buildAnchorLockedChunkPrompt(chunk, totalChunks, masterAnchors, options
     `You are a professional audiovisual translator translating Part ${chunk.index + 1}/${totalChunks} (${chunk.durationSec}s ${clipKind}) into ${targetLang}.\n` +
     `Below are the EXACT ${masterAnchors.length} frame-locked dialogue timestamps [1]..[${masterAnchors.length}] detected in this clip.\n\n` +
     `MANDATORY ZERO-MISS & SYNC RULES:\n` +
-    `1. Listen carefully to the attached ${clipKind} while reading each numbered [ID] line so you hear speaker gender, character identity and emotion, and fix any minor OCR homophone typos.\n` +
+    `1. Listen carefully to the attached ${clipKind} while reading each numbered [ID] line so you hear speaker gender, character identity and emotion, and resolve uncertain speech. For [ON SCREEN] lines copy the visible Chinese exactly into SRC without the marker. Translate those characters even for one-word replies. Never infer a battle cry from the scene.\n` +
     `2. Output EVERY SINGLE [ID] from [1] to [${masterAnchors.length}] in exact 1-to-1 order — NEVER skip, merge, split, or renumber any [ID]!\n` +
     `3. Only if an [ID] marked "[Listen to spoken voice...]" has zero human dialogue (pure music, battle SFX, grunts, or screams), write "[ID] SKIP" — NEVER output bracketed SFX descriptions like "[សំឡេងប្រយុទ្ធ]". Never skip real spoken dialogue lines!\n` +
     `4. Format EVERY line strictly inside one code block as:\n` +
@@ -731,10 +752,14 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
       }
     }
 
-    if (SKIP_MARKER_RE.test(kmText)) continue;
+    if (SKIP_MARKER_RE.test(kmText)) {
+      if (!isHardsubAnchor) continue;
+      kmText = '';
+      srcText = anchor.text;
+    }
     if (anchor.source === 'vad' && SFX_LABEL_RE.test(kmText)) continue;
     if (!srcText && !kmText) continue;
-    outCues.push({
+    const cue = {
       index: outCues.length + 1,
       startMs: anchor.startMs,
       endMs: anchor.endMs,
@@ -745,7 +770,9 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
       ...(emotion ? { emotion } : {}),
       ...(speaker ? { speaker } : {}),
       _anchorLocked: true
-    });
+    };
+    reconcileHardsub(anchor, cue, targetLang);
+    outCues.push(cue);
   }
   return outCues;
 }
@@ -1082,7 +1109,10 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
         const parsedMap = parseBatchTranslationResponse(raw, batchCues);
         for (const c of batchCues) {
           if (parsedMap[c.index]) {
-            cues[c.index - 1].translatedText = cleanTranslatedSubtitleText(parsedMap[c.index], targetLang);
+            const candidate = cleanTranslatedSubtitleText(parsedMap[c.index], targetLang);
+            if (detectTranslationIssues(c.text, candidate, targetLang, options).ok) {
+              cues[c.index - 1].translatedText = candidate;
+            }
           }
         }
       } catch (err) {
@@ -1677,6 +1707,20 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               _anchorLocked: Boolean(chunkVoiceAnchors?.hasHardsubs || (chunkVoiceAnchors?.whisperCues?.length > 0))
             };
           });
+          // A cached bilingual SRT may predate the source check. Match by
+          // exact times, since skipped VAD slots can shift array positions.
+          const byTime = new Map(masterAnchors.map(a => [a.startMs + ':' + a.endMs, a]));
+          let needsRepair = false;
+          for (const cue of restoredCues) {
+            const anchor = byTime.get(cue.startMs + ':' + cue.endMs);
+            if (anchor && reconcileHardsub(anchor, cue, targetLang)) needsRepair = true;
+          }
+          if (needsRepair) {
+            await ensureAllCuesTranslated(restoredCues, geminiBrowser, { ...options, targetLanguage: targetLang });
+            saveChunk(chunkSrtFile, restoredCues.map((c, idx) =>
+              `${idx + 1}\n${c.startTime} --> ${c.endTime}\nORIGINAL: ${c.text}\nTRANSLATION: ${c.translatedText}`
+            ).join('\n\n') + '\n');
+          }
           chunkResults[i] = alignAndShiftChunkCues(restoredCues, chunk.offsetMs, chunk.durationSec * 1000);
           completedCount++;
           const currentCues = assembleCurrentCues();

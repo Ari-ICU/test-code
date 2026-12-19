@@ -691,6 +691,28 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
   const emoAnchors = [
     { id: 1, startMs: 1000, endMs: 2500, startTime: '00:00:01,000', endTime: '00:00:02,500', text: '放肆！', source: 'hardsub' }
   ];
+  assert.equal(detectTranslationIssues('是！', 'ច្បាំង!', 'km').ok, false);
+  assert.equal(detectTranslationIssues('战！', 'ច្បាំង!', 'km').ok, true);
+  const replyAnchors = ['是', '战', '尊主', '是', '是'].map((text, i) => ({
+    ...emoAnchors[0], id: i + 1, text, startMs: i * 1000, endMs: i * 1000 + 800
+  }));
+  const replies = parseAnchorLockedChunkResponse([
+    '[1] SRC: 战 || KM: ច្បាំង', '[2] SRC: 战！ || KM: ច្បាំង',
+    '[3] SRC: 尊全 || KM: ទាំងអស់', '[4] SKIP', '[5] SRC: 是 || KM: ច្បាំង'
+  ].join('\n'), replyAnchors);
+  assert.deepEqual(replies.map(c => c.text), ['是', '战', '尊主', '是', '是']);
+  assert.deepEqual(replies.map(c => c.translatedText), ['', 'ច្បាំង', '', '', '']);
+  assert.deepEqual(replies.map(c => c.startMs), replyAnchors.map(a => a.startMs));
+  await ensureAllCuesTranslated(replies, { enqueuePrompt: async prompt => {
+    assert.ok(prompt.includes('[1] SRC: 是'));
+    assert.ok(!prompt.includes('[2] SRC:'));
+    return '[1] បាទ!\n[3] ម្ចាស់កំពូល\n[4] បាទ!\n[5] បាទ!';
+  }});
+  assert.deepEqual(replies.map(c => c.translatedText), ['បាទ!', 'ច្បាំង', 'ម្ចាស់កំពូល', 'បាទ!', 'បាទ!']);
+  const spoken = parseAnchorLockedChunkResponse('[1] SRC: 战 || KM: ច្បាំង',
+    [{ ...replyAnchors[0], source: 'whisper' }]);
+  assert.equal(spoken[0].text, '战');
+
   const parsedEmo = parseAnchorLockedChunkResponse(
     '[1] SRC: 放肆！ || KM: ថ្លើមធំណាស់! || EMO: angry || SPK: 王林',
     emoAnchors,
