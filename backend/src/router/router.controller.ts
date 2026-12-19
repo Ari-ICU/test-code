@@ -230,6 +230,13 @@ export class RouterController {
   async chatCompletions(@Req() req: any, @Body() body: any, @Res() res: any) {
     const startTime = Date.now();
     const wantStream = Boolean(body?.stream);
+    // Deep reviewer models regularly stream 2-4+ minute responses; the browser
+    // layer's 240s default caused spurious "Timed out waiting for complete Gemini
+    // Web response" failures. Callers may override via timeout_ms (4-30 min range).
+    const promptTimeoutMs = Math.max(
+      240000,
+      Math.min(1800000, Number(body?.timeout_ms) || 600000)
+    );
     const completionId = `chatcmpl-gemini-${Date.now()}`;
     const model = body?.model || 'gemini-web-auto';
     const abortController = new AbortController();
@@ -345,6 +352,7 @@ export class RouterController {
         const finalReplyText = await this.browserService.enqueuePrompt(formattedPrompt, {
           model,
           newChat: Boolean(new_chat),
+          timeoutMs: promptTimeoutMs,
           signal: disconnectTracker.signal,
           statusLabel: `API Router streaming (${model})...`,
           onStreamUpdate: (accumulatedText: string) => {
@@ -378,6 +386,7 @@ export class RouterController {
       const replyText = await this.browserService.enqueuePrompt(formattedPrompt, {
         model,
         newChat: Boolean(new_chat),
+        timeoutMs: promptTimeoutMs,
         signal: disconnectTracker.signal,
         statusLabel: `API Router request (${model})...`
       });
@@ -476,6 +485,7 @@ export class RouterController {
 
       const replyText = await this.browserService.enqueuePrompt(prompt, {
         model: modelAction.split(':')[0],
+        timeoutMs: 600000,
         statusLabel: `Gemini API Router (${modelAction})...`
       });
 
