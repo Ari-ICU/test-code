@@ -376,6 +376,25 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
   const { alignChunkWithHardsubs } = require('../src/engine/hardsubAligner');
   const { getChunkVoiceAnchors } = require('../src/engine/whisperAligner');
 
+  assert.equal(cleanHardsubOcrText('桂费保存二维网 从姐横扫羁二蝰锅'), '');
+  assert.equal(cleanHardsubOcrText('背后的星域之战更为凶险 ！ 从相预扫有二些啊'), '背后的星域之战更为凶险');
+  assert.equal(cleanHardsubOcrText('绝不可贸然行事 / 从相饭扫到二楚码 D0機信好友'), '绝不可贸然行事');
+  assert.equal(cleanHardsubOcrText('请把二维码发给我'), '请把二维码发给我');
+  const qrTimeline = buildMasterChunkAnchors({
+    hardsubSegments: [
+      {startMs: 28815, endMs: 29125, text: '桂费保存二维网 从姐横扫羁二蝰锅'},
+      {startMs: 29065, endMs: 29375, text: '封仙大比牵扯甚深'},
+      {startMs: 29315, endMs: 31375, text: '封仙大比牵扯甚深 校器保存二维研！ 从相预扫有二些码'},
+      {startMs: 31815, endMs: 33875, text: '背后的星域之战更为凶险 ！ 从相预扫有二些啊'},
+      {startMs: 35000, endMs: 36000, text: '快走 打开楼售扫-组'},
+      {startMs: 36300, endMs: 37500, text: '快走'}
+    ],
+    vadSegments: [{startMs:29490, endMs:31500}], whisperCues: []
+  });
+  assert.deepEqual(qrTimeline.map(c => c.text), ['封仙大比牵扯甚深','背后的星域之战更为凶险','快走','快走']);
+  assert.equal(qrTimeline[0].startMs, 29490);
+  assert.equal(qrTimeline[0].endMs, 31375);
+
   assert.strictEqual(cleanHardsubOcrText('→-淬炼铸成完美'), '淬炼铸成完美');
   assert.strictEqual(cleanHardsubOcrText('1円 别例下'), '别例下');
   assert.strictEqual(cleanHardsubOcrText('一毅然的新断机锁-G'), '一毅然的新断机锁');
@@ -423,7 +442,6 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
 
   // Zero-miss Master Anchor sync & Epic Donghua Khmer name verification
   const {
-    buildMasterChunkAnchors,
     parseAnchorLockedChunkResponse,
     parseEpisodeGlossaryResponse,
     extractEpisodeGlossaryViaBrowser,

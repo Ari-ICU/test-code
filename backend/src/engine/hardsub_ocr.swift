@@ -36,7 +36,16 @@ for (idx, filePath) in args.enumerated() {
         req.usesLanguageCorrection = true
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         try? handler.perform([req])
-        let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        // In a subtitle strip, a QR card can contain several tiny side labels.
+        // Preserve centered lines and same-size dialogue split into multiple boxes.
+        let boxes = req.results ?? []
+        let centerHeight = boxes.filter { abs($0.boundingBox.midX - 0.5) < 0.22 }
+            .map { $0.boundingBox.height }.max() ?? 0
+        let lines = boxes.filter {
+            let b = $0.boundingBox
+            if abs(b.midX - 0.5) < 0.22 { return true }
+            return b.height >= max(0.095, centerHeight * 0.7)
+        }.compactMap { $0.topCandidates(1).first?.string }
         let text = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock()
         outputs[idx] = text

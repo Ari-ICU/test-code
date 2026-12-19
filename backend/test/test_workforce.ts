@@ -351,6 +351,28 @@ async function runWorkforceTests() {
       targetLanguage: 'km'
     });
     const activeJob = ts.getJob(loaded.jobId);
+    // Structure changes must preserve stable IDs and the server's review metadata.
+    {
+      const version = activeJob.cuesVersion ?? 0;
+      const remove = () => ts.editCueDeletion(loaded.jobId, 1, 'delete', version);
+      assert.throws(() => ts.updateCues(loaded.jobId, activeJob.cues.slice(1)));
+      for (const field of ['locked', 'humanApproved']) {
+        const original = activeJob.cues[0][field];
+        activeJob.cues[0][field] = true;
+        assert.throws(remove, /Protected/);
+        activeJob.cues[0][field] = original;
+      }
+      const first = structuredClone(activeJob.cues[0]);
+      remove();
+      assert.deepStrictEqual(activeJob.cues.map(c => c.index), [2]);
+      assert.strictEqual(activeJob.cues[0].displayOrder, 1);
+      assert.throws(remove, /changed/);
+      assert.throws(() => ts.editCueDeletion(loaded.jobId, 2, 'undo', version + 1));
+      assert.throws(() => ts.editCueDeletion(loaded.jobId, 1, 'undo', version));
+      ts.editCueDeletion(loaded.jobId, 1, 'undo', version + 1);
+      assert.deepStrictEqual(activeJob.cues[0], {...first, displayOrder:1});
+      assert.throws(() => ts.editCueDeletion(loaded.jobId, 1, 'undo', version + 2));
+    }
     activeJob.cues[0].translatedText = '';
     activeJob.cues[1].translatedText = '';
 

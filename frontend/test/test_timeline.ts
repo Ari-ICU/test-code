@@ -26,3 +26,17 @@ cues[1].locked = false;
 cues[1].humanApproved = true;
 check('end', 5, 1500, 3500);
 console.log('Timeline move, resize, media bounds, neighboring cues, zoom and protection passed');
+
+import { cueAtTime, followScroll } from '../src/components/studio/timelineTiming';
+const x = 179.92 * 18;
+const left = followScroll(x, 112 * 18, 720, 20000);
+assert(left < x && left + 720 > x);
+assert.equal(followScroll(x, left, 720, 20000), left);
+assert.equal(followScroll(10, left, 720, 20000), 0);
+assert.equal(followScroll(19999, left, 720, 20000), 19280);
+assert.equal(followScroll(100, 0, 800, 720), 0);
+assert.equal(cueAtTime(cues, 999), 0);
+assert.equal(cueAtTime(cues, 1000), null);
+assert.equal(cueAtTime(cues, 1499), null);
+assert.equal(cueAtTime(cues, 1500), 1);
+assert.equal(cueAtTime([{startMs:0,endMs:500},{startMs:500,endMs:800}], 500), 1);

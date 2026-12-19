@@ -46,7 +46,16 @@ for (idx, filePath) in args.enumerated() {
         req.usesLanguageCorrection = true
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         try? handler.perform([req])
-        let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        // In a subtitle strip, a QR card can contain several tiny side labels.
+        // Preserve centered lines and same-size dialogue split into multiple boxes.
+        let boxes = req.results ?? []
+        let centerHeight = boxes.filter { abs($0.boundingBox.midX - 0.5) < 0.22 }
+            .map { $0.boundingBox.height }.max() ?? 0
+        let lines = boxes.filter {
+            let b = $0.boundingBox
+            if abs(b.midX - 0.5) < 0.22 { return true }
+            return b.height >= max(0.095, centerHeight * 0.7)
+        }.compactMap { $0.topCandidates(1).first?.string }
         let text = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock()
         outputs[idx] = text
@@ -80,9 +89,10 @@ function ensureHardsubOcrBinary() {
     const srcMatches =
       fs.existsSync(HARDSUB_OCR_SRC) &&
       fs.readFileSync(HARDSUB_OCR_SRC, 'utf8') === SWIFT_OCR_SOURCE;
-    if (srcMatches && fs.existsSync(HARDSUB_OCR_BIN)) return HARDSUB_OCR_BIN;
+    if (srcMatches && fs.existsSync(HARDSUB_OCR_BIN) &&
+        fs.statSync(HARDSUB_OCR_BIN).mtimeMs >= fs.statSync(HARDSUB_OCR_SRC).mtimeMs) return HARDSUB_OCR_BIN;
     fs.mkdirSync(MODELS_DIR, { recursive: true });
-    fs.writeFileSync(HARDSUB_OCR_SRC, SWIFT_OCR_SOURCE, 'utf8');
+    if (!srcMatches) fs.writeFileSync(HARDSUB_OCR_SRC, SWIFT_OCR_SOURCE, 'utf8');
     const modCache = path.join(os.tmpdir(), 'swift_mod_cache');
     fs.mkdirSync(modCache, { recursive: true });
     execFileSync('swiftc', ['-module-cache-path', modCache, '-O', HARDSUB_OCR_SRC, '-o', HARDSUB_OCR_BIN], {

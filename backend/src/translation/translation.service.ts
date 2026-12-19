@@ -922,6 +922,47 @@ export class TranslationService {
     return job;
   }
 
+  // Inline undo only. Never accept replacement text or approval metadata from the client.
+  private readonly deletedCues = new WeakMap<object, {
+    cue: any; position: number; cueId: number; version: number;
+  }>();
+
+  editCueDeletion(id: string, cueId: number, action: 'delete' | 'undo', version: number) {
+    const job = this.getJob(id);
+    if (!job || job.archived || job.status !== 'completed' || job.phase === 'polishing_khmer' || this.reviewing?.(id))
+      throw new ConflictException('Wait for processing to finish before editing subtitles.');
+    if (!Number.isSafeInteger(version) || version !== (job.cuesVersion ?? 0))
+      throw new ConflictException('Subtitles changed. Reload the latest draft before editing.');
+    if (!Number.isSafeInteger(cueId) || cueId <= 0 || !['delete', 'undo'].includes(action))
+      throw new BadRequestException('Invalid subtitle or action.');
+
+    const cues = job.cues.map((cue, i) => ({ ...cue, index: getStableCueId(cue, i + 1) }));
+    const position = cues.findIndex(c => c.index === cueId);
+    const removed = cues[position];
+    if (action === 'delete') {
+      if (!removed) throw new BadRequestException('Unknown subtitle.');
+      if (removed.locked || removed.humanApproved) throw new ConflictException('Protected subtitle.');
+      cues.splice(position, 1);
+    } else {
+      const last = this.deletedCues.get(job);
+      if (!last || last.version !== version || last.cueId !== cueId || position !== -1)
+        throw new ConflictException('This deletion can no longer be undone.');
+      cues.splice(last.position, 0, last.cue);
+    }
+    cues.forEach((cue, i) => { cue.displayOrder = i + 1; });
+    const next = { ...job, cues, cuesVersion: version + 1, qualityReport: null };
+    this.invalidateOutputs(next);
+    if (next.outputs?.srtPath) {
+      atomicWrite(next.outputs.srtPath, formatCuesToSrt(cues, {useTranslated:true,bilingual:false,stableIds:true}));
+      next.outputs.srtStage = 'draft';
+    }
+    Object.assign(job, next);
+    if (action === 'delete') this.deletedCues.set(job, {cue: removed, position, cueId, version: next.cuesVersion});
+    else this.deletedCues.delete(job);
+    this.broadcastJob(job);
+    return job;
+  }
+
   reviewCue(id: string, cueId: number, input: any) {
     const job = this.getJob(id);
     if (!job || job.status !== 'completed' || this.reviewing?.(id)) throw new ConflictException('Wait for processing to finish');

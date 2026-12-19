@@ -1,6 +1,7 @@
 'use client';
 
 import './workspace.css';
+import { cueAtTime } from '@/components/studio/timelineTiming';
 import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -462,23 +463,6 @@ export default function DashboardPage() {
 
   useEffect(() => { cuesRef.current = currentJob?.cues || []; }, [currentJob?.cues]);
 
-  // Find which line is on screen right now (cues are time-ordered → binary search)
-  const findCueAt = (ms: number) => {
-    const list = cuesRef.current;
-    let lo = 0;
-    let hi = list.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const c = list[mid];
-      const s = c.startMs ?? 0;
-      const e = c.endMs ?? 0;
-      if (ms < s) hi = mid - 1;
-      else if (ms > e) lo = mid + 1;
-      else return mid;
-    }
-    return list.findIndex((c) => (c.startMs ?? 0) <= ms && (c.endMs ?? 0) >= ms);
-  };
-
   // One sync tick: update the active subtitle cue
   const syncTick = () => {
     const v = videoRef.current;
@@ -493,10 +477,10 @@ export default function DashboardPage() {
     }
 
     const nowMs = v.currentTime * 1000;
-    const idx = findCueAt(!v.paused ? nowMs + 45 : nowMs);
+    const idx = cueAtTime(list as StudioCue[], nowMs);
     if (idx !== activeIdxRef.current) {
-      activeIdxRef.current = idx === -1 ? null : idx;
-      setActiveCueIndex(idx === -1 ? null : idx);
+      activeIdxRef.current = idx;
+      setActiveCueIndex(idx);
     }
   };
 
@@ -530,6 +514,8 @@ export default function DashboardPage() {
   const handleVideoPause = () => {
     setIsVideoPlaying(false);
     stopSyncLoop();
+    if (videoRef.current) setCurrentTimeSec(videoRef.current.currentTime);
+    syncTick();
   };
   const handleVideoSeeked = () => {
     activeIdxRef.current = -2 as any; // force refresh
@@ -591,7 +577,8 @@ export default function DashboardPage() {
     }
     const el = list.querySelector(`[data-idx="${activeCueIndex}"]`) as HTMLElement | null;
     if (el) {
-      list.scrollTo({ top: el.offsetTop - list.clientHeight / 2 + el.clientHeight / 2, behavior: 'smooth' });
+      const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      list.scrollTop += top - Math.max(0, (list.clientHeight - el.offsetHeight) / 2);
     }
   }, [activeCueIndex, autoFollowCues]);
 
@@ -1641,7 +1628,11 @@ export default function DashboardPage() {
     });
   };
 
-  const timingBusy = currentJob?.status !== 'completed' || aligningVoice || repairingTiming ||
+  const [editingStructure, setEditingStructure] = useState(false);
+  const structureBusy = useRef(false);
+  const selectedJobId = useRef(currentJob?.id);
+  useEffect(() => { selectedJobId.current = currentJob?.id; }, [currentJob?.id]);
+  const timingBusy = editingStructure || currentJob?.status !== 'completed' || aligningVoice || repairingTiming ||
     polishingTranslation || currentJob?.phase === 'polishing_khmer' ||
     workforceSnapshot?.jobs?.[currentJob?.id || '']?.approvalStatus === 'in_progress';
 
@@ -1822,90 +1813,53 @@ export default function DashboardPage() {
     });
   };
 
-  // Delete a single subtitle cue inline (with instant persistence and inline Undo)
   const handleDeleteCue = async (index: number) => {
-    if (!currentJob || !currentJob.cues || index < 0 || index >= currentJob.cues.length) return;
-    try {
-      await autosaveRef.current?.flush();
-    } catch (flushErr: any) {
-      reportStatus(flushErr?.message || 'Retry saving pending edits before deleting a cue.', 'error');
-      return;
-    }
+    const cue = currentJob?.cues?.[index];
+    if (!cue || !currentJob || timingBusy) return;
     const jobId = currentJob.id;
-    const deletedCue = currentJob.cues[index];
-    const updated = currentJob.cues.filter((_, i) => i !== index);
-
-    cuesRef.current = updated;
-    activeIdxRef.current = -2 as any;
-    setCurrentJob((prev) => (prev ? { ...prev, cues: updated } : null));
-    setActiveCueIndex((prev) => {
-      if (prev === null) return null;
-      if (prev === index) return null;
-      return prev > index ? prev - 1 : prev;
-    });
-    syncTick();
-
-    let undone = false;
-    const handleUndoDelete = async () => {
-      if (undone) return;
-      undone = true;
-      const base = [...cuesRef.current];
-      const insertAt = Math.min(index, base.length);
-      base.splice(insertAt, 0, deletedCue);
-      cuesRef.current = base;
-      activeIdxRef.current = -2 as any;
-      setCurrentJob((prev) => (prev ? { ...prev, cues: base } : null));
-      syncTick();
-
-      if (jobId) {
-        setSaveState('saving');
-        setSaveError(null);
-        try {
-          await jobsService.updateCues(jobId, base);
-          setSaveState('saved');
-          setExistingSrtInfo((prev) => (prev ? { ...prev, cueCount: base.length } : null));
-          reportStatus(`Restored subtitle #${insertAt + 1}`, 'success');
-        } catch (err: any) {
-          setSaveState('error');
-          setSaveError(err?.message || 'Failed to restore subtitle line');
-          reportStatus('Failed to restore subtitle line', 'error');
+    const change = async (action: 'delete' | 'undo', version?: number) => {
+      if (structureBusy.current || selectedJobId.current !== jobId) return;
+      structureBusy.current = true;
+      setEditingStructure(true);
+      try {
+        await autosaveRef.current?.flush();
+        if (selectedJobId.current !== jobId) return;
+        let next: TranslationJob;
+        if (jobId) {
+          if (action === 'delete') {
+            const saved = await jobsService.getJob(jobId);
+            const latest = saved.cues?.[index];
+            if (!latest || latest.index !== cue.index || latest.text !== cue.text ||
+                latest.translatedText !== cue.translatedText || latest.startMs !== cue.startMs || latest.endMs !== cue.endMs)
+              throw new Error('This line changed. Reload the latest draft before deleting.');
+            version = saved.cuesVersion ?? 0;
+          }
+          next = await apiRequest('/api/jobs/'+encodeURIComponent(jobId)+'/cues/'+cue.index+'/deletion', {
+            method: 'POST', body: { action, version }
+          });
+        } else {
+          const cues = [...cuesRef.current];
+          if (action === 'delete') cues.splice(index, 1);
+          else cues.splice(index, 0, cue);
+          next = { ...currentJob, cues };
         }
-      } else {
-        reportStatus(`Restored subtitle #${insertAt + 1}`, 'success');
+        if (selectedJobId.current !== jobId) return;
+        activeIdxRef.current = -2;
+        setCurrentJob(prev => prev && prev.id === jobId ? { ...prev, ...next } : prev);
+        setExistingSrtInfo(prev => prev ? { ...prev, cueCount: next.cues?.length ?? 0 } : null);
+        if (action === 'delete') {
+          reportStatus('Deleted subtitle #' + (index + 1), 'info', {
+            label: 'Undo', onClick: () => change('undo', next.cuesVersion)
+          });
+        } else reportStatus('Restored subtitle #' + (index + 1), 'success');
+      } catch (err: any) {
+        reportStatus(err?.message || 'Could not update subtitles.', 'error');
+      } finally {
+        structureBusy.current = false;
+        setEditingStructure(false);
       }
     };
-
-    if (!jobId) {
-      reportStatus(`Deleted subtitle #${index + 1}`, 'info', {
-        label: 'Undo',
-        onClick: handleUndoDelete
-      });
-      return;
-    }
-
-    setSaveState('saving');
-    setSaveError(null);
-    try {
-      await jobsService.updateCues(jobId, updated);
-      setSaveState('saved');
-      setExistingSrtInfo((prev) => (prev ? { ...prev, cueCount: updated.length } : null));
-      reportStatus(`Deleted subtitle #${index + 1}`, 'info', {
-        label: 'Undo',
-        onClick: handleUndoDelete
-      });
-    } catch (err: any) {
-      // Roll back optimistic delete if backend save failed
-      const rollback = [...cuesRef.current];
-      const insertAt = Math.min(index, rollback.length);
-      rollback.splice(insertAt, 0, deletedCue);
-      cuesRef.current = rollback;
-      activeIdxRef.current = -2 as any;
-      setCurrentJob((prev) => (prev ? { ...prev, cues: rollback } : null));
-      syncTick();
-      setSaveState('error');
-      setSaveError(err?.message || 'Failed to delete subtitle line');
-      reportStatus('Failed to delete subtitle line', 'error');
-    }
+    await change('delete');
   };
 
   const formatCueMsToSrt = (msRaw: number) => {
@@ -2705,6 +2659,8 @@ export default function DashboardPage() {
 
             {/* Bottom Multi-Track Editing Timeline */}
             <StudioTimeline
+              videoRef={videoRef}
+              playing={isVideoPlaying}
               key={currentJob?.id || 'preview'}
               timingBusy={timingBusy}
               onSetTiming={handleTimelineTiming}
@@ -2754,7 +2710,7 @@ export default function DashboardPage() {
               report={currentJob?.qualityReport}
               cast={cast}
               onReview={reviewCue}
-              busy={currentJob?.status!=='completed' || workforceSnapshot?.jobs?.[currentJob?.id || '']?.approvalStatus==='in_progress'}
+              busy={timingBusy}
               cueListRef={cueListRef}
               cues={normalizedStudioCues}
               activeCueIndex={activeCueIndex}

@@ -374,16 +374,37 @@ function parseBilingualCueText(rawText, targetLang = 'km') {
  * Build a 100% complete, frame-locked master anchor list for [0, chunkDurationMs] by combining
  * Vision OCR hardsub timestamps with any uncovered Whisper/Silero VAD speech bursts.
  */
+function cleanVisibleSegments(segments, vad = []) {
+  const result = [];
+  for (const raw of segments || []) {
+    const text = cleanHardsubOcrText(raw.text);
+    if (!text || isLikelyOcrNoiseSegment(text)) continue;
+    const banner = raw.hadAdWatermark || hasHardsubAdWatermark(raw.text);
+    const prev = result[result.length - 1];
+    // Only collapse overlapping OCR fragments with evidence of a banner.
+    // Repeated speech with distinct timings must stay separate.
+    if (prev && (banner || prev.hadAdWatermark) && raw.startMs <= prev.endMs &&
+        sourceKey(prev.text) === sourceKey(text) && raw.endMs - prev.startMs <= 6500) {
+      // Allow one OCR sample of overlap (8 fps) with the first speech onset.
+      const speech = vad.find(v => v.startMs >= prev.endMs - 125 && v.startMs - prev.endMs <= 250 &&
+        v.startMs < raw.endMs - 350);
+      if (speech && prev.endMs - prev.startMs <= 850 &&
+          !vad.some(v => v !== speech && v.startMs >= prev.startMs - 125 && v.startMs < prev.endMs)) {
+        prev.startMs = speech.startMs;
+      }
+      prev.endMs = Math.max(prev.endMs, raw.endMs);
+      prev.hadAdWatermark = true;
+      continue;
+    }
+    result.push({ ...raw, text, hadAdWatermark: Boolean(banner) });
+  }
+  return result;
+}
+
 function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
   if (!chunkVoiceAnchors) return [];
   const vadList = chunkVoiceAnchors.vadSegments || [];
-  const hardsubs = (chunkVoiceAnchors.hardsubSegments || [])
-    .map((h) => ({
-      ...h,
-      hadAdWatermark: hasHardsubAdWatermark(h?.text),
-      text: cleanHardsubOcrText(h?.text)
-    }))
-    .filter((h) => h.text && !isLikelyOcrNoiseSegment(h.text));
+  const hardsubs = cleanVisibleSegments(chunkVoiceAnchors.hardsubSegments, vadList);
 
   const WHISPER_HALLUCINATION_RE = /^(?:你不敢打我吗|请订阅|感谢观看|谢谢观看|字幕由|优优独播剧场)[?？!！。.\s]*$/i;
   const whisperValid = (chunkVoiceAnchors.whisperCues || []).filter((w) => {
@@ -1485,6 +1506,12 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     const key = require('crypto').createHash('sha256').update(snapshot).digest('hex');
     const file = path.join(workDir, 'source-evidence-' + key + '.json');
     if (!fs.existsSync(file)) saveChunk(file, snapshot);
+  }
+  // Clean cached OCR before chunk partitioning, glossary extraction and
+  // the final missing-line audit. Keep the original evidence file intact.
+  if (voiceTimeline?.hardsubSegments) {
+    voiceTimeline = { ...voiceTimeline,
+      hardsubSegments: cleanVisibleSegments(voiceTimeline.hardsubSegments, voiceTimeline.vadSegments) };
   }
   // Build a glossary from this episode alone.
   let effectiveMovieContext = options.movieContext || '';

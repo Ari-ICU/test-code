@@ -3,6 +3,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Clock,
+  LocateFixed,
   Loader2,
   Maximize2,
   ShieldCheck,
@@ -10,13 +11,15 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
-import { dragWindow, type TimingAction, type CueWindow } from './timelineTiming';
+import { followScroll, dragWindow, type TimingAction, type CueWindow } from './timelineTiming';
 import { StudioCue, formatTimecode, formatMsToSrtShort } from './types';
 
 interface StudioTimelineProps {
   fileName: string;
   durationSec: number;
   currentTimeSec: number;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  playing: boolean;
   cues: StudioCue[];
   activeCueIndex: number | null;
   timingOffsetMs: number;
@@ -40,6 +43,8 @@ export function StudioTimeline({
   fileName,
   durationSec,
   currentTimeSec,
+  videoRef,
+  playing,
   cues,
   activeCueIndex,
   timingOffsetMs,
@@ -123,6 +128,40 @@ export function StudioTimeline({
   const timelineWidth = Math.max(720, Math.ceil(effectiveDuration * pxPerSec));
   const playheadX = Math.min(timelineWidth, Math.max(0, currentTimeSec * pxPerSec));
 
+  const [follow, setFollow] = useState(true);
+  const cursorRef = useRef<HTMLDivElement>(null);
+  const clockRef = useRef<HTMLSpanElement>(null);
+
+  // Update only the cursor and clock at frame rate, not every cue component.
+  React.useLayoutEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+    let frame = 0;
+    function paint() {
+      const seconds = videoRef.current?.currentTime ?? currentTimeSec;
+      const x = Math.max(0, Math.min(timelineWidth - 1, seconds * pxPerSec));
+      if (cursorRef.current) cursorRef.current.style.left = x + 'px';
+      if (clockRef.current) clockRef.current.textContent = formatTimecode(seconds);
+      if (follow && !gesture.current && viewport) {
+        const left = viewport.scrollLeft;
+        const next = followScroll(x, left, viewport.clientWidth, timelineWidth);
+        if (Math.abs(next - left) >= 1) viewport.scrollLeft = next;
+      }
+    }
+    function tick() {
+      paint();
+      frame = requestAnimationFrame(tick);
+    }
+    paint();
+    if (playing) frame = requestAnimationFrame(tick);
+    const observer = new ResizeObserver(paint);
+    observer.observe(viewport);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [playing, currentTimeSec, pxPerSec, timelineWidth, follow, videoRef]);
+
   const tickInterval = useMemo(() => {
     if (pxPerSec >= 40) return 2;
     if (pxPerSec >= 20) return 5;
@@ -159,11 +198,18 @@ export function StudioTimeline({
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex-shrink-0">
             Timeline
           </span>
-          <span className="font-mono text-[11px] text-teal-400 bg-[#1f2229] border border-[#2a2e37] px-2 py-0.5 rounded flex-shrink-0">
+          <span ref={clockRef} className="font-mono text-[11px] text-teal-400 bg-[#1f2229] border border-[#2a2e37] px-2 py-0.5 rounded flex-shrink-0">
             {formatTimecode(currentTimeSec)}
           </span>
           <div className="h-3.5 w-px bg-[#2a2e37] flex-shrink-0" />
 
+          <button type="button" aria-label="Follow timeline playhead" aria-pressed={follow}
+            title={follow ? 'Pause timeline following' : 'Follow timeline playhead'}
+            onClick={() => setFollow(value => !value)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] shrink-0 ${follow
+              ? 'border-teal-500/40 bg-teal-500/10 text-teal-300' : 'border-zinc-700 text-zinc-400'}`}>
+            <LocateFixed size={14} /><span>Follow</span>
+          </button>
           {/* Timing Offset Nudge */}
           <div className="inline-flex items-center h-6 rounded border border-[#2a2e37] bg-[#121316] font-mono text-[10px] overflow-hidden flex-shrink-0">
             <button
@@ -398,6 +444,7 @@ export function StudioTimeline({
             {/* Live Playhead */}
             <div
               className="absolute top-0 bottom-0 w-px bg-red-500 pointer-events-none z-20"
+              ref={cursorRef}
               style={{ left: `${playheadX}px` }}
             >
               <div className="w-2.5 h-2.5 -ml-[5px] bg-red-500 rotate-45 -mt-1 rounded-[1px]" />

@@ -204,7 +204,7 @@ export function StudioSubtitleEditor({
       </div>
 
       {/* Subtitle Segment List */}
-      <div ref={cueListRef} className="cue-stack flex-1 overflow-y-auto scroll-smooth">
+      <div ref={cueListRef} className="cue-stack flex-1 overflow-y-auto">
         {visibleItems.length > 0 ? (
           visibleItems.map(({ cue, idx, status, reading }) => {
             const protectedLine = busy || cue.humanApproved || cue.locked;

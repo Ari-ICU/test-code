@@ -29,3 +29,23 @@ export function dragWindow(
   const shift = clamp(floor - startMs, ceiling - endMs);
   return { startMs: startMs + shift, endMs: endMs + shift };
 }
+
+// Keep space ahead of playback. Only pan when the cursor leaves the safe
+// area so a stationary playhead does not fight manual horizontal scrolling.
+export function followScroll(x: number, left: number, width: number, total: number) {
+  if (width <= 0) return left;
+  const max = Math.max(0, total - width);
+  if (x >= left + width * 0.08 && x <= left + width * 0.87) return Math.min(left, max);
+  return Math.max(0, Math.min(max, x - width * 0.32));
+}
+
+export function cueAtTime(cues: CueWindow[], ms: number) {
+  let lo = 0, hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cues[mid].startMs <= ms) lo = mid + 1;
+    else hi = mid;
+  }
+  const index = lo - 1;
+  return index >= 0 && ms < cues[index].endMs ? index : null;
+}

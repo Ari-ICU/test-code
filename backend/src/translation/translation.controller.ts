@@ -77,6 +77,13 @@ export class TranslationController {
   @Post('series')
   editSeries(@Body() input: any) { return this.translationService.changeLibrary(input); }
 
+  @Post(':jobId/cues/:cueId/deletion')
+  editDeletion(@Param('jobId') job: string, @Param('cueId') cue: string, @Body() input: any) {
+    return sanitizeJobForClient(this.translationService.editCueDeletion(
+      validateJobId(job), Number(cue), input?.action, input?.version
+    ));
+  }
+
   @Post(':jobId/cues/:cueId/review')
   reviewCue(@Param('jobId') job: string, @Param('cueId') cue: string, @Body() input: any) {
     return this.translationService.reviewCue(validateJobId(job),Number(cue),input);
