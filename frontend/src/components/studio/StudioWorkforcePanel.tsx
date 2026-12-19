@@ -1263,7 +1263,6 @@ export function StudioWorkforcePanel({
                         Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
                       </div>
                       <BatchReviewResults batch={b} />
-                      {b.lastError && <div className="text-red-400 break-words">{b.lastError}</div>}
                     </div>
                     <span className={`px-2 py-0.5 rounded border text-[10px] font-medium ${st.cls}`}>
                       {st.label}

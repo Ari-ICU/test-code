@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { ReviewError } from './BatchReviewResults';
 import { motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -896,7 +897,7 @@ function EmployeeDesk({
         {employee?.lastError && (
           <div className="rounded bg-red-500/10 border border-red-500/30 px-2 py-1.5 text-[10px] text-red-300 flex items-start gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-            <span className="line-clamp-2">{employee.lastError}</span>
+            <ReviewError message={employee.lastError}/>
           </div>
         )}
       </div>

@@ -567,9 +567,6 @@ export default function WorkforcePage() {
                                   Draft: {b.translatedCount} · Approved: {b.approvedCount} · Corrected: {b.correctedCount}
                                 </div>
                                 <BatchReviewResults batch={b} />
-                                {b.lastError && (
-                                  <div className="text-[11px] text-red-400 mt-1 break-words">{b.lastError}</div>
-                                )}
                               </div>
                               <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium flex-shrink-0 ${st.cls}`}>
                                 {st.label}

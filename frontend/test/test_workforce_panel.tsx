@@ -262,3 +262,10 @@ assert.equal(getBatchBadge(batchStatus({stage: 'changes_requested', correctedCou
 const reviewMarkup = renderToStaticMarkup(<BatchReviewResults batch={correctedBatch} />);
 assert.match(reviewMarkup, /Gemini.*3 approved · 1 corrected.*2 retry requests/);
 assert.match(reviewMarkup, /ChatGPT.*Failed.*Invalid scores/);
+
+const failedMarkup = renderToStaticMarkup(<BatchReviewResults batch={{
+  stage:'failed', correctedCount:0, geminiReview:{status:'failed', retries:0},
+  lastError:'Strict JSON validation rejected Gemini Pro batch 18 (invalid_schema: Unexpected review field "correction" on subtitle #283)'
+}}/>);
+assert.match(failedMarkup, /Batch #18.*unsupported correction format.*Retry Failed/);
+assert.match(failedMarkup, /<details.*subtitle #283.*<\/details>/);

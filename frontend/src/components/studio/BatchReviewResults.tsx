@@ -36,6 +36,7 @@ type Batch = {
   stage: string;
   correctedCount: number;
   reviewedByChatGpt?: boolean;
+  lastError?: string | null;
   geminiReview?: ReviewResult;
   chatgptReview?: ReviewResult;
 };
@@ -46,6 +47,22 @@ export function batchStatus(batch: Batch) {
   if (reviews.some(r => r?.status === 'running')) return 'reviewing';
   if (batch.stage === 'approved' && batch.correctedCount > 0) return 'ai_corrected';
   return batch.stage;
+}
+
+export function ReviewError({message}: {message: string}) {
+  const batch = message.match(/Strict JSON validation rejected (?:Gemini Pro )?batch (\d+)/i);
+  const issue = /Unexpected review field "corrections?"/.test(message)
+    ? 'The reviewer used an unsupported correction format.'
+    : /malformed_json/.test(message) ? 'The reviewer returned unreadable JSON.' : null;
+  if (!batch || !issue) return <div className="break-words">{message}</div>;
+  return (
+    <details className="min-w-0 break-words">
+      <summary className="cursor-pointer">
+        Batch #{batch[1]} · {issue} Draft retained. Use Retry Failed.
+      </summary>
+      <div className="mt-1 select-text text-zinc-400">{message}</div>
+    </details>
+  );
 }
 
 function Result({ name, result }: { name: string; result?: ReviewResult }) {
@@ -61,7 +78,7 @@ function Result({ name, result }: { name: string; result?: ReviewResult }) {
       <span className="inline-block w-16 font-medium text-zinc-200">{name}</span>
       <span className={failed ? 'text-red-400' : 'text-zinc-400'}>{details}</span>
       {result.retries > 0 && <span className="text-sky-300"> · {result.retries} retry {result.retries === 1 ? 'request' : 'requests'}</span>}
-      {failed && name === 'ChatGPT' && <div className="text-red-400">{result.error}</div>}
+      {failed && name === 'ChatGPT' && result.error && <div className="text-red-400"><ReviewError message={result.error}/></div>}
     </div>
   );
 }
@@ -71,6 +88,9 @@ export function BatchReviewResults({ batch }: { batch: Batch }) {
     <div className="mt-1.5 text-[11px] leading-5">
       <Result name="Gemini" result={batch.geminiReview} />
       <Result name="ChatGPT" result={batch.chatgptReview} />
+      {batch.lastError && batch.lastError !== batch.chatgptReview?.error && (
+        <div className="mt-1 text-red-400"><ReviewError message={batch.lastError}/></div>
+      )}
       {!batch.chatgptReview && batch.reviewedByChatGpt && <span>ChatGPT reviewed</span>}
     </div>
   );
