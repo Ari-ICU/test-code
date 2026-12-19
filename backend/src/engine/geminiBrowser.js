@@ -9,6 +9,11 @@ const { cleanPickerLabel, normalizeModelSlug, modelsExactlyMatch } = require('./
 const GEMINI_URL = 'https://gemini.google.com/app';
 const DEFAULT_DEBUG_PORT = 9223;
 
+// V5.2 duplicate prompt protection: stable SHA-1 content hash per prompt text.
+function computePromptHash(promptText) {
+  return crypto.createHash('sha1').update(String(promptText || '')).digest('hex');
+}
+
 // Shared per-port focus mutex so multiple tabs in the same Chrome window never fight over
 // active tab focus, file-chooser dialogs, or CDP input while still streaming responses in parallel.
 const chromePortLocks = new Map();
@@ -672,6 +677,15 @@ class GeminiBrowserController extends EventEmitter {
     this.lastError = null;
     this.queue = [];
     this.pendingRequestIds = new Set();
+    // V5.2 duplicate prompt protection: identical prompts are blocked while
+    // queued or in flight, and completed idempotency keys are never replayed
+    // unless the caller explicitly allows a safe retry.
+    this.queuedPromptHashes = new Set();
+    this.inFlightPromptHashes = new Set();
+    this.completedIdempotencyKeys = new Set();
+    this.maxCompletedIdempotencyKeys = 500;
+    // ChatGPT Web implements its own SHA-1 prompt-hash and idempotency dedup.
+    this.ownsPromptDedup = false;
     this.isProcessingQueue = false;
     this.messageCountInCurrentChat = 0;
     this.maxMessagesPerChat = options.maxMessagesPerChat || 18;
@@ -1973,10 +1987,15 @@ class GeminiBrowserController extends EventEmitter {
     }
   }
 
-  enqueuePrompt(promptText, options = {}) {
-    if (this.providerPause) return Promise.reject(new Error(this.lastError));
+  _computePromptHash(promptText) {
+    return computePromptHash(promptText);
+  }
+
+  // Legacy queue path for subclasses with their own duplicate protection.
+  _enqueuePromptLegacy(promptText, options = {}) {
     const key = options.idempotencyKey;
-    if (key && this.pendingRequestIds.has(key)) return Promise.reject(new Error('Duplicate Gemini request in progress'));
+    if (key && this.pendingRequestIds.has(key))
+      return Promise.reject(new Error('Duplicate Gemini request in progress'));
     if (key) this.pendingRequestIds.add(key);
     return new Promise((resolve, reject) => {
       const signal = options.signal;
@@ -1994,6 +2013,64 @@ class GeminiBrowserController extends EventEmitter {
       this.emit('status', this.getStatus());
       this.processQueue();
     }).finally(() => { if (key) this.pendingRequestIds.delete(key); });
+  }
+
+  enqueuePrompt(promptText, options = {}) {
+    if (this.providerPause) return Promise.reject(new Error(this.lastError));
+    // Subclasses that own their duplicate protection (ChatGPT Web) opt out of
+    // the Gemini-level hash/key bookkeeping to avoid double-gating rechecks.
+    if (this.ownsPromptDedup) {
+      return this._enqueuePromptLegacy(promptText, options);
+    }
+    const key = options.idempotencyKey || null;
+    const promptHash = this._computePromptHash(promptText);
+    const keyLabel = key ? `key:${key}` : null;
+    const duplicateReason =
+      this.queuedPromptHashes.has(promptHash) || this.inFlightPromptHashes.has(promptHash)
+        ? 'Duplicate Gemini prompt already queued or in progress'
+        : keyLabel &&
+          (this.queuedPromptHashes.has(keyLabel) || this.inFlightPromptHashes.has(keyLabel))
+        ? 'Duplicate Gemini request in progress'
+        : key && this.completedIdempotencyKeys.has(key) && !options.allowRetry
+        ? 'Duplicate Gemini prompt already completed'
+        : null;
+    if (duplicateReason) return Promise.reject(new Error(duplicateReason));
+    this.queuedPromptHashes.add(promptHash);
+    if (keyLabel) this.queuedPromptHashes.add(keyLabel);
+    return new Promise((resolve, reject) => {
+      const signal = options.signal;
+      if (signal?.aborted) return reject(new Error('Operation cancelled'));
+      const item = { promptText, promptHash, options: {...options}, resolve, reject };
+      const cancel = () => {
+        const index = this.queue.indexOf(item);
+        if (index < 0) return;
+        this.queue.splice(index, 1);
+        reject(new Error('Operation cancelled'));
+      };
+      item.dispose = () => signal?.removeEventListener('abort', cancel);
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.queue.push(item);
+      this.emit('status', this.getStatus());
+      this.processQueue();
+    })
+      .then((result) => {
+        if (key) {
+          this.completedIdempotencyKeys.add(key);
+          if (this.completedIdempotencyKeys.size > this.maxCompletedIdempotencyKeys) {
+            const oldest = this.completedIdempotencyKeys.values().next().value;
+            if (oldest !== undefined) this.completedIdempotencyKeys.delete(oldest);
+          }
+        }
+        return result;
+      })
+      .finally(() => {
+        this.queuedPromptHashes.delete(promptHash);
+        this.inFlightPromptHashes.delete(promptHash);
+        if (keyLabel) {
+          this.queuedPromptHashes.delete(keyLabel);
+          this.inFlightPromptHashes.delete(keyLabel);
+        }
+      });
   }
 
   clearQueue(reason = 'Queue cleared') {
@@ -2014,12 +2091,33 @@ class GeminiBrowserController extends EventEmitter {
     while (this.queue && this.queue.length > 0) {
       const item = this.queue.shift();
       item.dispose?.();
+      const itemKeyLabel = this.ownsPromptDedup
+        ? null
+        : item.options?.idempotencyKey
+        ? `key:${item.options.idempotencyKey}`
+        : null;
+      if (!this.ownsPromptDedup) {
+        this.queuedPromptHashes.delete(item.promptHash);
+        this.inFlightPromptHashes.add(item.promptHash);
+        if (itemKeyLabel) {
+          this.queuedPromptHashes.delete(itemKeyLabel);
+          this.inFlightPromptHashes.add(itemKeyLabel);
+        }
+      }
       if (this.providerPause) {
         item.reject(new Error(this.lastError));
+        if (!this.ownsPromptDedup) {
+          this.inFlightPromptHashes.delete(item.promptHash);
+          if (itemKeyLabel) this.inFlightPromptHashes.delete(itemKeyLabel);
+        }
         continue;
       }
       if (item.options?.signal?.aborted) {
         item.reject(new Error('Operation cancelled by user'));
+        if (!this.ownsPromptDedup) {
+          this.inFlightPromptHashes.delete(item.promptHash);
+          if (itemKeyLabel) this.inFlightPromptHashes.delete(itemKeyLabel);
+        }
         continue;
       }
       try {
@@ -2028,6 +2126,11 @@ class GeminiBrowserController extends EventEmitter {
       } catch (err) {
         if (item.options.submissionAttempted && err instanceof Error) err.promptSubmitted = true;
         item.reject(err);
+      } finally {
+        if (!this.ownsPromptDedup) {
+          this.inFlightPromptHashes.delete(item.promptHash);
+          if (itemKeyLabel) this.inFlightPromptHashes.delete(itemKeyLabel);
+        }
       }
     }
 
@@ -2770,121 +2873,10 @@ class GeminiBrowserController extends EventEmitter {
             }
           }
 
-          const candidateButtons = Array.from(inputArea.querySelectorAll('button')).filter(
-            (btn) => btn && btn.offsetParent !== null && !isNonSendButton(btn) && isBtnEnabled(btn)
-          );
-          candidateButtons.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
-
-          if (candidateButtons.length > 0) {
-            const btn = candidateButtons[0];
-            btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            const rect = btn.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              return {
-                found: true,
-                enabled: true,
-                x: rect.left + rect.width / 2,
-                y: rect.top + rect.height / 2
-              };
-            }
-          }
-
           return { found: false, enabled: false };
         });
 
-      const isStillUnsent = async () =>
-        this.page.evaluate((prevCount) => {
-          const newMr = document.querySelectorAll('section[data-test-id="model-response"], [data-test-id="model-response"]').length;
-          const legacyMr = document.querySelectorAll('model-response').length;
-          const turnDivs = document.querySelectorAll('[data-model-response-turn-id]').length;
-          const curCount = newMr || legacyMr || turnDivs;
-          if (curCount > prevCount) return false;
-
-          const stopBtn = document.querySelector(
-            'button[aria-label*="Stop response"], button[aria-label*="Stop generating"], button.stop-button'
-          );
-          if (stopBtn && stopBtn.offsetParent !== null) return false;
-
-          const ed =
-            document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
-            document.querySelector('[contenteditable="true"]') ||
-            document.querySelector('textarea');
-          const txt = (ed?.value !== undefined ? ed.value : ed?.innerText || '').trim();
-          return txt.length > 20;
-        }, initCount);
-
-      // Wait up to 3s for the Send button to become enabled (e.g., while media/large prompt settles)
-      let sendButtonResult = await locateSendButton();
-      for (let waitAttempt = 0; waitAttempt < 10 && sendButtonResult.found && !sendButtonResult.enabled; waitAttempt++) {
-        await this.page.waitForTimeout(300);
-        sendButtonResult = await locateSendButton();
-      }
-
-      options.signal?.throwIfAborted();
-      options.submissionAttempted = true;
-      // Attempt 1: Real CDP mouse click on the Send button
-      if (sendButtonResult && sendButtonResult.found && sendButtonResult.x && sendButtonResult.y) {
-        await this.page.clickAt(sendButtonResult.x, sendButtonResult.y);
-        await this.page.waitForTimeout(600);
-      }
-
-      // Attempt 2: Direct DOM .click() on the Send button if prompt remained unsent
-      options.signal?.throwIfAborted();
-      if (await isStillUnsent()) {
-        await this.page.evaluate(() => {
-          const sels = [
-            'button.send-button:not([disabled])',
-            'button[aria-label*="Send message"]:not([disabled])',
-            'button[aria-label*="Send prompt"]:not([disabled])',
-            'button[aria-label*="Send"]:not([disabled])',
-            'button[aria-label*="Submit"]:not([disabled])',
-            '.send-button-container button:not([disabled])',
-            'button:has(mat-icon[fonticon*="arrow_upward"]):not([disabled])'
-          ];
-          for (const sel of sels) {
-            try {
-              const btn = document.querySelector(sel);
-              if (btn && btn.offsetParent !== null && btn.getAttribute('aria-disabled') !== 'true') {
-                btn.click();
-                return true;
-              }
-            } catch (_) {}
-          }
-          return false;
-        });
-        await this.page.waitForTimeout(700);
-      }
-
-      // Attempt 3: Refocus the editor explicitly and press Enter
-      options.signal?.throwIfAborted();
-      if (await isStillUnsent()) {
-        await this.page.evaluate(() => {
-          const ed =
-            document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
-            document.querySelector('[contenteditable="true"]') ||
-            document.querySelector('textarea');
-          if (ed) {
-            ed.focus();
-            if (ed.tagName.toLowerCase() !== 'textarea') {
-              const sel = window.getSelection();
-              const range = document.createRange();
-              range.selectNodeContents(ed);
-              range.collapse(false);
-              sel.removeAllRanges();
-              sel.addRange(range);
-            }
-          }
-        });
-        await this.page.waitForTimeout(150);
-        await this.page.pressEnter();
-        await this.page.waitForTimeout(800);
-      }
-
-      // Fail fast instead of hanging 240s if the message never left the input box
-      options.signal?.throwIfAborted();
-      if (await isStillUnsent()) {
-        throw new Error('Failed to submit prompt in Gemini Web (message remained unsent in editor)');
-      }
+      await submitOnce(this.page, locateSendButton, promptText, options);
 
       return { initialResponseCount: initCount, preSendLastText: preLast };
     });
@@ -3117,10 +3109,45 @@ class GeminiBrowserController extends EventEmitter {
   }
 }
 
+// A disabled Send button is a pre-dispatch failure. Once a click or Enter
+// reaches CDP, a slow UI is not proof that the server missed the request.
+async function submitOnce(page, locate, prompt, options) {
+  const draftMatches = () => page.evaluate(expected => {
+    const editor = document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
+      document.querySelector('div.ql-editor[contenteditable="true"],rich-textarea div[contenteditable="true"],div[role="textbox"][contenteditable="true"],textarea');
+    const normalize = s => String(s || '').replace(/[\s\u200b]+/g,'');
+    if (!editor || normalize(editor.value ?? editor.innerText) !== normalize(expected)) return false;
+    editor.focus();
+    return true;
+  }, prompt);
+  let button;
+  for (let tick=0; tick<=30; tick++) {
+    options.signal?.throwIfAborted();
+    button = await locate();
+    if (button.enabled || (!button.found && tick>=10)) break;
+    if (tick<30) await page.waitForTimeout(400);
+  }
+  if ((button.found && !button.enabled) || !await draftMatches())
+    throw new Error('Gemini prompt remained unsent in editor. Send was disabled or the draft was incomplete.');
+  options.signal?.throwIfAborted();
+  options.submissionAttempted = true;
+  if (button.enabled) await page.clickAt(button.x,button.y);
+  else await page.pressEnter();
+  for (let tick=0; tick<10; tick++) {
+    await page.waitForTimeout(500);
+    options.signal?.throwIfAborted();
+    if (!await draftMatches()) return;
+  }
+  throw Object.assign(new Error('Gemini submission uncertain. Check the last chat before retrying.'),
+    {promptSubmitted:true});
+}
+
 module.exports = {
+  submitOnce,
   CdpPageSession,
   GeminiBrowserController,
   withChromePortLock,
+  computePromptHash,
   maskEmailAddress,
   classifyAccountPlanFromDom,
   normalizeModelSlug,

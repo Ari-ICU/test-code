@@ -450,39 +450,86 @@ export class BrowserService {
 
         const accountId = chosenWorker.id;
         const port = chosenWorker.debugPort || (accountId === 'acc_primary' ? 9223 : 9224);
-        const startTime = Date.now();
 
-        self.setAccountInFlight(accountId, 1);
-        self.wsHub.addLog(
-          'gemini',
-          'info',
-          `[Router] Dispatched task to Account [${accountId}] (Port ${port})`
-        );
+        // V5.2 account failover: when a dispatch fails provably before the
+        // prompt was submitted, hand the same prompt to another eligible Gemini
+        // worker instead of failing the whole batch. Submitted, timed-out,
+        // duplicate, aborted and provider-paused errors are never replayed.
+        const failoverCandidates = options.accountId
+          ? [chosenWorker]
+          : [chosenWorker, ...allWorkers.filter((w) => w !== chosenWorker && w.provider !== 'chatgpt' &&
+              (!requestedModel || requestedModel === 'auto' || requestedModel === 'default' ||
+                hasVerifiedAccess(w, requestedModel)))];
 
-        try {
-          const res = await chosenWorker.controller.enqueuePrompt(promptText, {
-            ...options,
-            statusLabel: `[${accountId}] ${options.statusLabel || 'Translating...'}`
-          });
-          const latency = Date.now() - startTime;
-          self.clearAccountFailed(accountId);
-          self.recordAccountServed(accountId, latency);
+        let lastError: any = null;
+        for (let attemptIdx = 0; attemptIdx < failoverCandidates.length; attemptIdx++) {
+          const worker = failoverCandidates[attemptIdx];
+          const workerAccountId = worker.id;
+          const workerPort = worker.debugPort || (workerAccountId === 'acc_primary' ? 9223 : 9224);
+          const startTime = Date.now();
+
+          self.setAccountInFlight(workerAccountId, 1);
           self.wsHub.addLog(
             'gemini',
-            'success',
-            `[Router] Account [${accountId}] finished in ${latency}ms`
+            'info',
+            `[Router] Dispatched task to Account [${workerAccountId}] (Port ${workerPort})`
           );
-          return res;
-        } catch (err: any) {
-          self.wsHub.addLog(
-            'gemini',
-            'error',
-            `[Router] Task failed on Account [${accountId}]: ${err.message}`
-          );
-          throw err;
-        } finally {
-          self.setAccountInFlight(accountId, -1);
+          try {
+            const res = await worker.controller.enqueuePrompt(promptText, {
+              ...options,
+              statusLabel: `[${workerAccountId}] ${options.statusLabel || 'Translating...'}`
+            });
+            const latency = Date.now() - startTime;
+            self.clearAccountFailed(workerAccountId);
+            self.recordAccountServed(workerAccountId, latency);
+            self.wsHub.addLog(
+              'gemini',
+              'success',
+              `[Router] Account [${workerAccountId}] finished in ${latency}ms`
+            );
+            return res;
+          } catch (err: any) {
+            lastError = err;
+            self.wsHub.addLog(
+              'gemini',
+              'error',
+              `[Router] Task failed on Account [${workerAccountId}]: ${err.message}`
+            );
+            const errMsg = String(err?.message || '').toLowerCase();
+            const alreadySubmitted =
+              Boolean(err?.promptSubmitted) || errMsg.includes('timed out') || errMsg.includes('duplicate');
+            const requiresManual =
+              /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|captcha|login_required|sign-in|sign in|rate\s*limit|quota/i.test(
+                errMsg
+              );
+            const preSubmissionTransient =
+              errMsg.includes('encountered an error') ||
+              errMsg.includes('encountering an error') ||
+              errMsg.includes('try again') ||
+              errMsg.includes('remained unsent') ||
+              errMsg.includes('no ready') ||
+              errMsg.includes('unavailable or in cooldown');
+            const aborted = Boolean(options.signal?.aborted);
+            if (
+              alreadySubmitted ||
+              requiresManual ||
+              aborted ||
+              !preSubmissionTransient ||
+              attemptIdx + 1 >= failoverCandidates.length
+            ) {
+              throw err;
+            }
+            self.markAccountFailed(workerAccountId);
+            self.wsHub.addLog(
+              'gemini',
+              'warn',
+              `[Router] V5.2 failover: retrying the unsent prompt on Account [${failoverCandidates[attemptIdx + 1]?.id}]`
+            );
+          } finally {
+            self.setAccountInFlight(workerAccountId, -1);
+          }
         }
+        throw lastError || new Error('No ready Google account could execute the prompt');
       }
     };
   }

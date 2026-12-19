@@ -1114,7 +1114,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         const existing = this.jobStates.get(job.id);
         const existingApproved = existing && existing.approvalStatus === 'approved';
         if (!existing || (!existingApproved && existing.batches.every((b) => b.stage === 'waiting' || b.stage === 'translating'))) {
-          const batches = this.buildBatches(cues, Number(job.batchSize) || 20).map((b) => ({
+          const batches = this.ensureTranslationKeys(job.id, this.buildBatches(cues, Number(job.batchSize) || 25)).map((b) => ({
             ...b,
             stage: 'translation_completed' as const,
             translatedCount: b.endCueIndex - b.startCueIndex + 1
@@ -1429,7 +1429,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if(!verified.ok)throw new ConflictException(verified.error||'Model unavailable');
       signal.throwIfAborted();
       observed?.(verified.observedModel||room.model);
-      return await this.browserService.enqueuePrompt(prompt,{...options,model:room.model,accountId:'acc_primary'});
+      // V5.2: Room 101 lets the pool router load-balance across ready Gemini
+      // accounts (independent workers); Room 102 fails over from the primary
+      // Pro account when it is unavailable.
+      return await this.browserService.enqueuePrompt(prompt,{
+        ...options,
+        model:room.model,
+        ...(stage==='101'?{}:{accountId:this.pickReviewerAccount(room.model)})
+      });
     } finally {release();}
   }
 
@@ -2863,7 +2870,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   private buildBatches(cues: any[], batchSize: number): BatchRecord[] {
-    const safeSize = Math.max(1, Math.min(50, Math.round(batchSize || 20)));
+    // V5.2 auto batch splitting: one shared clamp (1..100, default 25) for job
+    // creation, the review pipeline and the Stage-0 browser translation pass.
+    const safeSize = Math.max(1, Math.min(100, Math.round(Number(batchSize) || 25)));
     const ranges = sceneBatches(cues,safeSize);
     const totalBatches = ranges.length;
     const nowIso = new Date().toISOString();
@@ -2893,6 +2902,43 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       });
     }
     return batches;
+  }
+
+  // V5.2 checkpoint recovery: persist one stable translator prompt key per batch
+  // so restarts and retries can deduplicate submissions instead of replaying.
+  private ensureTranslationKeys(jobId: string, batches: BatchRecord[]) {
+    for (const b of batches) {
+      if (!b.translationKey) b.translationKey = `${jobId}:trans:batch:${b.batchIndex}`;
+    }
+    return batches;
+  }
+
+  /**
+   * V5.2 account failover for Room 102: keep the primary Pro account when it is
+   * ready, otherwise hand the review prompt to any other ready Gemini account
+   * with verified access to the reviewer model.
+   */
+  public pickReviewerAccount(modelSlug?: string | null): string {
+    try {
+      const workers =
+        typeof this.browserService?.getReadyWorkers === 'function'
+          ? this.browserService.getReadyWorkers().filter((w) => w.provider !== 'chatgpt')
+          : [];
+      if (workers.some((w) => w.id === 'acc_primary')) return 'acc_primary';
+      const slug = String(modelSlug || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9.]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const eligible =
+        slug && slug !== 'auto' && slug !== 'default'
+          ? workers.filter((w) => (w.availableModels || []).includes(slug))
+          : workers;
+      if (eligible.length > 0) return eligible[0].id;
+      return workers[0]?.id || 'acc_primary';
+    } catch (_) {
+      return 'acc_primary';
+    }
   }
 
   public cancelJobWorkforce(jobId: string) {
@@ -3243,7 +3289,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       const batches =
         options.retryOnlyFailed && existingState && existingState.batches.length > 0
           ? existingState.batches
-          : this.buildBatches(job.cues, Math.max(1, Math.min(100,Math.floor(Number(options.batchSize)||20))));
+          : this.buildBatches(job.cues, options.batchSize ?? job.batchSize ?? 25);
+      // V5.2: older checkpoints have no translator key yet; backfill it in place.
+      this.ensureTranslationKeys(jobId, batches);
 
       const state: JobWorkforceState = {
         jobId,
@@ -3279,11 +3327,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         // ---- STAGE 1: Employee 1 (Gemini Translator — 1 worker per Free account in parallel) ----
         this.syncTranslatorPoolFromAccounts();
         const connectedPoolWorkers =
-          !options.executorOverride && this.translatorWorkers.length > 1
+          !options.executorOverride && this.translatorWorkers.length >= 1
             ? this.translatorWorkers.filter((w) => w.connectionStatus === 'connected')
             : [];
 
-        const activeWorkers = connectedPoolWorkers.length > 1 ? connectedPoolWorkers : null;
+        const activeWorkers = connectedPoolWorkers.length > 0 ? connectedPoolWorkers : null;
         if (activeWorkers) {
           for (const w of activeWorkers) {
             w.status = 'WORKING';
@@ -3394,14 +3442,67 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 ? eligible.find(w => w.id !== assignedWorker.accountId && !this.browserService.isAccountBusy(w.id))
                 : undefined;
               if (alternate) this.addWorkflowWarning(state, 'Switched translator before sending batch ' + (batch.batchIndex + 1));
-              const rawReply = await exec.enqueuePrompt(prompt, {
+              // V5.2 duplicate prompt protection + smart retry with account failover.
+              // The stable per-batch key is persisted with the checkpoint, so a
+              // resumed run can never double-submit a batch that already ran.
+              const promptOptions: any = {
                 signal: controller.signal,
                 timeoutMs: 420000,
                 newChat: true,
                 model: batchModel,
+                idempotencyKey: batch.translationKey,
+                allowRetry: Boolean(options.retryOnlyFailed),
                 ...(assignedWorker ? { accountId: alternate?.id || assignedWorker.accountId } : {}),
                 statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-              });
+              };
+              let rawReply = '';
+              let lastPromptErr: any = null;
+              let failoverAccountId: string | null = null;
+              for (let attempt = 1; attempt <= 2; attempt++) {
+                try {
+                  rawReply = await exec.enqueuePrompt(prompt, attempt === 1 ? promptOptions : {
+                    ...promptOptions,
+                    newChat: true,
+                    allowRetry: true,
+                    ...(failoverAccountId ? { accountId: failoverAccountId } : {}),
+                    statusLabel: `${promptOptions.statusLabel} (Safe retry)`
+                  });
+                  lastPromptErr = null;
+                  break;
+                } catch (promptErr: any) {
+                  lastPromptErr = promptErr;
+                  if (controller.signal.aborted || this.cancelledJobs.has(jobId)) throw promptErr;
+                  const errMsg = String(promptErr?.message || '').toLowerCase();
+                  const alreadySubmitted =
+                    Boolean(promptErr?.promptSubmitted) || errMsg.includes('timed out') || errMsg.includes('duplicate');
+                  const requiresManual =
+                    /disconnect|closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|captcha|login_required|sign-in|sign in|rate\s*limit|quota/i.test(
+                      errMsg
+                    );
+                  const preSubmissionTransient =
+                    errMsg.includes('encountered an error') ||
+                    errMsg.includes('encountering an error') ||
+                    errMsg.includes('try again') ||
+                    errMsg.includes('remained unsent') ||
+                    errMsg.includes('no ready') ||
+                    errMsg.includes('unavailable or in cooldown');
+                  if (!preSubmissionTransient || alreadySubmitted || requiresManual || attempt >= 2) throw promptErr;
+                  // Fail over to another ready Gemini account before resubmitting.
+                  if (!options.executorOverride && typeof this.browserService.getReadyWorkers === 'function') {
+                    const readyAlternate = this.browserService.getReadyWorkers().find(w =>
+                      w.provider !== 'chatgpt' &&
+                      w.id !== promptOptions.accountId &&
+                      (batchModel === 'auto' || !w.availableModels || w.availableModels.includes(batchModel)) &&
+                      !this.browserService.isAccountBusy(w.id));
+                    if (readyAlternate) failoverAccountId = readyAlternate.id;
+                  }
+                  this.addWorkflowWarning(state,
+                    `Batch ${batch.batchIndex + 1} retried after a safe pre-submission error` +
+                    (failoverAccountId ? ` on account ${failoverAccountId}` : ''));
+                  await new Promise((r) => setTimeout(r, 1500));
+                }
+              }
+              if (lastPromptErr) throw lastPromptErr;
               controller.signal.throwIfAborted();
               assertCurrent();
               const parsedMap = parseBatchTranslationResponse(rawReply, editable.map(e=>e.cue), { strict: true });
@@ -3728,6 +3829,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
 
     const reviewerModel = reviewerInfo?.model;
+    // V5.2 account failover: prefer the primary Pro account, else any ready
+    // Gemini account with verified access to the reviewer model.
+    const reviewerAccountId = this.pickReviewerAccount(reviewerModel);
+    if (reviewerAccountId !== 'acc_primary') {
+      this.addWorkflowWarning(state, `Gemini Pro review failed over to account ${reviewerAccountId}`);
+    }
     const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
       (b) => (!retryIndices || retryIndices.has(b.batchIndex)) &&
@@ -3923,7 +4030,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 signal: this.reviewSignals.get(job.id)?.signal,
                 timeoutMs: 600000,
                 model: reviewerModel,
-                accountId: 'acc_primary',
+                accountId: reviewerAccountId,
                 newChat: true,
                 idempotencyKey: proIdempotencyKey,
                 statusLabel:
@@ -3971,7 +4078,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             return exec.enqueuePrompt(reviewPrompt(group, hint), {
               signal: this.reviewSignals.get(job.id)?.signal,
               timeoutMs: 600000,
-              model: reviewerModel, accountId: 'acc_primary', newChat: true,
+              model: reviewerModel, accountId: reviewerAccountId, newChat: true,
               idempotencyKey: proIdempotencyKey + ':repair:' + part,
               statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
             });

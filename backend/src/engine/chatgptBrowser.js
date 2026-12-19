@@ -258,6 +258,8 @@ class ChatGPTBrowserController extends GeminiBrowserController {
     this.queuedPromptHashes = new Set();
     this.submittedInCurrentChat = new Set();
     this.completedIdempotencyKeys = new Set();
+    // The Gemini base queue must not double-gate prompts this controller already dedups.
+    this.ownsPromptDedup = true;
   }
 
   _computePromptHash(promptText) {

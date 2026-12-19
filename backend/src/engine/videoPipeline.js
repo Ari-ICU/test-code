@@ -1023,6 +1023,10 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
         model: options.model,
         accountId: worker.id,
         statusLabel: `[${worker.email || worker.id}] ${statusPrefix} batch ${b + 1}/${totalBatches} (${getLanguageName(targetLang)})...`,
+        // V5.2 duplicate prompt protection: one stable key per phase + batch so
+        // parallel workers and resumed runs never double-submit the same batch.
+        idempotencyKey: `${options.phaseName || 'translation'}:${b + 1}`,
+        allowRetry: true,
         newChat: b === 0 ? Boolean(options.startFreshChat ?? true) : true,
         signal: options.signal,
         onStreamUpdate: (partialText) => {
@@ -2387,6 +2391,7 @@ module.exports = {
   TRANSLATION_STYLES,
   getLanguageName,
   getTranslationStyleGuide,
+  selectTranslatorWorkers,
   probeVideoFile,
   extractEmbeddedSubtitle,
   splitVideoMediaIntoChunks,

@@ -160,6 +160,9 @@ export interface ReviewResult {
 
 export interface BatchRecord {
   pendingRecheck?: boolean;
+  // V5.2: stable per-batch translator prompt key persisted in workforce_state.json
+  // so a resumed run never replays a prompt that may already have been submitted.
+  translationKey?: string;
   geminiReview?: ReviewResult;
   chatgptReview?: ReviewResult;
   batchIndex: number;

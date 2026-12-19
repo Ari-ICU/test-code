@@ -26,6 +26,17 @@ The preview uses decoded frame timestamps on browsers with video frame callbacks
 
 Press **字 · អានឈ្មោះ** to pause, then drag around one name or role. For vertical credits, select the small role column separately from the larger name. This also works before importing subtitles. Only the selected pixels go to the Studio backend for macOS Vision OCR. The preview leaves subtitles and exports unchanged. Select a candidate or type the Chinese text to correct calligraphy. Khmer explanations are available for known roles, cast and glossary entries. Close the card to return to the paused video.
 
+## V5.2 multi-account reliability for long episodes
+
+Long translations no longer stop when one Gemini account hits a usage limit or a prompt fails.
+
+1. **Independent workers.** Every ready Free Gemini account runs its own translator desk. Room 101 dispatches batches to the connected desks with work stealing, and the Stage-0 video translation pass selects Free accounts first so the primary Pro account stays reserved for Room 102 review. Review prompts from Projects load-balance across ready accounts instead of pinning one tab.
+2. **Duplicate prompt protection.** Gemini prompts are hashed (SHA-1). An identical prompt is refused while another copy is queued or streaming, and a completed batch key is never replayed. Each batch carries a stable key such as `jobId:trans:batch:3`, persisted with the checkpoint, so a resumed run cannot double-submit a batch that already ran. Safe retries pass explicitly with `allowRetry`.
+3. **Smart retry.** Only pre-submission transient errors ("encountered an error", "remained unsent", account unavailable) are retried, once, in a fresh chat. Timeouts, disconnects, challenges, rate limits and duplicate refusals never resubmit, because the provider may already have the prompt. **Workforce → Retry Failed** re-prompts only the failed batches; completed translations, reviews and approvals are kept.
+4. **Account failover.** When a dispatch fails provably before submission, the pool router hands the prompt to another ready Gemini account with verified model access. Room 102 review fails over from `acc_primary` to any other ready account that can run the reviewer model. An account paused by a usage limit or challenge is excluded from routing while its desks keep serving other batches.
+5. **Checkpoint recovery.** Batch stages, translator keys and review results are written atomically after every batch. After a restart the job reloads as interrupted; **Resume**/Retry continues from the saved batches, and Stage-0 translation skips cues already verified in a previous pass.
+6. **Auto batch splitting.** Batch size uses one shared clamp (1–100 cues, default 25) for job creation, the review pipeline and the Stage-0 pass, splitting long episodes into scene-aware batches automatically.
+
 ## Optional recovery
 
 Set `STUDIO_AUTO_RESUME_REVIEWS=true` before starting Studio to allow eligible interrupted jobs to resume automatically. The periodic monitor checks about every 45 seconds while the primary browser is connected and idle. A changed draft, failed batch or possibly active provider request requires manual review. Keep this option off to retain manual control over new provider requests.

@@ -9,7 +9,7 @@ const suites = {
   phase1: 'test_phase1_security.ts', phase2: 'test_phase2_cue_validation.ts',
   phase4: 'test_phase4_router_ws_chatgpt.ts', phase6: 'test_phase6_low_priority.ts',
   workforce: 'test_workforce.ts', detection: 'test_account_detection.ts', recovery: 'test_recovery_v3.ts',
-  v3: 'test_studio_v3.ts', universal: 'test_universal.ts', v4:'test_v4.ts', v5:'test_v5.ts'
+  v3: 'test_studio_v3.ts', universal: 'test_universal.ts', v4:'test_v4.ts', v5:'test_v5.ts', v52:'test_v52.ts'
 };
 const requested = process.argv.slice(2).map(key => key === 'v2' ? 'studio' : key);
 if (requested.some(key => !Object.hasOwn(suites,key))) throw Error('Unknown test suite');

@@ -2,7 +2,7 @@
 
 ## V5 engineering preview
 
-See the [V5 guide](docs/v5/README.md) for review recovery, subtitle exports, Khmer QA, series memory, optional SQLite storage, editing and dubbing. Existing JSON projects work without migration.
+See the [V5 guide](docs/v5/README.md) for review recovery, subtitle exports, Khmer QA, series memory, optional SQLite storage, editing, dubbing and the V5.2 multi-account reliability features (independent workers, duplicate prompt protection, smart retry, account failover, checkpoint recovery and auto batch splitting). Existing JSON projects work without migration.
 
 Run `npm run dev` and open [Projects](http://localhost:3000/projects) to import a novel or Chinese subtitles. Review source and context, preview the 4.0 batch, compare the three room outputs and approve each segment. The [media workspace](http://localhost:3000/) handles video and audio. Keep browser debugging local.
 
