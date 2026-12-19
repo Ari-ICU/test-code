@@ -376,8 +376,8 @@ export default function DashboardPage() {
   const [reelDuration, setReelDuration] = useState(75);
   const [reelBadge, setReelBadge] = useState('រឿងគំនូរជីវចលចិន • ភាគថ្មី');
   const [reelTitle, setReelTitle] = useState('ឈុតប្រយុទ្ធពិសេស!');
-  const [reelSubtitle, setReelSubtitle] = useState('RENEGADE IMMORTAL | WANG LIN');
-  const [reelCta, setReelCta] = useState('Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!');
+  const [reelSubtitle, setReelSubtitle] = useState('');
+  const [reelCta, setReelCta] = useState('តាមដានទំព័រដើម្បីមើលភាគបន្ត!');
   const [reelOutputDir, setReelOutputDir] = useState('');
   const [splitPartCount, setSplitPartCount] = useState<3 | 4 | 5>(4);
   const [splitAspect, setSplitAspect] = useState<'9:16' | '16:9'>('9:16');
@@ -1285,12 +1285,8 @@ export default function DashboardPage() {
     const kmDigits = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
     const epNum = epMatch ? epMatch[1] : '';
     const epKm = epNum ? epNum.replace(/\d/g, (d) => kmDigits[Number(d)] || d) : '';
-    const seriesRaw = epMatch
-      ? fname.slice(0, epMatch.index).replace(/[_]+/g, ' ').replace(/MULTI\s*SUB/gi, '').trim()
-      : '';
-    const series = seriesRaw && !/^\d{4}-\d{2}-\d{2}/.test(seriesRaw) ? seriesRaw.toUpperCase() : 'RENEGADE IMMORTAL';
     const badge = epKm ? `រឿងគំនូរជីវចលចិន • ភាគ ${epKm}` : 'រឿងគំនូរជីវចលចិន • ភាគថ្មី';
-    const subtitle = epNum ? `${series} | EP ${epNum}` : series;
+    const subtitle = '';
 
     const dur = videoRef.current?.duration || Math.ceil(((cues[cues.length - 1]?.endMs || 600000) / 1000) + 10);
     const minStart = Math.min(90, Math.floor(dur * 0.1));
@@ -1380,9 +1376,6 @@ export default function DashboardPage() {
         const kmDigits = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
         const epKm = epMatch[1].replace(/\d/g, (d) => kmDigits[Number(d)] || d);
         setReelBadge(`រឿងគំនូរជីវចលចិន • ភាគ ${epKm}`);
-        const seriesRaw = fname.slice(0, epMatch.index).replace(/[_]+/g, ' ').replace(/MULTI\s*SUB/gi, '').trim();
-        const series = seriesRaw && !/^\d{4}-\d{2}-\d{2}/.test(seriesRaw) ? seriesRaw.toUpperCase() : 'RENEGADE IMMORTAL';
-        setReelSubtitle(`${series} | EP ${epMatch[1]}`);
       }
     }
     setShowReelPanel(nextOpen);

@@ -1,6 +1,6 @@
 'use client';
 
-import { pronunciation, searchReading } from './pronunciation';
+import { studyCue, pronunciation, searchReading } from './pronunciation';
 import React, { useMemo, useState } from 'react';
 import {
   Captions, Lock, Unlock, Check, AlertTriangle,
@@ -94,7 +94,7 @@ export function StudioSubtitleEditor({
     const q = subtitleSearch.trim().toLowerCase();
     const phoneticQuery = /^[a-züā-ǜÀ-ÿ\s]+$/iu.test(q) ? searchReading(q) : '';
     return cues
-      .map((cue, idx) => ({ cue, idx, status: getCueStatus(cue),
+      .map((cue, idx) => ({ cue: studyCue(cue), idx, status: getCueStatus(cue),
         reading: showPinyin || phoneticQuery ? pronunciation(cue.text) : '' }))
       .filter(({ cue, status, reading }) => {
         if (filterMode === 'pending' && cue.humanApproved) return false;

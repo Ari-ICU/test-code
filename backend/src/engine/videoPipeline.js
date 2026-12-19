@@ -1,3 +1,4 @@
+const { dialogue, trackPriority } = require('./dialogue');
 const {rules,guidance,provisionalTerm}=require('../projects/rules');
 const {sceneBatches, sceneContext} = require('../localization/sceneContext');
 const { execFile } = require('child_process');
@@ -68,7 +69,7 @@ function getTranslationStyleGuide(targetLangCode = 'km', style = 'modern') {
     return `Translate into natural, conversational, easy-to-understand ${getLanguageName(targetLangCode)} suitable for spoken Donghua / movie dialogue. Keep proper names, place names, and technical terms consistent.`;
   }
 
-  return rules(style,true) + '\n' + (TRANSLATION_STYLES[style] || '');
+  return 'When Chinese and English captions coexist, use only the Chinese dialogue for SRC. Translate it into Khmer only. Omit English captions and Pinyin.\n' + rules(style,true) + '\n' + (TRANSLATION_STYLES[style] || '');
 }
 
 /**
@@ -327,6 +328,17 @@ function parseBilingualCueStrict(rawText, targetLang = 'km') {
       text: cleanHardsubOcrText(orig || trans) || orig || trans,
       translatedText: trans,
       hasExplicitTranslation: Boolean(trans)
+    };
+  }
+
+  // Unlabelled captions may put English first, between Chinese and Khmer, or last.
+  if (targetLang === 'km' && /\p{Script=Han}/u.test(rawText) && /[A-Za-z]/.test(rawText)) {
+    const source = dialogue(rawText);
+    const target = lines.filter(line => /\p{Script=Khmer}/u.test(line)).join('\n');
+    return {
+      text: cleanHardsubOcrText(source) || source,
+      translatedText: cleanTranslatedSubtitleText(target, targetLang),
+      hasExplicitTranslation: Boolean(target)
     };
   }
 
@@ -1322,6 +1334,11 @@ function mergeMovieContextWithGlossary(baseContext, glossary) {
  * Translate an array of parsed subtitle cues in batches via Gemini Browser across the account pool
  */
 async function translateSubtitleCuesViaBrowser(cues, geminiBrowser, options = {}) {
+  if ((options.targetLanguage || 'km') === 'km') {
+    for (const cue of cues) {
+      if (!cue.locked && !cue.humanApproved && !cue.translatedText) cue.text = dialogue(cue.text);
+    }
+  }
   let effectiveContext = options.movieContext || '';
   if (options.autoGlossary !== false && Array.isArray(cues) && cues.length >= 6) {
     const onProgress = options.onProgress || (() => {});
@@ -1409,14 +1426,19 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
       message: `Found ${probe.subtitleStreams.length} embedded subtitle tracks. Extracting via FFmpeg...`
     });
 
-    for (let s = 0; s < probe.subtitleStreams.length; s++) {
+    const tracks = [...probe.subtitleStreams];
+    if (targetLang === 'km') tracks.sort((a,b) => trackPriority(a) - trackPriority(b));
+    for (const streamInfo of tracks) {
+      const s = streamInfo.subIndex;
       let started = false;
       try {
-        const streamInfo = probe.subtitleStreams[s];
         const extractedSrtPath = path.join(workDir, `extracted_track_${s}.srt`);
         const rawSrt = fs.existsSync(extractedSrtPath) && fs.statSync(extractedSrtPath).size
           ? fs.readFileSync(extractedSrtPath, 'utf8') : await extractEmbeddedSubtitle(videoPath, extractedSrtPath, s);
         const cues = parseSubtitles(rawSrt);
+        if (targetLang === 'km' && !cues.some(c => /\p{Script=Han}/u.test(c.text)) &&
+            (trackPriority(streamInfo) === 2 || cues.some(c => /[A-Za-z]/.test(c.text)))) continue;
+        if (targetLang === 'km') cues.forEach(c => { c.text = dialogue(c.text); });
 
         if (cues.length > 0) {
           onProgress({

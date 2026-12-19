@@ -1,3 +1,4 @@
+const { dialogue } = require('./dialogue');
 /**
  * Khmer Unicode Normalization, Sanitization & Translation Completeness Utilities
  * Prevents broken Unicode clusters (dotted circles, swapped vowels/shifters/coengs,
@@ -430,7 +431,7 @@ function hasHardsubAdWatermark(rawText) {
  * and embedded QR/WeChat promo banners while preserving genuine CJK/Latin/Khmer dialogue text.
  */
 function cleanHardsubOcrText(rawText) {
-  let t = String(rawText || '').trim();
+  let t = dialogue(String(rawText || '').trim());
   if (!t) return '';
   // Strip embedded QR/WeChat/free-streaming promo banner clauses that sit beside subtitles
   if (hasHardsubAdWatermark(t)) {

@@ -1,4 +1,4 @@
-import { pronunciation } from './pronunciation';
+import { studyCue, pronunciation } from './pronunciation';
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize, Minimize, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { cueAtTime, type CueWindow } from './timelineTiming';
@@ -36,7 +36,7 @@ export function ReelPreview({ src, showPinyin, start, duration, cues, title, bad
   const total = Math.max(0, end - start);
   const elapsed = Math.min(total, Math.max(0, time - start));
   const index = cueAtTime(cues as CueWindow[], time * 1000);
-  const cue = index === null ? undefined : cues[index];
+  const cue = index === null ? undefined : studyCue(cues[index]);
   const reading = showPinyin && cue ? pronunciation(cue.text) : '';
   const disabled = !src || !total;
 

@@ -511,7 +511,7 @@ async function exportVerticalReel(inputPath, outputPath, options = {}) {
   const badge = options.badge ?? 'រឿងគំនូរជីវចលចិន';
   const title = options.title ?? 'ឈុតប្រយុទ្ធពិសេស!';
   const subtitle = options.subtitle ?? '';
-  const cta = options.cta ?? 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!';
+  const cta = options.cta ?? 'តាមដានទំព័រដើម្បីមើលភាគបន្ត!';
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reel_export_'));
   let overlayPngPath = null;

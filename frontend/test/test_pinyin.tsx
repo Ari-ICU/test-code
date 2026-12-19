@@ -8,7 +8,7 @@ import { StudioVideoPlayer } from '../src/components/studio/StudioVideoPlayer';
 assert.equal(pronunciation('雷仙殿'), 'léi xiān diàn');
 assert.equal(pronunciation('重庆银行！'), 'chóng qìng yín háng！');
 assert.equal(pronunciation('ពិភពអមតៈ'), '');
-const cue = Object.freeze({index: 1, text: '仙界', translatedText: 'ពិភពអមតៈ',
+const cue = Object.freeze({index: 1, text: 'Immortal realm\n仙界', translatedText: 'ពិភពអមតៈ\nImmortal realm',
   startMs: 0, endMs: 2000, startTime: '00:00:00,000', endTime: '00:00:02,000'});
 const noop = () => {};
 const editor = (query: string, show = true) => renderToStaticMarkup(
@@ -39,3 +39,9 @@ const reel = (showPinyin: boolean, start = 0) => renderToStaticMarkup(
 assert.match(reel(true), /ពិភពអមតៈ.*仙界.*xiān jiè/);
 assert.doesNotMatch(reel(false), /xiān jiè/);
 assert.doesNotMatch(reel(true, 2), /xiān jiè/);
+
+assert.equal(pronunciation('是 | Yes'), 'shì');
+assert.equal(pronunciation('Hello!\n你好！'), 'nǐ hǎo！');
+for (const view of [editor(''), player(true, true), reel(true)]) {
+  assert.doesNotMatch(view, /Immortal realm/);
+}

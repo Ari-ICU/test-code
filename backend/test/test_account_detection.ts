@@ -169,6 +169,14 @@ async function runAccountDetectionTests() {
     document:fakeDocument,getComputedStyle:()=>({visibility:'visible'})
   });
   assert.strictEqual((await ctrl.getAccountSubscriptionInfo()).plan,'GOOGLE_AI_PRO');
+  fakeDocument.querySelectorAll = (selector:string) =>
+    selector.includes('a[gem-open-account-menu]') && selector.includes('span + div:last-child > span:only-child')
+      ? [{ ...badge(''), innerText: 'Pro' }] : [];
+  const sidebar = await ctrl.getAccountSubscriptionInfo();
+  assert.strictEqual(sidebar.plan, 'GOOGLE_AI_PRO');
+  assert.strictEqual(sidebar.planVerified, true);
+  fakeDocument.querySelectorAll = () => [];
+  assert.strictEqual((await ctrl.getAccountSubscriptionInfo()).plan, 'UNKNOWN');
   ctrl.page.getUrl=async()=>'https://gemini.google.com/u/1/app';
   assert.strictEqual((await ctrl.getAccountSubscriptionInfo()).signedIn,false);
   const rows=[{id:'acc_primary',email,planVerified:true,plan:'GOOGLE_AI_PRO'}];

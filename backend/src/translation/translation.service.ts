@@ -30,6 +30,7 @@ const execFileAsync = promisify(execFile);
 import { WsHubService } from '../events/ws-hub.service';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+const { studyCue } = require('../engine/dialogue');
 const { parseSubtitles, formatCuesToSrt } = require('../engine/subtitleParser');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
@@ -217,8 +218,8 @@ export class TranslationService {
         endTime: c.endTime,
         startMs: c.startMs,
         endMs: c.endMs,
-        text: cleaned,
-        translatedText: cleaned
+        ...(targetLang === 'km' ? studyCue({ text: cleaned, translatedText: cleaned }) :
+          { text: cleaned, translatedText: cleaned })
       };
     });
 
@@ -2060,7 +2061,7 @@ export class TranslationService {
       badge: options.badge || 'រឿងគំនូរជីវចលចិន',
       title: options.title || 'ឈុតប្រយុទ្ធពិសេស!',
       subtitle: options.subtitle || '',
-      cta: options.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!',
+      cta: options.cta || 'តាមដានទំព័រដើម្បីមើលភាគបន្ត!',
       pageName: options.pageName || 'The Donghua',
       cues: job.cues || [],
       alreadyBurned: hasAlreadyBurned,
@@ -2184,7 +2185,7 @@ export class TranslationService {
     const baseBadge = (options.badge || 'រឿងគំនូរជីវចលចិន').trim();
     const baseTitle = (options.title || 'ឈុតប្រយុទ្ធពិសេស!').trim();
     const baseSubtitle = (options.subtitle || '').trim();
-    const baseCta = (options.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!').trim();
+    const baseCta = (options.cta || 'តាមដានទំព័រដើម្បីមើលភាគបន្ត!').trim();
     const synthesizeTts = wantVoiceover
       ? (text: string, lang: string, cue?: any) => this.synthesizeTtsAudio(text, lang, { jobId, cue })
       : undefined;
@@ -2238,7 +2239,7 @@ export class TranslationService {
           durationSec: win.durationSec,
           badge: `${baseBadge} · ភាគ ${khPart}`,
           title: baseTitle,
-          subtitle: `${baseSubtitle ? `${baseSubtitle} · ` : ''}PART ${win.partIndex}/${win.totalParts}`,
+          subtitle: `${baseSubtitle ? `${baseSubtitle} · ` : ''}ផ្នែកទី ${khPart}`,
           cta: partCta,
           pageName: options.pageName || 'The Donghua',
           cues: job.cues || [],

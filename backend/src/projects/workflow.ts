@@ -1,3 +1,4 @@
+const { dialogue } = require('../engine/dialogue');
 import { blockers } from './quality';
 import { Project, Segment, check, digest } from './store';
 import { preferences, prepare } from './prompts';
@@ -29,7 +30,7 @@ export function timed(raw: string) {
         (!i || cue.startMs >= cues[i - 1].startMs),
       'Invalid or unordered timing'
     );
-    return { ...segment(i, cue.text), startMs: cue.startMs, endMs: cue.endMs, sourceId: cue.index };
+    return { ...segment(i, dialogue(cue.text)), startMs: cue.startMs, endMs: cue.endMs, sourceId: cue.index };
   });
 }
 function record(s: Segment, action: string, provider: string) {

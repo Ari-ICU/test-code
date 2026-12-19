@@ -1,6 +1,6 @@
 'use client';
 
-import { pronunciation } from './pronunciation';
+import { studyCue, pronunciation } from './pronunciation';
 import React, { useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -45,7 +45,7 @@ export function StudioVideoPlayer({
   isPlaying,
   currentTimeSec,
   durationSec,
-  activeSubtitle,
+  activeSubtitle: rawSubtitle,
   showPinyin,
   showBilingualOverlay,
   onToggleBilingual,
@@ -56,6 +56,7 @@ export function StudioVideoPlayer({
   onLoadedMetadata,
   onSeek
 }: StudioVideoPlayerProps) {
+  const activeSubtitle = studyCue(rawSubtitle);
   const reading = showPinyin && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [volume, setVolume] = useState(1);

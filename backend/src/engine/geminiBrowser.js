@@ -1352,7 +1352,9 @@ class GeminiBrowserController extends EventEmitter {
           '.mavatar-tier-label', '.mavatar-tier-enterprise-labels', '[data-test-id*="tier-label"]',
           '[data-testid*="tier-label"]', '[data-test-id="subscription-badge"]',
           '[data-test-id="account-plan"]', '[data-testid="account-plan"]',
-          'header [aria-label^="Google AI "]', 'header [title^="Google AI "]'
+          'header [aria-label^="Google AI "]', 'header [title^="Google AI "]',
+          // Gemini sidebar: account name is the first span, plan is on its own row below.
+          'a[gem-open-account-menu][href^="https://accounts.google.com/SignOutOptions"] > div > span + div:last-child > span:only-child'
         ].join(','));
         const tierLabel = labels.find(label => /^(?:(?:current |your )?(?:subscription|plan|membership)\s*:\s*)?google ai (?:pro|plus|ultra|free)(?: plan| subscription| membership)?$/i.test(label))
           || labels[0] || '';
