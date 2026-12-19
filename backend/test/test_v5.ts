@@ -51,6 +51,20 @@ test('Splitting after a softsub MKV burns visible Khmer into each MP4',async()=>
   const mkv=await probeVideoFile(out.muxedVideoPath);
   assert.ok(mkv.hasVideo && mkv.audioStreams.length && mkv.subtitleStreams.length && Math.abs(mkv.durationSec-12)<0.2);
   assert.equal(service.getMuxedVideoDownload(job.id,'missing'),null);
+  const cached = await service.muxVideo(job.id,'mkv',{burnSubtitles:false});
+  assert.equal(cached.status,'ready');
+  fs.writeFileSync(out.muxedVideoPath,Buffer.alloc(4096));
+  await assert.rejects(service.muxVideo(job.id,'mkv'), /Cached video failed verification/);
+  assert.equal(service.getMuxedVideoDownload(job.id,out.key),null);
+  assert.equal(service.getMuxedVideoDownload(job.id),null);
+  const restored = await service.muxVideo(job.id,'mkv');
+  assert.equal(restored.status,'ready');
+  const originalEnd = cues[1].endMs;
+  cues[1].endMs = 12001;
+  await assert.rejects(service.muxVideo(job.id,'mkv'), /Subtitle #2 exceeds media duration/);
+  await assert.rejects(service.exportEpisodeParts(job.id,{}), /Subtitle #2 exceeds media duration/);
+  assert.equal(cues[1].endMs,12001);
+  cues[1].endMs = originalEnd;
   const split=await service.exportEpisodeParts(job.id,{partCount:2,aspect:'16:9'});
   assert.equal(split.parts.length,2);
   for(const part of split.parts){

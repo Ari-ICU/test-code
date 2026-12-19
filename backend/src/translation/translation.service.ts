@@ -1739,6 +1739,20 @@ export class TranslationService {
     return promise;
   }
 
+  private async checkExportSource(job: any, version: number) {
+    const source = await probeVideoFile(job.filePath);
+    if (this.activeJobs.get(job.id) !== job || version !== (job.cuesVersion || 0))
+      throw new ConflictException('Subtitles changed during export.');
+    if (!source.hasVideo || !Number.isFinite(source.durationSec) || source.durationSec <= 0)
+      throw new BadRequestException('Cannot verify source video duration');
+    const limit = Math.round(source.durationSec * 1000);
+    const late = job.cues.find(c => c.endMs > limit);
+    if (late) throw new BadRequestException(
+      `Subtitle #${late.subtitleId ?? late.index} exceeds media duration (${limit} ms)`
+    );
+    return source;
+  }
+
   async muxVideo(
     jobId: string,
     format: 'mkv' | 'mp4' = 'mp4',
@@ -1762,6 +1776,9 @@ export class TranslationService {
     // unresolved blocking QA findings, or pending human approvals remain.
     this.assertExportAllowed(jobId);
 
+    const currentCuesVersion = job.cuesVersion || 0;
+    const before = await this.checkExportSource(job, currentCuesVersion);
+
     // Flush latest inline edits/modernizations to SRT before embedding into video
     if (job.outputs?.srtPath) {
       const track = formatCuesToSrt(job.cues, {useTranslated:true,bilingual:false,stableIds:true});
@@ -1783,16 +1800,36 @@ export class TranslationService {
     const cacheKey = `${format}_${burn ? (coverHardsubs ? 'burn_cover' : 'burn') : 'soft'}${bilingual ? '_bi' : ''}${voiceover ? '_vo_cloned_sfx' : ''}${styleTag}`;
     const videoUrl = `/outputs/${encodeURIComponent(outVideoName)}`;
     const downloadUrl = `/api/jobs/${job.id}/download-video?key=${encodeURIComponent(cacheKey)}`;
-    const currentCuesVersion = job.cuesVersion || 0;
+    const verifyOutput = async () => {
+      const after = await probeVideoFile(outVideoPath).catch(() => null);
+      if (this.activeJobs.get(jobId) !== job || currentCuesVersion !== (job.cuesVersion || 0))
+        throw new ConflictException('Subtitles changed during export.');
+      return after?.hasVideo && after.durationSec > 0 &&
+        (!(before.audioStreams.length || voiceover) || after.audioStreams.length > 0) &&
+        (burn || after.subtitleStreams.length > 0) && Math.abs(after.durationSec - before.durationSec) <= 1.5;
+    };
 
-    // Return cached export immediately when already built for the current subtitle version
+    // A cached file may have been replaced or damaged since the last export.
     const cached = job.muxedFiles?.[cacheKey];
     if (
       cached &&
       cached.cuesVersion === currentCuesVersion &&
-      fs.existsSync(outVideoPath) &&
-      fs.statSync(outVideoPath).size > 1024
+      cached.filePath === outVideoPath &&
+      fs.existsSync(outVideoPath)
     ) {
+      if (!await verifyOutput()) {
+        if (job.muxedFiles?.[cacheKey] === cached) {
+          delete job.muxedFiles[cacheKey];
+          if (job.outputs?.muxedVideoPath === outVideoPath) {
+            delete job.outputs.muxedVideoPath;
+            delete job.outputs.muxedVideoUrl;
+            delete job.outputs.downloadVideoUrl;
+          }
+          job.exportState = {status:'error', percent:0, message:'Cached video failed verification. Export again.'};
+          this.checkpoints.save(job);
+        }
+        throw new ConflictException('Cached video failed verification. Export again.');
+      }
       const readyPayload = {
         ok: true,
         status: 'ready',
@@ -1807,7 +1844,7 @@ export class TranslationService {
       job.exportState = {
         status: 'ready',
         percent: 100,
-        message: 'MP4 video with Khmer subtitles ready!',
+        message: 'Verified video ready',
         downloadUrl,
         fileName: outVideoName
       };
@@ -1817,7 +1854,7 @@ export class TranslationService {
         format,
         burnSubtitles: burn,
         percent: 100,
-        message: 'MP4 video with Khmer subtitles ready!',
+        message: 'Verified video ready',
         downloadUrl,
         fileName: outVideoName
       });
@@ -1906,11 +1943,7 @@ export class TranslationService {
             this.wsHub.addLog('ffmpeg', 'success', `Video muxing complete: ${outVideoName}`);
           }
 
-          const [before,after] = await Promise.all([probeVideoFile(job.filePath),probeVideoFile(outVideoPath)]);
-          if (!after.hasVideo || !after.durationSec || (before.audioStreams.length && !after.audioStreams.length) ||
-              (!burn && !after.subtitleStreams.length) || Math.abs(after.durationSec-before.durationSec)>1.5)
-            throw new Error('FFprobe could not verify output tracks or duration');
-          if (currentCuesVersion !== (job.cuesVersion || 0)) throw new ConflictException('Subtitles changed during export.');
+          if (!await verifyOutput()) throw new Error('FFprobe could not verify output tracks or duration');
           job.muxedFiles = job.muxedFiles || {};
           job.muxedFiles[cacheKey] = {
             filePath: outVideoPath,
@@ -2062,7 +2095,7 @@ export class TranslationService {
       .basename(job.fileName, path.extname(job.fileName))
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, 48);
-    const original = await probeVideoFile(sourceVideoPath);
+    const original = await this.checkExportSource(job, version);
     const startSec = parseTimestampToSeconds(options.startTime ?? 0);
     if (!original.durationSec || startSec < 0 || startSec >= original.durationSec)
       throw new BadRequestException('Choose a start time within this video');
@@ -2202,7 +2235,7 @@ export class TranslationService {
     const partCount = Math.max(2, Math.min(5, Math.round(Number(options.partCount) || 4)));
     const aspect = options.aspect === '16:9' ? '16:9' : '9:16';
     const wantVoiceover = Boolean(options.voiceover);
-    const media = await probeVideoFile(sourceVideoPath);
+    const media = await this.checkExportSource(job, version);
     if (!media.durationSec || media.durationSec < 10) {
       throw new Error('Unable to detect video duration for splitting');
     }
