@@ -1081,6 +1081,10 @@ export class TranslationService {
     return null;
   }
 
+  reviewedDraft(id: string, version: number) {
+    return this.checkpoints.reviewedDraft(id, version);
+  }
+
   public evaluateJobExportSafety(jobId: string): { report: any; exportGate: ExportSafetyEvaluation } {
     const job = this.activeJobs.get(jobId);
     if (!job || !Array.isArray(job.cues)) {

@@ -853,6 +853,48 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     return this.latestDetection || this.accountDetectionService.getLastResult();
   }
 
+  // A saved SRT may replace the draft between review and export. Reuse a
+  // batch only when the checked backup proves its IDs and inputs still match.
+  private changedReviewBatches(job: any, state: JobWorkforceState): Set<number> | null {
+    if (state.cuesVersion === job.cuesVersion) return new Set();
+    if (!Number.isSafeInteger(state.cuesVersion)) return null;
+    const old = this.translationService.reviewedDraft(job.id, state.cuesVersion);
+    const context = ['sourceVersion', 'targetLanguage', 'seriesId', 'glossaryVersion', 'episodeGlossary',
+      'allowedChineseTerms', 'allowedEnglishTerms', 'translationStyle'];
+    if (!old || old.cues.length !== job.cues.length || context.some(k =>
+      JSON.stringify(old[k]) !== JSON.stringify(job[k]))) return null;
+    const changed = new Set<number>();
+    let cursor = 0;
+    for (const b of state.batches) {
+      if (b.startCueIndex !== cursor || !b.cueIds?.length) return null;
+      for (const id of b.cueIds) {
+        const before = old.cues[cursor], now = job.cues[cursor];
+        if (!before || !now || getStableCueId(before,cursor+1) !== id || getStableCueId(now,cursor+1) !== id)
+          return null;
+        if (['text','translatedText','startMs','endMs','pendingLanguageEdit','characterId'].some(k => before[k] !== now[k]) ||
+            !!before.locked !== !!now.locked || !!before.humanApproved !== !!now.humanApproved)
+          changed.add(b.batchIndex);
+        cursor++;
+      }
+      if (b.endCueIndex !== cursor - 1) return null;
+    }
+    return cursor === job.cues.length ? changed : null;
+  }
+
+  exportCheck(jobId: string) {
+    const job = this.translationService.getJob(jobId);
+    if (!job) throw new NotFoundException('Job not found');
+    const { exportGate } = this.translationService.evaluateJobExportSafety(jobId);
+    const state = this.jobStates.get(jobId);
+    const failed = state?.batches.filter(b => b.stage === 'failed' || b.pendingRecheck).map(b => b.batchIndex + 1) || [];
+    const stale = !!state && state.cuesVersion !== job.cuesVersion;
+    const changed = stale && failed.length ? this.changedReviewBatches(job, state) : new Set<number>();
+    return {
+      jobId, version: job.cuesVersion, allowed: exportGate.allowed, reasons: exportGate.blockingReasons,
+      failed, stale, changed: changed ? [...changed].map(i => i + 1) : null
+    };
+  }
+
   public getJobWorkforceState(jobId: string): JobWorkforceState | null {
     return this.jobStates.get(jobId) || null;
   }
@@ -3013,6 +3055,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       batchSize?: number;
       skipTranslationIfPresent?: boolean;
       retryOnlyFailed?: boolean;
+      recoverVersion?: number;
       executorOverride?: PromptExecutor;
       enableChatGptQa?: boolean;
       allowGeminiOnlyCompletion?: boolean;
@@ -3060,12 +3103,32 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       }
 
       const prior = this.jobStates.get(jobId);
-      const existingState = prior?.cuesVersion === job.cuesVersion ? prior : undefined;
+      let existingState = prior?.cuesVersion === job.cuesVersion ? prior : undefined;
+      if (options.retryOnlyFailed && options.recoverVersion !== undefined) {
+        if (!prior || options.recoverVersion !== job.cuesVersion)
+          throw new ConflictException('Draft changed. Check export readiness again.');
+        const changed = this.changedReviewBatches(job, prior);
+        if (!changed) throw new ConflictException('Review the current draft. Batch history cannot be matched safely.');
+        existingState = structuredClone(prior);
+        existingState.cuesVersion = job.cuesVersion;
+        for (const b of existingState.batches) {
+          if (!changed.has(b.batchIndex)) continue;
+          // Never resume a downstream pass against obsolete upstream results.
+          b.stage = 'failed';
+          delete b.geminiReview;
+          delete b.chatgptReview;
+          delete b.reviewedByChatGpt;
+          b.approvedCount = b.rejectedCount = b.correctedCount = 0;
+          b.missingReviewIds = [];
+          b.missingReviewCount = 0;
+          b.pendingRecheck = true;
+        }
+      }
       if (options.retryOnlyFailed && !existingState?.batches.length) {
         throw new ConflictException('No matching batch history. Refresh the job before retrying.');
       }
       const retryIndices = options.retryOnlyFailed ? new Set(existingState!.batches
-        .filter(b => b.stage === 'failed' || b.geminiReview?.status === 'failed' ||
+        .filter(b => b.stage === 'failed' || b.pendingRecheck || b.geminiReview?.status === 'failed' ||
           (useLiveChatGpt && b.chatgptReview?.status === 'failed'))
         .map(b => b.batchIndex)) : undefined;
       if (retryIndices && !retryIndices.size) return existingState!;
@@ -3077,6 +3140,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if (verification && (!verification.translator.available || !verification.translator.model)) {
         throw new BadRequestException(verification.translator.reason || 'Gemini Translator is not connected');
       }
+      if (retryIndices && !resumeChatGpt && (!verification?.reviewer.available || !verification.reviewer.model))
+        throw new ConflictException('Connect the Gemini reviewer before retrying. Saved review results were retained.');
       if (retryIndices && existingState.cuesVersion !== job.cuesVersion) {
         throw new ConflictException('Subtitles changed during verification. Refresh before retrying.');
       }
@@ -3821,6 +3886,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               message: errDetail
             });
             continue;
+          }
+          // Keep prior findings until a valid replacement arrives, even across interrupted retries.
+          if (batch.pendingRecheck) {
+            for (const id of batch.cueIds) delete state.linguisticEstimates?.[id];
+            state.translationFindings = state.translationFindings.filter(f =>
+              f.humanApproved || f.reverted || !this.findingBelongsToBatch(batch, f));
+            state.timestampProposals = state.timestampProposals.filter(p =>
+              p.status !== 'proposed' || p.cueIndex < batch.startCueIndex || p.cueIndex > batch.endCueIndex);
+            delete batch.pendingRecheck;
           }
           const parsedReviews = validation.reviewsById;
           for (const [id,item] of parsedReviews) {

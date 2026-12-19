@@ -159,6 +159,7 @@ export interface ReviewResult {
 }
 
 export interface BatchRecord {
+  pendingRecheck?: boolean;
   geminiReview?: ReviewResult;
   chatgptReview?: ReviewResult;
   batchIndex: number;

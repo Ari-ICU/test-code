@@ -119,6 +119,15 @@ export class Checkpoints {
     return sha256;
   }
 
+  reviewedDraft(id: string, version: number) {
+    try {
+      const { job } = this.readBackup(id, 'draft');
+      return job.cuesVersion === version ? job : null;
+    } catch {
+      return null;
+    }
+  }
+
   private readBackup(id:string,slot:string,expected?:string) {
     const {payload,sha256} = JSON.parse(fs.readFileSync(this.file(id,slot+'.backup.json'),'utf8'));
     if (checksum(payload)!==sha256 || (expected && expected!==sha256)) throw Error('Invalid backup checksum');

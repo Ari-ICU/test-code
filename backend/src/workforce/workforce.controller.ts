@@ -91,6 +91,11 @@ export class WorkforceController {
     return { ok: true, state };
   }
 
+  @Get('jobs/:jobId/export-check')
+  exportCheck(@Param('jobId') jobId: string) {
+    return this.workforceService.exportCheck(validateJobId(jobId));
+  }
+
   @Post('jobs/:jobId/retry')
   @HttpCode(200)
   async retryFailed(
@@ -98,6 +103,7 @@ export class WorkforceController {
     @Body()
     body?: {
       batchSize?: number;
+      recoverVersion?: number;
       enableChatGptQa?: boolean;
       allowGeminiOnlyCompletion?: boolean;
     }
@@ -106,6 +112,7 @@ export class WorkforceController {
     const state = await this.workforceService.runWorkforcePipeline(safeId, {
       batchSize: body?.batchSize,
       retryOnlyFailed: true,
+      recoverVersion: body?.recoverVersion,
       enableChatGptQa: body?.enableChatGptQa,
       allowGeminiOnlyCompletion: body?.allowGeminiOnlyCompletion
     });

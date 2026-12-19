@@ -789,6 +789,7 @@ export function evaluateExportSafety(params: {
     };
     batches?: Array<{
       stage?: string;
+      pendingRecheck?: boolean;
       batchIndex?: number;
       lastError?: string | null;
       missingReviewCount?: number;
@@ -844,7 +845,7 @@ export function evaluateExportSafety(params: {
   const wf = params.workforceState;
   if (wf) {
     const batches = Array.isArray(wf.batches) ? wf.batches : [];
-    const failedBatches = batches.filter((b) => b?.stage === 'failed');
+    const failedBatches = batches.filter((b) => b?.stage === 'failed' || b?.pendingRecheck);
     const changesRequestedBatches = batches.filter((b) => b?.stage === 'changes_requested');
     failedBatchCount = failedBatches.length;
 

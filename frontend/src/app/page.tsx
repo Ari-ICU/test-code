@@ -69,6 +69,16 @@ interface BrowserStatus {
   url?: string;
 }
 
+interface ExportCheck {
+  jobId: string;
+  version: number;
+  allowed: boolean;
+  reasons: string[];
+  failed: number[];
+  stale: boolean;
+  changed: number[] | null;
+}
+
 interface TranslationJob {
   qualityReport?:AutomatedReport;
   id: string;
@@ -1504,6 +1514,27 @@ export default function DashboardPage() {
     }
   };
 
+  const [splitCheck, setSplitCheck] = useState<ExportCheck | null>(null);
+  const [checkRevision, setCheckRevision] = useState(0);
+  const splitJobId = showReelPanel ? currentJob?.id : undefined;
+  const reviewRunning = workforceBusy || workforceSnapshot?.jobs?.[splitJobId || '']?.approvalStatus === 'in_progress';
+  const checkSplit = (id: string) => apiRequest<ExportCheck>(
+    '/api/workforce/jobs/' + encodeURIComponent(id) + '/export-check', {cache: 'no-store'}
+  );
+  useEffect(() => {
+    setSplitCheck(null);
+    if (!splitJobId || reviewRunning) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      checkSplit(splitJobId).then(result => {
+        if (active) setSplitCheck(result);
+      }).catch(() => { /* The export endpoint always enforces the same gate. */ });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [splitJobId, currentJob?.cuesVersion, reviewRunning, checkRevision]);
+  const blocked = splitCheck && splitCheck.jobId === splitJobId && !splitCheck.allowed ? splitCheck : null;
+  const reviewCount = new Set([...(blocked?.failed || []), ...(blocked?.changed || [])]).size;
+
   const handleSplitEpisodeParts = async () => {
     if (!currentJob || isExportingReel) return;
     setIsExportingReel(true);
@@ -1513,6 +1544,13 @@ export default function DashboardPage() {
       message: `Splitting episode into ${splitPartCount} sequential parts (${splitAspect})...`
     });
     try {
+      await autosaveRef.current?.flush();
+      const check = await checkSplit(currentJob.id);
+      setSplitCheck(check);
+      if (!check.allowed) {
+        reportStatus('Resolve the review items under Split Episode before exporting.', 'error');
+        return;
+      }
       const backendDirect = getDirectBackendUrl();
       const res = await fetch(`${backendDirect}/api/jobs/${currentJob.id}/export-parts`, {
         method: 'POST',
@@ -1552,6 +1590,7 @@ export default function DashboardPage() {
         'success'
       );
     } catch (err: any) {
+      setCheckRevision(n => n + 1);
       reportResult('Episode Split Failed', err?.message || String(err), 'error');
     } finally {
       setReelBatchStatus(null);
@@ -2638,6 +2677,7 @@ export default function DashboardPage() {
           {/* Right Sidebar: AI Workforce OR Subtitle Editor OR Smart 9:16 Reel / Split Parts Drawer */}
           {showWorkforcePanel ? (
             <StudioWorkforcePanel
+              initialTab={showReelPanel ? "translation_qa" : "queue"}
               snapshot={workforceSnapshot}
               currentJobId={currentJob?.id || null}
               cuesCount={cues.length}
@@ -2889,11 +2929,43 @@ export default function DashboardPage() {
                         />
                       </div>
                     </div>
+                    {reviewRunning ? (
+                      <p role="status" className="text-xs text-teal-200">Review in progress. Export checks will refresh when it finishes.</p>
+                    ) : blocked && (
+                      <div role="status" className="space-y-2 rounded-lg border border-amber-400/25 bg-amber-400/5 p-3 text-xs leading-relaxed text-slate-200">
+                        <strong className="text-amber-200">Review required before splitting</strong>
+                        {!!blocked.failed.length && (
+                          <p>Failed batches {blocked.failed.join(', ')}. {blocked.stale && (
+                            blocked.changed === null ? 'The old review cannot be matched to this draft.' :
+                            'The draft changed. Only failed or changed batches need another pass.'
+                          )}</p>
+                        )}
+                        <ul className="list-disc pl-4">
+                          {blocked.reasons.filter(reason => !/^\d+ review batch/.test(reason) || !blocked.failed.length)
+                            .map((reason,i) => <li key={i}>{reason}</li>)}
+                        </ul>
+                        <div className="flex flex-wrap gap-2">
+                          {!!blocked.failed.length && (
+                            <button type="button" className="rounded-md bg-teal-300 px-2 py-1 font-semibold text-slate-950 disabled:opacity-50"
+                              disabled={jobRunning || isExportingReel}
+                              onClick={() => blocked.changed === null
+                                ? handleWorkforceAction('review', {batchSize: 10})
+                                : handleWorkforceAction('retry', {recoverVersion: blocked.version})}>
+                              {blocked.changed === null ? 'Review full draft' : blocked.stale
+                                ? 'Review ' + reviewCount + ' batches' : 'Retry failed batches'}
+                            </button>
+                          )}
+                          <button type="button" className="text-teal-200 underline" onClick={() => setShowWorkforcePanel(true)}>Review findings</button>
+                          <button type="button" className="text-teal-200 underline" onClick={() => setShowReelPanel(false)}>Open subtitles</button>
+                          <button type="button" className="text-slate-300 underline" onClick={() => setCheckRevision(n => n + 1)}>Recheck</button>
+                        </div>
+                      </div>
+                    )}
                     <Button
                       size="sm"
                       type="button"
                       onClick={handleSplitEpisodeParts}
-                      disabled={isExportingReel || isExportingVideo || jobRunning}
+                      disabled={!!blocked || reviewRunning || isExportingReel || isExportingVideo || jobRunning}
                       className="w-full h-9 text-xs bg-amber-400 text-black hover:bg-amber-300 rounded-lg font-semibold font-khmer"
                     >
                       {reelBatchStatus || `បំបែក & Export ជា ${splitPartCount} ភាគ (Part 1–${splitPartCount})`}

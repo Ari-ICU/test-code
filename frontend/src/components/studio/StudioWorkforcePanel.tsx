@@ -519,6 +519,7 @@ function formatShortTime(iso: string | null | undefined): string {
 }
 
 interface StudioWorkforcePanelProps {
+  initialTab?: 'queue' | 'translation_qa';
   snapshot: WorkforceSnapshotData | null;
   currentJobId: string | null;
   cuesCount: number;
@@ -542,6 +543,7 @@ interface StudioWorkforcePanelProps {
 }
 
 export function StudioWorkforcePanel({
+  initialTab = 'queue',
   snapshot,
   currentJobId,
   cuesCount,
@@ -558,7 +560,7 @@ export function StudioWorkforcePanel({
   onFinding, onApproveProposal,
   onRejectProposal
 }: StudioWorkforcePanelProps) {
-  const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'translation_qa' | 'timestamp_qa' | 'activity'>(initialTab);
   const [showModelConfig, setShowModelConfig] = useState(false);
 
   const translator = snapshot?.employees?.gemini_translator;

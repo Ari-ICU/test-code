@@ -2689,3 +2689,39 @@ test('ChatGPT-only retry can finish with Gemini offline and skips verification o
     assert.deepEqual(calls.map(c => c.opts.accountId), ['acc_chatgpt_1']);
   } finally { cleanup(); }
 });
+
+test('Episode split recovery verifies the draft and reviews only changed or failed batches', async () => {
+  const { svc, job, jobId, cleanup } = createWorkforceHarness({
+    cues: Array.from({length: 6}, () => ({text: '快走', translatedText: 'ឆាប់ទៅ!'}))
+  });
+  try {
+    job.cuesVersion = 16;
+    let broken = true;
+    const { executor, calls } = createThreeStageExecutor({
+      proReply: p => broken && reviewIds(p)[0] >= 5 ? '{broken' : approvals(reviewIds(p)),
+      chatgptHandler: p => approvals(reviewIds(p))
+    });
+    const options = {executorOverride: executor, enableChatGptQa: true, skipTranslationIfPresent: true, batchSize: 2};
+    const state = await svc.runWorkforcePipeline(jobId, options);
+    assert.equal(state.batches[2].stage, 'failed');
+    const old = structuredClone(job);
+    job.cuesVersion = 20;
+    job.cues[0].translatedText = 'ទៅលឿន!';
+    svc.translationService.evaluateJobExportSafety = () => ({exportGate: {allowed:false, blockingReasons:['Failed']}});
+    svc.translationService.reviewedDraft = () => null;
+    const retry = {...options, retryOnlyFailed:true, recoverVersion:20};
+    calls.length = 0;
+    await assert.rejects(svc.runWorkforcePipeline(jobId, retry), /cannot be matched/);
+    svc.translationService.reviewedDraft = () => old;
+    await assert.rejects(svc.runWorkforcePipeline(jobId, {...retry,recoverVersion:19}), /Draft changed/);
+    assert.deepEqual(svc.exportCheck(jobId).changed, [1]);
+    assert.deepEqual(svc.exportCheck(jobId).failed, [3]);
+    assert.equal(calls.length, 0);
+    broken = false;
+    const result = await svc.runWorkforcePipeline(jobId, retry);
+    assert.deepEqual(calls.map(c => reviewIds(c.prompt).join()).sort(), ['1,2','1,2','5,6','5,6']);
+    assert.equal(job.cues[0].translatedText, 'ទៅលឿន!');
+    assert.deepEqual(result.batches[1], state.batches[1]);
+    assert.deepEqual(svc.exportCheck(jobId).failed, []);
+  } finally { cleanup(); }
+});
