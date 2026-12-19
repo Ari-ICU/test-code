@@ -317,11 +317,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
     const res = await this.detectAndApply({ refresh: true });
     const primaryState = this.accountStatuses.get('acc_primary');
+    // The picker can initially expose only the active model. That makes
+    // translation available while the configured reviewer is still missing.
+    const partialPicker = res.models.verifiedSelectable.length <= 1 &&
+      res.recommended.reviewerMode === 'UNAVAILABLE' &&
+      Boolean(this.modelConfig.explicitFallbackModel || this.modelConfig.reviewerModel);
     if (
       primaryState &&
       primaryState.browserStatus === 'CONNECTED' &&
       (primaryState.authStatus === 'UNKNOWN' ||
-        (primaryState.authStatus === 'SIGNED_IN' && primaryState.modelAvailability === 'UNKNOWN'))
+        (primaryState.authStatus === 'SIGNED_IN' && (primaryState.modelAvailability === 'UNKNOWN' || partialPicker)))
     ) {
       this.scheduleBoundedRetry('acc_primary', attempt + 1, () =>
         this.triggerPrimaryDetectionWithBackoff('backoff_retry', attempt + 1)
@@ -2103,7 +2108,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       primaryAuthStatus === 'SIGNED_IN' ? 'success' : 'warn',
       `[ACCOUNT][${primaryAccountId}][${primaryAuthStatus}] ${
         primaryAuthStatus === 'SIGNED_IN'
-          ? 'Google account verified'
+          ? 'Google sign-in confirmed'
           : detection.account.visibleEvidence || 'Google account not signed in'
       }`
     );

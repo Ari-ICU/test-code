@@ -1034,3 +1034,40 @@ test('Room 103 keeps a switching profile paused despite a ready runtime record',
     cleanup();
   }
 });
+
+test('Startup retries a partial Neon-only picker and restores the configured Auto reviewer', async () => {
+  const {wf, controllers, mockBrowser, cleanup} = createSyncHarness();
+  try {
+    const {parsePickerMenuItems} = require('../src/engine/geminiBrowser');
+    const models = parsePickerMenuItems([
+      ['Auto', 'Adapts to your needs'], ['Everyday help', 'Helium'],
+      ['check_small', 'Deeper analysis', 'Neon']
+    ]);
+    assert.deepEqual(models.map(m => m.value), ['auto', 'helium', 'neon']);
+    assert.equal(models[2].selected, true);
+    controllers.set('acc_primary', {connected:true, debugPort:9223, subscription:{
+      accountId:'acc_primary', signedIn:true, sessionExpired:false, plan:'UNKNOWN',
+      planVerified:false, verificationSource:'none', lastCheckedAt:new Date().toISOString()
+    }});
+    wf.updateModelConfig({explicitFallbackModel:'auto'});
+    let retry;
+    wf.scheduleBoundedRetry = (id, attempt, fn) => {
+      assert.equal(id, 'acc_primary');
+      assert.equal(attempt, 1);
+      retry = fn;
+    };
+    let probes = 0;
+    mockBrowser.getAvailableModelsForAccount = async () => ({
+      models: ++probes === 1 ? [models[2]] : models, currentModel:'neon',
+      source:'live', verifiedAt:new Date().toISOString()
+    });
+    await wf.triggerPrimaryDetectionWithBackoff('startup');
+    assert.equal(wf.getLatestDetection().recommended.reviewerMode, 'UNAVAILABLE');
+    await retry();
+    assert.equal(probes, 2);
+    const current = wf.getLatestDetection();
+    assert.equal(current.account.planVerified, false);
+    assert.equal(current.recommended.reviewerMode, 'STANDARD_REVIEW_FALLBACK');
+    assert.equal(current.recommended.reviewerModel, 'auto');
+  } finally { cleanup(); }
+});

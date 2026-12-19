@@ -1,7 +1,9 @@
-// Material icon ligatures can appear as trailing text in Gemini's picker.
+// Material icon ligatures can appear as text in Gemini's picker.
 // Keep every other word so that similar model names remain distinct.
 function cleanPickerLabel(raw) {
-  return String(raw || '').trim().replace(/(?:^|\s+)(?:keyboard_arrow_(?:down|up)|arrow_drop_(?:down|up)|expand_(?:more|less))$/i, '');
+  return String(raw || '').trim()
+    .replace(/(?:^|\s+)check_small(?=\s|$)/gi, '').trim()
+    .replace(/(?:^|\s+)(?:keyboard_arrow_(?:down|up)|arrow_drop_(?:down|up)|expand_(?:more|less))$/i, '');
 }
 
 function normalizeModelSlug(raw) {

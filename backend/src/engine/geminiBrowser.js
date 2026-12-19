@@ -536,7 +536,7 @@ function looksLikeModelTitle(line) {
   if (/^auto$/i.test(text)) return true;
   if (/^gemini\b/i.test(text)) return true;
   if (/^\d+(\.\d+)?\s+[a-z]/i.test(text)) return true;
-  if (/^(flash|pro|ultra|hydrogen|neon|carbon|argon)\b/i.test(text)) return true;
+  if (/^(flash|pro|ultra|hydrogen|helium|neon|carbon|argon)\b/i.test(text)) return true;
   return false;
 }
 
@@ -642,7 +642,7 @@ function parsePickerMenuItems(rawItems) {
       label: description ? `${name} (${description})` : name,
       description: description || undefined,
       badge: badge ? badge.toUpperCase() : undefined,
-      selected: Boolean(item.selected)
+      selected: Boolean(item.selected) || item.lines.some(line => /(?:^|\s)check_small(?:\s|$)/i.test(line))
     });
   }
 
