@@ -38,11 +38,19 @@ function rules(style, timed) {
       : 'Keep complete paragraphs, dialogue, narrative perspective and scene boundaries. Never shorten prose to fit a screen.'
   ].join('\n');
 }
+// Defaults for provisional terms only. Approved project entries have priority.
+const hallName = 'ដំណាក់អមតៈរន្ទះ';
+function provisionalTerm(source, translation, target) {
+  if (source !== '雷仙殿' || target !== 'km') return translation;
+  return translation.replace(/ដំណាក់រន្ទះសេន(?:\s*\(សេន\))?/gu, hallName);
+}
+
 function guidance(text, opts = {}) {
   const hints = detect(text, opts);
-  return {
-    hints,
-    advice: [hints.primary, ...hints.secondary].map((g) => guides[g]).filter((x) => typeof x === 'string')
-  };
+  const advice = [hints.primary, ...hints.secondary].map((g) => guides[g]).filter((x) => typeof x === 'string');
+  if (String(text).includes('雷仙殿') && (opts.targetLanguage || 'km') === 'km') {
+    advice.push('Use 雷仙殿 → ' + hallName + ' unless the approved project glossary specifies otherwise.');
+  }
+  return { hints, advice };
 }
-module.exports = { rules, guidance, profiles };
+module.exports = { rules, guidance, profiles, provisionalTerm };

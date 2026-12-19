@@ -2665,3 +2665,27 @@ test('Retry skips human review and completed passes, preserving translations on 
       ['acc_chatgpt_1:3,4','acc_chatgpt_1:5,6','acc_primary:5,6']);
   } finally { cleanup(); }
 });
+
+test('ChatGPT-only retry can finish with Gemini offline and skips verification on a no-op', async () => {
+  const { svc, jobId, cleanup } = createWorkforceHarness({
+    cues: [{text: '快走', translatedText: 'ឆាប់ទៅ!'}]
+  });
+  try {
+    let online = false;
+    const { executor, calls } = createThreeStageExecutor({
+      proReply: approvals([1]),
+      chatgptHandler: () => online ? approvals([1]) : '{invalid'
+    });
+    const options = {executorOverride: executor, enableChatGptQa: true, skipTranslationIfPresent: true};
+    const first = await svc.runWorkforcePipeline(jobId, options);
+    assert.equal(first.batches[0].chatgptReview.status, 'failed');
+    svc.verifyModels = async () => assert.fail('Gemini was already finished');
+    online = true;
+    calls.length = 0;
+    const state = await svc.runWorkforcePipeline(jobId, {...options, retryOnlyFailed: true});
+    assert.equal(state.batches[0].chatgptReview.status, 'completed');
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'COMPLETED');
+    await svc.runWorkforcePipeline(jobId, {...options, retryOnlyFailed: true});
+    assert.deepEqual(calls.map(c => c.opts.accountId), ['acc_chatgpt_1']);
+  } finally { cleanup(); }
+});

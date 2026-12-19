@@ -3053,12 +3053,6 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       await previous;
       controller.signal.throwIfAborted();
       this.activeJobId = jobId;
-      const verification = await this.verifyModels(true, options.executorOverride);
-      controller.signal.throwIfAborted();
-      if (!verification.translator.available || !verification.translator.model) {
-        throw new BadRequestException(verification.translator.reason || 'Gemini Translator is not connected');
-      }
-
       // Ensure every cue carries an explicit stable subtitle identity from the start
       for (let ci = 0; ci < job.cues.length; ci++) {
         ensureStableCueIdentity(job.cues[ci], ci + 1);
@@ -3076,6 +3070,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if (retryIndices && !retryIndices.size) return existingState!;
       const finalOnly = new Set(existingState?.batches.filter(b => retryIndices?.has(b.batchIndex) &&
         b.geminiReview?.status === 'completed' && b.chatgptReview?.status === 'failed').map(b => b.batchIndex));
+      const resumeChatGpt = retryIndices && retryIndices.size === finalOnly.size;
+      const verification = resumeChatGpt ? null : await this.verifyModels(true, options.executorOverride);
+      controller.signal.throwIfAborted();
+      if (verification && (!verification.translator.available || !verification.translator.model)) {
+        throw new BadRequestException(verification.translator.reason || 'Gemini Translator is not connected');
+      }
+      if (retryIndices && existingState.cuesVersion !== job.cuesVersion) {
+        throw new ConflictException('Subtitles changed during verification. Refresh before retrying.');
+      }
       const batches =
         options.retryOnlyFailed && existingState && existingState.batches.length > 0
           ? existingState.batches
@@ -3096,311 +3099,317 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         timestampProposals: options.retryOnlyFailed && existingState ? [...existingState.timestampProposals] : [],
         updatedAt: new Date().toISOString()
       };
-      this.setStageState(state, 'gemini_translator', 'RUNNING', `Translating ${job.cues.length} subtitle lines`);
-      this.persistJobState(state);
+      if (resumeChatGpt) {
+        state.stageStates.gemini_translator = existingState.stageStates.gemini_translator;
+        state.stageStates.gemini_pro_reviewer = existingState.stageStates.gemini_pro_reviewer;
+        this.persistJobState(state);
+      } else {
+        this.setStageState(state, 'gemini_translator', 'RUNNING', `Translating ${job.cues.length} subtitle lines`);
+        this.persistJobState(state);
 
-      const translatorModel = verification.translator.model;
-      let totalTranslated = 0;
-      let totalNewlyTranslated = 0;
-      let totalSkippedPreTranslated = 0;
-      let totalFailedTrans = 0;
+        const translatorModel = verification.translator.model;
+        let totalTranslated = 0;
+        let totalNewlyTranslated = 0;
+        let totalSkippedPreTranslated = 0;
+        let totalFailedTrans = 0;
 
-      // ---- STAGE 1: Employee 1 (Gemini Translator — 1 worker per Free account in parallel) ----
-      this.syncTranslatorPoolFromAccounts();
-      const connectedPoolWorkers =
-        !options.executorOverride && this.translatorWorkers.length > 1
-          ? this.translatorWorkers.filter((w) => w.connectionStatus === 'connected')
-          : [];
+        // ---- STAGE 1: Employee 1 (Gemini Translator — 1 worker per Free account in parallel) ----
+        this.syncTranslatorPoolFromAccounts();
+        const connectedPoolWorkers =
+          !options.executorOverride && this.translatorWorkers.length > 1
+            ? this.translatorWorkers.filter((w) => w.connectionStatus === 'connected')
+            : [];
 
-      const activeWorkers = connectedPoolWorkers.length > 1 ? connectedPoolWorkers : null;
-      if (activeWorkers) {
-        for (const w of activeWorkers) {
-          w.status = 'WORKING';
-          w.totalBatches = batches.length;
-          w.progress = 0;
-          w.completedCount = 0;
-          w.failedCount = 0;
-          w.lastError = null;
-          w.currentTask = `Translating ${job.fileName} (parallel pool)`;
-          w.lastActivity = new Date().toISOString();
-        }
-      }
-
-      this.updateEmployee(
-        'gemini_translator',
-        {
-          status: 'WORKING',
-          currentJobId: jobId,
-          totalBatches: batches.length,
-          currentTask: activeWorkers
-            ? `Translating ${job.fileName} with ${activeWorkers.length} Free Translators (${batches.length} batches)`
-            : `Translating ${job.fileName} (${batches.length} batch${batches.length === 1 ? '' : 'es'})`,
-          progress: 0,
-          completedCount: 0,
-          failedCount: 0,
-          lastError: null
-        },
-        `Gemini Translator started translating ${job.fileName}`
-      );
-      this.emitEvent('employee_task_started', 'gemini_translator', {
-        jobId,
-        batchIndex: 0,
-        status: 'WORKING',
-        progress: 0,
-        message: `Started translating ${job.cues.length} subtitle lines in ${batches.length} batch(es)`
-      });
-
-      let completedBatchesCount = 0;
-
-      const processTranslatorBatch = async (
-        batch: BatchRecord,
-        assignedWorker: TranslatorPoolMember | null
-      ) => {
-        if (this.cancelledJobs.has(jobId)) return;
-
-        if (retryIndices && (!retryIndices.has(batch.batchIndex) || finalOnly.has(batch.batchIndex))) {
-          totalTranslated += batch.translatedCount;
-          completedBatchesCount++;
-          return;
-        }
-
-        const lockKey = `${jobId}:trans:${batch.batchIndex}`;
-        if (this.inFlightBatches.has(lockKey)) return;
-        this.inFlightBatches.add(lockKey);
-
-        try {
-          const slice = job.cues.slice(batch.startCueIndex, batch.endCueIndex + 1);
-          const allAlreadyTranslated =
-            (options.skipTranslationIfPresent || options.retryOnlyFailed || slice.every(c => c.humanApproved || c.locked)) && slice.every((c: any) => Boolean((c.translatedText || '').trim()));
-
-          batch.stage = 'translating';
-          batch.lastError = null;
-          batch.updatedAt = new Date().toISOString();
-          this.employees.gemini_translator.currentBatchIndex = batch.batchIndex;
-          if (assignedWorker) {
-            assignedWorker.status = 'WORKING';
-            assignedWorker.currentBatchIndex = batch.batchIndex;
-            assignedWorker.currentTask = `Translating Batch #${batch.batchIndex + 1}/${batch.totalBatches}`;
-            assignedWorker.lastActivity = new Date().toISOString();
+        const activeWorkers = connectedPoolWorkers.length > 1 ? connectedPoolWorkers : null;
+        if (activeWorkers) {
+          for (const w of activeWorkers) {
+            w.status = 'WORKING';
+            w.totalBatches = batches.length;
+            w.progress = 0;
+            w.completedCount = 0;
+            w.failedCount = 0;
+            w.lastError = null;
+            w.currentTask = `Translating ${job.fileName} (parallel pool)`;
+            w.lastActivity = new Date().toISOString();
           }
-          this.persistJobState(state);
+        }
 
-          if (!allAlreadyTranslated) {
-            const assertCurrent = this.batchGuard(job,batch);
-            const batchModel = assignedWorker?.actualModel || translatorModel;
-            if (!assignedWorker) {
-              const switchCheck = await this.switchAndVerifyModel('gemini_translator', batchModel, exec);
-              if (!switchCheck.ok) {
-                throw new Error(
-                  switchCheck.error || `Failed to switch and verify translator model "${batchModel}"`
-                );
+        this.updateEmployee(
+          'gemini_translator',
+          {
+            status: 'WORKING',
+            currentJobId: jobId,
+            totalBatches: batches.length,
+            currentTask: activeWorkers
+              ? `Translating ${job.fileName} with ${activeWorkers.length} Free Translators (${batches.length} batches)`
+              : `Translating ${job.fileName} (${batches.length} batch${batches.length === 1 ? '' : 'es'})`,
+            progress: 0,
+            completedCount: 0,
+            failedCount: 0,
+            lastError: null
+          },
+          `Gemini Translator started translating ${job.fileName}`
+        );
+        this.emitEvent('employee_task_started', 'gemini_translator', {
+          jobId,
+          batchIndex: 0,
+          status: 'WORKING',
+          progress: 0,
+          message: `Started translating ${job.cues.length} subtitle lines in ${batches.length} batch(es)`
+        });
+
+        let completedBatchesCount = 0;
+
+        const processTranslatorBatch = async (
+          batch: BatchRecord,
+          assignedWorker: TranslatorPoolMember | null
+        ) => {
+          if (this.cancelledJobs.has(jobId)) return;
+
+          if (retryIndices && (!retryIndices.has(batch.batchIndex) || finalOnly.has(batch.batchIndex))) {
+            totalTranslated += batch.translatedCount;
+            completedBatchesCount++;
+            return;
+          }
+
+          const lockKey = `${jobId}:trans:${batch.batchIndex}`;
+          if (this.inFlightBatches.has(lockKey)) return;
+          this.inFlightBatches.add(lockKey);
+
+          try {
+            const slice = job.cues.slice(batch.startCueIndex, batch.endCueIndex + 1);
+            const allAlreadyTranslated =
+              (options.skipTranslationIfPresent || options.retryOnlyFailed || slice.every(c => c.humanApproved || c.locked)) && slice.every((c: any) => Boolean((c.translatedText || '').trim()));
+
+            batch.stage = 'translating';
+            batch.lastError = null;
+            batch.updatedAt = new Date().toISOString();
+            this.employees.gemini_translator.currentBatchIndex = batch.batchIndex;
+            if (assignedWorker) {
+              assignedWorker.status = 'WORKING';
+              assignedWorker.currentBatchIndex = batch.batchIndex;
+              assignedWorker.currentTask = `Translating Batch #${batch.batchIndex + 1}/${batch.totalBatches}`;
+              assignedWorker.lastActivity = new Date().toISOString();
+            }
+            this.persistJobState(state);
+
+            if (!allAlreadyTranslated) {
+              const assertCurrent = this.batchGuard(job,batch);
+              const batchModel = assignedWorker?.actualModel || translatorModel;
+              if (!assignedWorker) {
+                const switchCheck = await this.switchAndVerifyModel('gemini_translator', batchModel, exec);
+                if (!switchCheck.ok) {
+                  throw new Error(
+                    switchCheck.error || `Failed to switch and verify translator model "${batchModel}"`
+                  );
+                }
+              }
+
+              const editable = slice.flatMap((cue,i)=>cue.humanApproved || cue.locked || (retryIndices && cue.translatedText?.trim()) ? [] :
+                [{cue,id:getStableCueId(cue,batch.startCueIndex+i+1),i}]);
+              if (!editable.length) throw new Error('Protected subtitles need human attention');
+              const ids = editable.map(entry=>entry.id);
+              const numberedLines = editable.map(({cue,id}) => `[${id}] ${cue.text || ''}`).join('\n');
+
+              const prompt =
+                `You are a professional Chinese-to-Khmer translator.\n` +
+                JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
+                (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
+                `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms.\n` +
+                (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+                sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
+                `Lines to translate:\n${numberedLines}\n` +
+                `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
+
+              const rawReply = await exec.enqueuePrompt(prompt, {
+                signal: controller.signal,
+                newChat: true,
+                model: batchModel,
+                ...(assignedWorker ? { accountId: assignedWorker.accountId } : {}),
+                statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+              });
+              controller.signal.throwIfAborted();
+              assertCurrent();
+              const parsedMap = parseBatchTranslationResponse(rawReply, editable.map(e=>e.cue), { strict: true });
+              if (Object.keys(parsedMap).length !== editable.length || ids.some(id => !parsedMap[id])) {
+                throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
+              }
+
+              const texts = editable.map(({id})=>cleanTranslatedSubtitleText(parsedMap[id] || '', 'km'));
+              if (texts.some(text=>!text)) throw new Error('Incomplete Khmer translation');
+              editable.forEach(({i},n)=>{job.cues[batch.startCueIndex+i].translatedText = texts[n];});
+              const batchOk = slice.length;
+              batch.translatedCount = batchOk;
+              totalTranslated += batchOk;
+              totalNewlyTranslated += batchOk;
+              if (assignedWorker) {
+                assignedWorker.completedCount += batchOk;
+              }
+            } else {
+              batch.translatedCount = slice.length;
+              totalTranslated += slice.length;
+              totalSkippedPreTranslated += slice.length;
+              if (assignedWorker) {
+                assignedWorker.completedCount += slice.length;
               }
             }
 
-            const editable = slice.flatMap((cue,i)=>cue.humanApproved || cue.locked || (retryIndices && cue.translatedText?.trim()) ? [] :
-              [{cue,id:getStableCueId(cue,batch.startCueIndex+i+1),i}]);
-            if (!editable.length) throw new Error('Protected subtitles need human attention');
-            const ids = editable.map(entry=>entry.id);
-            const numberedLines = editable.map(({cue,id}) => `[${id}] ${cue.text || ''}`).join('\n');
+            batch.stage = 'translation_completed';
+            batch.updatedAt = new Date().toISOString();
+            completedBatchesCount++;
+            const pct = Math.round((completedBatchesCount / batches.length) * 100);
+            this.employees.gemini_translator.progress = pct;
+            this.employees.gemini_translator.completedCount = totalTranslated;
+            if (assignedWorker) {
+              assignedWorker.progress = pct;
+              assignedWorker.lastActivity = new Date().toISOString();
+            }
 
-            const prompt =
-              `You are a professional Chinese-to-Khmer translator.\n` +
-              JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
-              (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
-              `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms.\n` +
-              (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
-              sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
-              `Lines to translate:\n${numberedLines}\n` +
-              `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
+            // A skipped batch has no draft changes. Saving it would increment
+            // cuesVersion, invalidate exports and rewrite the entire SRT.
+            if (!allAlreadyTranslated) {
+              this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+            }
+            this.persistJobState(state);
 
-            const rawReply = await exec.enqueuePrompt(prompt, {
-              signal: controller.signal,
-              newChat: true,
-              model: batchModel,
-              ...(assignedWorker ? { accountId: assignedWorker.accountId } : {}),
-              statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+            this.emitEvent('employee_progress', 'gemini_translator', {
+              jobId,
+              batchIndex: batch.batchIndex,
+              status: 'WORKING',
+              progress: pct,
+              message: `${assignedWorker?.workerName || 'Translator'} translated batch ${batch.batchIndex + 1}/${batches.length} (${batch.translatedCount} lines)`
             });
-            controller.signal.throwIfAborted();
-            assertCurrent();
-            const parsedMap = parseBatchTranslationResponse(rawReply, editable.map(e=>e.cue), { strict: true });
-            if (Object.keys(parsedMap).length !== editable.length || ids.some(id => !parsedMap[id])) {
-              throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
-            }
-
-            const texts = editable.map(({id})=>cleanTranslatedSubtitleText(parsedMap[id] || '', 'km'));
-            if (texts.some(text=>!text)) throw new Error('Incomplete Khmer translation');
-            editable.forEach(({i},n)=>{job.cues[batch.startCueIndex+i].translatedText = texts[n];});
-            const batchOk = slice.length;
-            batch.translatedCount = batchOk;
-            totalTranslated += batchOk;
-            totalNewlyTranslated += batchOk;
+            this.emitEvent('translation_batch_completed', 'gemini_translator', {
+              jobId,
+              batchIndex: batch.batchIndex,
+              status: 'WORKING',
+              progress: pct,
+              message: `Batch ${batch.batchIndex + 1} draft saved (${batch.translatedCount} lines)`
+            });
+          } catch (err: any) {
+            const msg = err?.message || 'Batch translation failed';
+            batch.stage = 'failed';
+            batch.lastError = msg;
+            batch.updatedAt = new Date().toISOString();
+            totalFailedTrans += batch.cueIds.length;
+            this.employees.gemini_translator.failedCount = totalFailedTrans;
+            this.employees.gemini_translator.lastError = msg;
             if (assignedWorker) {
-              assignedWorker.completedCount += batchOk;
+              assignedWorker.failedCount += batch.cueIds.length;
+              assignedWorker.lastError = msg;
+              assignedWorker.lastActivity = new Date().toISOString();
             }
-          } else {
-            batch.translatedCount = slice.length;
-            totalTranslated += slice.length;
-            totalSkippedPreTranslated += slice.length;
-            if (assignedWorker) {
-              assignedWorker.completedCount += slice.length;
-            }
+            this.persistJobState(state);
+            this.emitEvent('employee_task_failed', 'gemini_translator', {
+              jobId,
+              batchIndex: batch.batchIndex,
+              status: 'ERROR',
+              message: `Batch ${batch.batchIndex + 1} failed: ${msg}`
+            });
+          } finally {
+            this.inFlightBatches.delete(lockKey);
           }
+        };
 
-          batch.stage = 'translation_completed';
-          batch.updatedAt = new Date().toISOString();
-          completedBatchesCount++;
-          const pct = Math.round((completedBatchesCount / batches.length) * 100);
-          this.employees.gemini_translator.progress = pct;
-          this.employees.gemini_translator.completedCount = totalTranslated;
-          if (assignedWorker) {
-            assignedWorker.progress = pct;
-            assignedWorker.lastActivity = new Date().toISOString();
+        if (activeWorkers) {
+          let nextBatchIdx = 0;
+          await Promise.all(
+            activeWorkers.map(async (worker) => {
+              while (!this.cancelledJobs.has(jobId)) {
+                const myIdx = nextBatchIdx++;
+                if (myIdx >= state.batches.length) break;
+                await processTranslatorBatch(state.batches[myIdx], worker);
+              }
+              if (this.cancelledJobs.has(jobId)) {
+                worker.status = 'PAUSED';
+                worker.currentTask = `Paused (${worker.completedCount} lines)`;
+              } else if (worker.completedCount === 0 && worker.failedCount > 0) {
+                worker.status = 'ERROR';
+                worker.progress = 0;
+                worker.currentTask = `Failed (${worker.failedCount} lines failed)`;
+              } else if (worker.failedCount > 0) {
+                worker.status = 'COMPLETED';
+                worker.progress = Math.round(
+                  (worker.completedCount / (worker.completedCount + worker.failedCount)) * 100
+                );
+                worker.currentTask = `Completed ${worker.completedCount} lines (${worker.failedCount} failed)`;
+              } else {
+                worker.status = 'COMPLETED';
+                worker.progress = 100;
+                worker.currentTask = `Completed ${worker.completedCount} lines`;
+              }
+              worker.lastActivity = new Date().toISOString();
+            })
+          );
+        } else {
+          for (const batch of state.batches) {
+            if (this.cancelledJobs.has(jobId)) break;
+            await processTranslatorBatch(batch, null);
           }
-
-          // A skipped batch has no draft changes. Saving it would increment
-          // cuesVersion, invalidate exports and rewrite the entire SRT.
-          if (!allAlreadyTranslated) {
-            this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
-          }
-          this.persistJobState(state);
-
-          this.emitEvent('employee_progress', 'gemini_translator', {
-            jobId,
-            batchIndex: batch.batchIndex,
-            status: 'WORKING',
-            progress: pct,
-            message: `${assignedWorker?.workerName || 'Translator'} translated batch ${batch.batchIndex + 1}/${batches.length} (${batch.translatedCount} lines)`
-          });
-          this.emitEvent('translation_batch_completed', 'gemini_translator', {
-            jobId,
-            batchIndex: batch.batchIndex,
-            status: 'WORKING',
-            progress: pct,
-            message: `Batch ${batch.batchIndex + 1} draft saved (${batch.translatedCount} lines)`
-          });
-        } catch (err: any) {
-          const msg = err?.message || 'Batch translation failed';
-          batch.stage = 'failed';
-          batch.lastError = msg;
-          batch.updatedAt = new Date().toISOString();
-          totalFailedTrans += batch.cueIds.length;
-          this.employees.gemini_translator.failedCount = totalFailedTrans;
-          this.employees.gemini_translator.lastError = msg;
-          if (assignedWorker) {
-            assignedWorker.failedCount += batch.cueIds.length;
-            assignedWorker.lastError = msg;
-            assignedWorker.lastActivity = new Date().toISOString();
-          }
-          this.persistJobState(state);
-          this.emitEvent('employee_task_failed', 'gemini_translator', {
-            jobId,
-            batchIndex: batch.batchIndex,
-            status: 'ERROR',
-            message: `Batch ${batch.batchIndex + 1} failed: ${msg}`
-          });
-        } finally {
-          this.inFlightBatches.delete(lockKey);
         }
-      };
 
-      if (activeWorkers) {
-        let nextBatchIdx = 0;
-        await Promise.all(
-          activeWorkers.map(async (worker) => {
-            while (!this.cancelledJobs.has(jobId)) {
-              const myIdx = nextBatchIdx++;
-              if (myIdx >= state.batches.length) break;
-              await processTranslatorBatch(state.batches[myIdx], worker);
-            }
-            if (this.cancelledJobs.has(jobId)) {
-              worker.status = 'PAUSED';
-              worker.currentTask = `Paused (${worker.completedCount} lines)`;
-            } else if (worker.completedCount === 0 && worker.failedCount > 0) {
-              worker.status = 'ERROR';
-              worker.progress = 0;
-              worker.currentTask = `Failed (${worker.failedCount} lines failed)`;
-            } else if (worker.failedCount > 0) {
-              worker.status = 'COMPLETED';
-              worker.progress = Math.round(
-                (worker.completedCount / (worker.completedCount + worker.failedCount)) * 100
-              );
-              worker.currentTask = `Completed ${worker.completedCount} lines (${worker.failedCount} failed)`;
-            } else {
-              worker.status = 'COMPLETED';
-              worker.progress = 100;
-              worker.currentTask = `Completed ${worker.completedCount} lines`;
-            }
-            worker.lastActivity = new Date().toISOString();
-          })
-        );
-      } else {
-        for (const batch of state.batches) {
-          if (this.cancelledJobs.has(jobId)) break;
-          await processTranslatorBatch(batch, null);
+        if (this.cancelledJobs.has(jobId)) {
+          this.setStageState(state, 'gemini_translator', 'CANCELLED', 'Cancelled by user');
+          this.recomputeWorkflowOutcome(state, { allowGeminiOnlyCompletion, cancelled: true });
+          this.persistJobState(state);
+          return state;
         }
-      }
 
-      if (this.cancelledJobs.has(jobId)) {
-        this.setStageState(state, 'gemini_translator', 'CANCELLED', 'Cancelled by user');
-        this.recomputeWorkflowOutcome(state, { allowGeminiOnlyCompletion, cancelled: true });
-        this.persistJobState(state);
-        return state;
-      }
+        if (totalFailedTrans > 0) {
+          this.updateEmployee('gemini_translator', { status: 'ERROR', currentTask: 'Translation failed' });
+          this.setStageState(state, 'gemini_translator', 'FAILED', `${totalFailedTrans} line(s) failed translation`);
+          this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', 'Skipped because translation failed');
+          this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped because translation failed');
+          this.setStageState(state, 'deterministic_qa', 'SKIPPED', 'Skipped because translation failed');
+          this.recomputeWorkflowOutcome(state, { allowGeminiOnlyCompletion });
+          this.persistJobState(state);
+          return state;
+        }
 
-      if (totalFailedTrans > 0) {
-        this.updateEmployee('gemini_translator', { status: 'ERROR', currentTask: 'Translation failed' });
-        this.setStageState(state, 'gemini_translator', 'FAILED', `${totalFailedTrans} line(s) failed translation`);
-        this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', 'Skipped because translation failed');
-        this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped because translation failed');
-        this.setStageState(state, 'deterministic_qa', 'SKIPPED', 'Skipped because translation failed');
-        this.recomputeWorkflowOutcome(state, { allowGeminiOnlyCompletion });
-        this.persistJobState(state);
-        return state;
-      }
+        if (totalFailedTrans > 0) {
+          this.setStageState(
+            state,
+            'gemini_translator',
+            'PARTIAL',
+            `Translated ${totalTranslated} line(s), ${totalFailedTrans} failed`
+          );
+          this.addWorkflowWarning(
+            state,
+            `Gemini Translator partially completed (${totalTranslated} translated, ${totalFailedTrans} failed).`
+          );
+        } else if (totalNewlyTranslated === 0 && totalSkippedPreTranslated > 0) {
+          this.setStageState(
+            state,
+            'gemini_translator',
+            'SKIPPED',
+            `Preserved ${totalSkippedPreTranslated} existing translated line(s)`
+          );
+        } else {
+          this.setStageState(state, 'gemini_translator', 'COMPLETED', `Translated ${totalTranslated} line(s)`);
+        }
 
-      if (totalFailedTrans > 0) {
-        this.setStageState(
-          state,
+        this.updateEmployee(
           'gemini_translator',
-          'PARTIAL',
-          `Translated ${totalTranslated} line(s), ${totalFailedTrans} failed`
+          {
+            status: totalFailedTrans > 0 ? 'PARTIAL' : 'COMPLETED',
+            progress: 100,
+            currentTask:
+              totalFailedTrans > 0
+                ? `Partially completed ${totalTranslated} lines (${totalFailedTrans} failed)`
+                : `Completed ${totalTranslated} lines`
+          },
+          `Gemini Translator completed ${totalTranslated} lines`
         );
-        this.addWorkflowWarning(
-          state,
-          `Gemini Translator partially completed (${totalTranslated} translated, ${totalFailedTrans} failed).`
-        );
-      } else if (totalNewlyTranslated === 0 && totalSkippedPreTranslated > 0) {
-        this.setStageState(
-          state,
-          'gemini_translator',
-          'SKIPPED',
-          `Preserved ${totalSkippedPreTranslated} existing translated line(s)`
-        );
-      } else {
-        this.setStageState(state, 'gemini_translator', 'COMPLETED', `Translated ${totalTranslated} line(s)`);
-      }
-
-      this.updateEmployee(
-        'gemini_translator',
-        {
+        this.emitEvent('employee_task_completed', 'gemini_translator', {
+          jobId,
           status: totalFailedTrans > 0 ? 'PARTIAL' : 'COMPLETED',
           progress: 100,
-          currentTask:
-            totalFailedTrans > 0
-              ? `Partially completed ${totalTranslated} lines (${totalFailedTrans} failed)`
-              : `Completed ${totalTranslated} lines`
-        },
-        `Gemini Translator completed ${totalTranslated} lines`
-      );
-      this.emitEvent('employee_task_completed', 'gemini_translator', {
-        jobId,
-        status: totalFailedTrans > 0 ? 'PARTIAL' : 'COMPLETED',
-        progress: 100,
-        message: `Translation completed (${totalTranslated} lines, ${totalFailedTrans} failed)`
-      });
+          message: `Translation completed (${totalTranslated} lines, ${totalFailedTrans} failed)`
+        });
+      }
 
       // ---- STAGE 2: Employee 2 (Gemini Pro Reviewer) + Stage 3 (ChatGPT Final QA) ----
-      await this.runReviewerStage(job, state, verification.reviewer, exec, useLiveChatGpt, !options.executorOverride, retryIndices, finalOnly);
+      await this.runReviewerStage(job, state, verification?.reviewer, exec, useLiveChatGpt, !options.executorOverride, retryIndices, finalOnly);
 
       // ---- STAGE 4: Deterministic Khmer & Timing QA ----
       const qaOptions = this.buildDeterministicQaOptions(job);
@@ -3506,7 +3515,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   private async runReviewerStage(
     job: any,
     state: JobWorkforceState,
-    reviewerInfo: { available: boolean; model: string | null; isExplicitFallback: boolean; reason?: string },
+    reviewerInfo: { available: boolean; model: string | null; isExplicitFallback: boolean; reason?: string } | undefined,
     exec: PromptExecutor,
     useLiveChatGpt = true,
     requireDetails = false,
@@ -3515,8 +3524,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   ) {
     const qaOptions = this.buildDeterministicQaOptions(job);
 
-    if (!reviewerInfo.available || !reviewerInfo.model) {
-      const reason = reviewerInfo.reason || 'Gemini Pro model is unavailable in the connected session';
+    const resumeChatGpt = retryIndices && retryIndices.size === finalOnly.size;
+    if (!resumeChatGpt && (!reviewerInfo?.available || !reviewerInfo.model)) {
+      const reason = reviewerInfo?.reason || 'Gemini Pro model is unavailable in the connected session';
       this.setStageState(state, 'gemini_pro_reviewer', 'SKIPPED', reason);
       this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped because Gemini Pro reviewer was unavailable');
       this.addWorkflowWarning(state, `Gemini Pro Reviewer skipped: ${reason}`);
@@ -3534,7 +3544,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const reviewerModel = reviewerInfo.model;
+    const reviewerModel = reviewerInfo?.model;
     const reviewRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const reviewableBatches = state.batches.filter(
       (b) => (!retryIndices || retryIndices.has(b.batchIndex)) &&
@@ -3555,39 +3565,41 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     let proLastError: string | null = null;
     let tsIssuesTotal = 0;
 
-    this.setStageState(
-      state,
-      'gemini_pro_reviewer',
-      'RUNNING',
-      `Reviewing ${reviewableBatches.length} batch(es) with ${reviewerModel}`
-    );
+    if (!resumeChatGpt) {
+      this.setStageState(
+        state,
+        'gemini_pro_reviewer',
+        'RUNNING',
+        `Reviewing ${reviewableBatches.length} batch(es) with ${reviewerModel}`
+      );
 
-    this.updateEmployee(
-      'gemini_pro_reviewer',
-      {
+      this.updateEmployee(
+        'gemini_pro_reviewer',
+        {
+          status: 'REVIEWING',
+          currentJobId: job.id,
+          totalBatches: state.batches.length,
+          currentTask: `Reviewing ${reviewableBatches.length} translated batch(es)`,
+          progress: 0,
+          failedCount: 0,
+          approvedLines: 0,
+          rejectedLines: 0,
+          correctedLines: 0,
+          missingLines: 0,
+          missingReviewIds: [],
+          timestampIssuesFound: 0,
+          lastError: null
+        },
+        `Gemini Pro Reviewer started QA review on ${job.fileName}`
+      );
+      this.emitEvent('employee_task_started', 'gemini_pro_reviewer', {
+        jobId: job.id,
+        batchIndex: reviewableBatches[0].batchIndex,
         status: 'REVIEWING',
-        currentJobId: job.id,
-        totalBatches: state.batches.length,
-        currentTask: `Reviewing ${reviewableBatches.length} translated batch(es)`,
         progress: 0,
-        failedCount: 0,
-        approvedLines: 0,
-        rejectedLines: 0,
-        correctedLines: 0,
-        missingLines: 0,
-        missingReviewIds: [],
-        timestampIssuesFound: 0,
-        lastError: null
-      },
-      `Gemini Pro Reviewer started QA review on ${job.fileName}`
-    );
-    this.emitEvent('employee_task_started', 'gemini_pro_reviewer', {
-      jobId: job.id,
-      batchIndex: reviewableBatches[0].batchIndex,
-      status: 'REVIEWING',
-      progress: 0,
-      message: `Reviewing ${reviewableBatches.length} completed translation batch(es) with ${reviewerModel}`
-    });
+        message: `Reviewing ${reviewableBatches.length} completed translation batch(es) with ${reviewerModel}`
+      });
+    }
 
     let pendingChatGptPass: Promise<void> | null = null;
     let cgCompletedBatches = 0;
@@ -4186,12 +4198,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               if (this.cancelledJobs.has(job.id)) return;
               if (lastAttemptErr) throw lastAttemptErr;
               finalGuard();
-              this.activeChatGptAccountId = null;
 
               const valFinal = await recoverReview(rawFinalReview, postGeminiPayload, requireDetails, () => {
                 this.reviewSignals.get(job.id)?.signal.throwIfAborted();
                 finalGuard();
               }, (group, part) => {
+                cgRetryTotal++;
                 batch.chatgptReview!.retries++;
                 this.persistJobState(state);
                 return exec.enqueuePrompt(finalQaPrompt(group), {
@@ -4201,11 +4213,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   statusLabel: 'ChatGPT Final QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
                 });
               });
+              this.activeChatGptAccountId = null;
               if (!valFinal.ok) {
                 cgFailedBatches++;
                 const errDetail = `Strict JSON validation rejected batch ${batchSnapshotIndex + 1} (${valFinal.error}: ${valFinal.errorDetail})`;
                 cgLastError = errDetail;
-              batch.chatgptReview = { retries: batch.chatgptReview?.retries || 0, status: 'failed', error: errDetail };
+                batch.chatgptReview = { retries: batch.chatgptReview?.retries || 0, status: 'failed', error: errDetail };
                 this.updateEmployee('chatgpt_reviewer', {
                   failedCount: cgFailedBatches,
                   lastError: errDetail
@@ -4494,38 +4507,40 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         (failedProBatches > 0 && failedProBatches < reviewableBatches.length) ||
         (!allProFailed && proMissingTotal > 0);
 
-      const proStageReason = allProFailed
-        ? proLastError || 'Gemini Pro review failed on all batches'
-        : someProFailedOrMissing
-        ? `Gemini Pro review partial: ${reviewableBatches.length - failedProBatches}/${reviewableBatches.length} batch(es) completed, ${failedProBatches} failed, ${proMissingTotal} missing cue(s)`
-        : `Reviewed ${reviewableBatches.length} batch(es): ${approvedTotal} approved, ${correctedTotal} corrected, ${rejectedTotal} rejected`;
+      if (!resumeChatGpt) {
+        const proStageReason = allProFailed
+          ? proLastError || 'Gemini Pro review failed on all batches'
+          : someProFailedOrMissing
+          ? `Gemini Pro review partial: ${reviewableBatches.length - failedProBatches}/${reviewableBatches.length} batch(es) completed, ${failedProBatches} failed, ${proMissingTotal} missing cue(s)`
+          : `Reviewed ${reviewableBatches.length} batch(es): ${approvedTotal} approved, ${correctedTotal} corrected, ${rejectedTotal} rejected`;
 
-      this.setStageState(
-        state,
-        'gemini_pro_reviewer',
-        allProFailed ? 'FAILED' : someProFailedOrMissing ? 'PARTIAL' : 'COMPLETED',
-        proStageReason
-      );
-      if (someProFailedOrMissing) {
-        this.addWorkflowWarning(state, proStageReason);
+        this.setStageState(
+          state,
+          'gemini_pro_reviewer',
+          allProFailed ? 'FAILED' : someProFailedOrMissing ? 'PARTIAL' : 'COMPLETED',
+          proStageReason
+        );
+        if (someProFailedOrMissing) {
+          this.addWorkflowWarning(state, proStageReason);
+        }
+
+        this.updateEmployee(
+          'gemini_pro_reviewer',
+          {
+            status: allProFailed ? 'ERROR' : someProFailedOrMissing ? 'PARTIAL' : 'COMPLETED',
+            progress: 100,
+            failedCount: failedProBatches,
+            missingLines: proMissingTotal,
+            missingReviewIds: [...proMissingIds],
+            currentTask: allProFailed
+              ? 'Review failed on all batches'
+              : someProFailedOrMissing
+              ? proStageReason
+              : `Approved ${approvedTotal} lines (${correctedTotal} corrected)`
+          },
+          `Gemini Pro Reviewer finished QA pass`
+        );
       }
-
-      this.updateEmployee(
-        'gemini_pro_reviewer',
-        {
-          status: allProFailed ? 'ERROR' : someProFailedOrMissing ? 'PARTIAL' : 'COMPLETED',
-          progress: 100,
-          failedCount: failedProBatches,
-          missingLines: proMissingTotal,
-          missingReviewIds: [...proMissingIds],
-          currentTask: allProFailed
-            ? 'Review failed on all batches'
-            : someProFailedOrMissing
-            ? proStageReason
-            : `Approved ${approvedTotal} lines (${correctedTotal} corrected)`
-        },
-        `Gemini Pro Reviewer finished QA pass`
-      );
 
       if (allProFailed && !cgParticipated && !cgUnavailable) {
         this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped because Gemini Pro review failed on all batches');

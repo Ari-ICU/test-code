@@ -2467,7 +2467,7 @@ export default function DashboardPage() {
                 <div className="space-y-1">
                   <label className="text-[11px] text-zinc-400">Character Names / Episode Glossary</label>
                   <Textarea
-                    placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> វិមានរន្ទះ"
+                    placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> ដំណាក់អមតៈរន្ទះ"
                     rows={2}
                     value={movieContext}
                     onChange={(e) => setMovieContext(e.target.value)}
@@ -2626,7 +2626,7 @@ export default function DashboardPage() {
                       Episode Glossary {currentJob?.episodeGlossary ? '(auto-detected)' : ''}
                     </label>
                     <Input
-                      placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> វិមានរន្ទះ"
+                      placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> ដំណាក់អមតៈរន្ទះ"
                       value={movieContext || currentJob?.episodeGlossary?.split('\n').slice(0, 6).join(', ') || ''}
                       onChange={(e) => setMovieContext(e.target.value)}
                       className="h-8 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded text-xs font-khmer"
