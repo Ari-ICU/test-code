@@ -166,7 +166,7 @@ async function ensureDevPortsReady(options = {}) {
   return true;
 }
 
-function runService(name, cwd, color) {
+function runService(name, cwd, color, options = {}) {
   // npm supplies the CLI path on all platforms, including Windows where
   // npm.cmd otherwise needs a command interpreter.
   const npmCli = process.env.npm_execpath;
@@ -175,34 +175,67 @@ function runService(name, cwd, color) {
     : process.platform === 'win32'
       ? ['cmd.exe', '/d', '/c', 'npm run dev']
       : ['npm', 'run', 'dev'];
-  const proc = spawn(command, args, {
-    cwd,
-    stdio: ['inherit', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-    env: { ...process.env, FORCE_COLOR: '1' }
-  });
-
   const prefix = `${color}[${name}]\x1b[0m `;
+  const maxRestarts = Number(options.maxRestarts) >= 0 ? Number(options.maxRestarts) : 5;
+  const isShuttingDown = () => Boolean(options.isShuttingDown?.());
 
-  proc.stdout.on('data', (data) => {
-    const lines = data.toString().split('\n');
-    for (const line of lines) {
-      if (line.trim()) process.stdout.write(`${prefix}${line}\n`);
-    }
-  });
+  const spawnService = () =>
+    spawn(command, args, {
+      cwd,
+      stdio: ['inherit', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      env: { ...process.env, FORCE_COLOR: '1' }
+    });
 
-  proc.stderr.on('data', (data) => {
-    const lines = data.toString().split('\n');
-    for (const line of lines) {
-      if (line.trim()) process.stderr.write(`${prefix}${line}\n`);
-    }
-  });
+  const wire = (proc) => {
+    proc.stdout.on('data', (data) => {
+      const lines = data.toString().split('\n');
+      for (const line of lines) {
+        if (line.trim()) process.stdout.write(`${prefix}${line}\n`);
+      }
+    });
+    proc.stderr.on('data', (data) => {
+      const lines = data.toString().split('\n');
+      for (const line of lines) {
+        if (line.trim()) process.stderr.write(`${prefix}${line}\n`);
+      }
+    });
+    return proc;
+  };
 
-  proc.on('close', (code) => {
+  const state = { proc: wire(spawnService()), restarts: 0, stopped: false };
+
+  const handleExit = async (code) => {
     console.log(`${prefix}Process exited with code ${code}`);
-  });
+    if (state.stopped || isShuttingDown()) return;
+    if (state.restarts >= maxRestarts) {
+      console.error(`${prefix}Giving up after ${state.restarts} restart(s). Run npm run dev again to retry.`);
+      return;
+    }
+    state.restarts++;
+    console.warn(`${prefix}Service died unexpectedly — restarting (attempt ${state.restarts}/${maxRestarts}) in 4s...`);
+    await new Promise((r) => setTimeout(r, 4000));
+    if (state.stopped || isShuttingDown()) return;
+    state.proc = wire(spawnService());
+    state.proc.on('close', handleExit);
+  };
+  state.proc.on('close', handleExit);
 
-  return proc;
+  return {
+    killTree: () => {
+      state.stopped = true;
+      try {
+        if (state.proc?.pid && process.platform !== 'win32') {
+          process.kill(-state.proc.pid, 'SIGTERM');
+        } else {
+          state.proc?.kill('SIGINT');
+        }
+      } catch (_) {}
+    },
+    get pid() {
+      return state.proc?.pid;
+    }
+  };
 }
 
 async function main() {
@@ -220,22 +253,22 @@ async function main() {
   console.log('🌐 Frontend Web Studio    : http://localhost:3000');
   console.log('=============================================================\n');
 
-  // Blue for Backend, Cyan for Frontend
-  const backendProc = runService('Backend', backendDir, '\x1b[34m');
-  const frontendProc = runService('Frontend', frontendDir, '\x1b[36m');
-
   let shuttingDown = false;
+  const isShuttingDown = () => shuttingDown;
+
+  // Blue for Backend, Cyan for Frontend. Children that die (e.g. the macOS
+  // memory compressor SIGKILLs ts-node during long QA runs) are restarted with
+  // backoff so an in-flight workforce run can be resumed via its retry endpoint.
+  const backendProc = runService('Backend', backendDir, '\x1b[34m', { isShuttingDown });
+  const frontendProc = runService('Frontend', frontendDir, '\x1b[36m', { isShuttingDown });
+
   function cleanup() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log('\n🛑 Shutting down backend and frontend...');
     for (const p of [backendProc, frontendProc]) {
       try {
-        if (p?.pid && process.platform !== 'win32') {
-          process.kill(-p.pid, 'SIGTERM');
-        } else {
-          p?.kill('SIGINT');
-        }
+        p.killTree();
       } catch (_) {}
     }
     process.exit(0);
