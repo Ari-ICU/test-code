@@ -1,3 +1,4 @@
+import { ReelPreview } from '../src/components/studio/ReelPreview';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { pronunciation } from '../src/components/studio/pronunciation';
@@ -30,3 +31,11 @@ const player = (show: boolean, bilingual: boolean) => renderToStaticMarkup(
 assert.match(player(true, true), /ពិភពអមតៈ.*仙界.*xiān jiè/);
 assert.doesNotMatch(player(false, true), /xiān jiè/);
 assert.doesNotMatch(player(true, false), /xiān jiè/);
+
+const reel = (showPinyin: boolean, start = 0) => renderToStaticMarkup(
+  <ReelPreview cues={[cue]} start={start} duration={5} showPinyin={showPinyin}
+    badge="" title="" subtitle="" cta="" onPlay={noop} />
+);
+assert.match(reel(true), /ពិភពអមតៈ.*仙界.*xiān jiè/);
+assert.doesNotMatch(reel(false), /xiān jiè/);
+assert.doesNotMatch(reel(true, 2), /xiān jiè/);

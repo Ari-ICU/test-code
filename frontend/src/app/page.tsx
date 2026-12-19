@@ -1,6 +1,7 @@
 'use client';
 
 import './workspace.css';
+import { ReelPreview } from '@/components/studio/ReelPreview';
 import { cueAtTime } from '@/components/studio/timelineTiming';
 import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
@@ -10,7 +11,6 @@ import { apiRequest, ApiError, browserService, jobsService, workforceService } f
 import {
   Film,
   Globe,
-  Play,
   RotateCw,
   Eye,
   Upload,
@@ -374,9 +374,6 @@ export default function DashboardPage() {
   const [smartReelClips, setSmartReelClips] = useState<
     Array<{ startSec: number; startTime: string; durationSec: number; badge: string; title: string; subtitle: string; reason: string }>
   >([]);
-  const reelPreviewVideoRef = useRef<HTMLVideoElement | null>(null);
-  const [reelPreviewPlaying, setReelPreviewPlaying] = useState(false);
-  const [reelPreviewSec, setReelPreviewSec] = useState(90);
 
   const cueListRef = useRef<HTMLDivElement | null>(null);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
@@ -540,7 +537,7 @@ export default function DashboardPage() {
   // Spacebar Play/Pause shortcut when not editing text inputs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return;
+      if (e.code !== 'Space' || (e.target as HTMLElement)?.closest('.reel-drawer')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) {
         return;
@@ -1254,24 +1251,12 @@ export default function DashboardPage() {
     return `${mm}:${ss}`;
   };
 
-  const syncReelPreviewToStart = (startStr: string) => {
-    const sec = parseClockToSec(startStr);
-    setReelPreviewSec(sec);
-    if (reelPreviewVideoRef.current) {
-      reelPreviewVideoRef.current.currentTime = sec;
-    }
-  };
-
   const applySmartClip = (clip: { startSec: number; startTime: string; durationSec: number; badge: string; title: string; subtitle: string }) => {
     setReelStart(clip.startTime);
     setReelDuration(clip.durationSec);
     setReelTitle(clip.title);
     setReelBadge(clip.badge);
     setReelSubtitle(clip.subtitle);
-    setReelPreviewSec(clip.startSec);
-    if (reelPreviewVideoRef.current && Number.isFinite(clip.startSec)) {
-      reelPreviewVideoRef.current.currentTime = clip.startSec;
-    }
     if (videoRef.current && Number.isFinite(clip.startSec)) {
       videoRef.current.currentTime = clip.startSec;
     }
@@ -1367,11 +1352,10 @@ export default function DashboardPage() {
     if (nextOpen) {
       const dur = videoRef.current?.duration || 0;
       const curSec = Math.floor(videoRef.current?.currentTime || 0);
-      const chosenSec = curSec > 0 && (!dur || curSec < dur - 75) ? curSec : Math.min(90, Math.floor(dur * 0.15) || 90);
+      const chosenSec = curSec > 0 && curSec < dur ? curSec : Math.min(90, Math.floor(dur * 0.15));
       const chosenClock = formatSecToClock(chosenSec);
       setReelStart(chosenClock);
-      setReelPreviewSec(chosenSec);
-      setReelPreviewPlaying(false);
+      videoRef.current?.pause();
       // Auto-fill episode badge & subtitle from filename
       const fname = currentJob?.fileName || selectedFile?.name || '';
       const epMatch = fname.match(/(?:episode|ep\.?|ភាគ)\s*0*(\d{1,4})/i);
@@ -1383,43 +1367,9 @@ export default function DashboardPage() {
         const series = seriesRaw && !/^\d{4}-\d{2}-\d{2}/.test(seriesRaw) ? seriesRaw.toUpperCase() : 'RENEGADE IMMORTAL';
         setReelSubtitle(`${series} | EP ${epMatch[1]}`);
       }
-      setTimeout(() => {
-        if (reelPreviewVideoRef.current) {
-          reelPreviewVideoRef.current.currentTime = chosenSec;
-        }
-      }, 80);
     }
     setShowReelPanel(nextOpen);
   };
-
-  const toggleReelPreviewPlay = () => {
-    const v = reelPreviewVideoRef.current;
-    if (!v) return;
-    const startSec = parseClockToSec(reelStart);
-    const endSec = startSec + (Number(reelDuration) || 75);
-    if (v.paused) {
-      if (v.currentTime < startSec || v.currentTime >= endSec - 0.5) {
-        v.currentTime = startSec;
-      }
-      v.volume = 1.0;
-      v.play().catch(() => {});
-      setReelPreviewPlaying(true);
-    } else {
-      v.pause();
-      setReelPreviewPlaying(false);
-    }
-  };
-
-  const reelPreviewCueIndex = (currentJob?.cues || []).findIndex(
-    (c) => reelPreviewSec * 1000 >= (c.startMs ?? 0) && reelPreviewSec * 1000 <= (c.endMs ?? 0)
-  );
-  const reelPreviewCue = reelPreviewCueIndex >= 0 ? (currentJob?.cues || [])[reelPreviewCueIndex] : undefined;
-
-  useEffect(() => {
-    if (!showReelPanel) {
-      setReelPreviewPlaying(false);
-    }
-  }, [showReelPanel]);
 
   useEffect(() => {
     try {
@@ -2736,13 +2686,19 @@ export default function DashboardPage() {
             />
           ) : (
             currentJob?.inputType === 'video' && (
-            <aside className="w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 border-t lg:border-t-0 lg:border-l border-[#2a2e37] bg-[#181a1f] flex flex-col overflow-hidden">
+            <aside className="reel-drawer w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 border-t lg:border-t-0 lg:border-l border-[#2a2e37] bg-[#181a1f] flex flex-col overflow-hidden">
               {/* Drawer Header */}
               <div className="h-9 px-3 border-b border-[#2a2e37] flex items-center justify-between gap-2 flex-shrink-0">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
-                  Reels &amp; Split Episode
-                </span>
+                <div className="flex items-center gap-2">
+                  <Clapperboard className="text-teal-300" size={17}/> Reels
+                  <span className="reel-ratio">9:16</span>
+                </div>
                 <div className="flex items-center gap-1.5">
+                  <button type="button" aria-pressed={showPinyin} onClick={togglePinyin}
+                    title="Show Chinese and Pinyin in the preview only"
+                    className="border border-slate-700 text-slate-300 hover:bg-slate-800 aria-pressed:border-amber-400/40 aria-pressed:bg-amber-400/10 aria-pressed:text-amber-200">
+                    Pinyin
+                  </button>
                   <button
                     type="button"
                     onClick={handleSuggestSmartReels}
@@ -2763,82 +2719,15 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {/* Body: Live 9:16 Preview + Smart Clips + Fields (no clipped scroll trap) */}
-              <div className="p-4 space-y-4">
-                <div className="flex justify-center">
-                  <div className="relative w-[205px] aspect-[9/16] rounded-2xl overflow-hidden border border-white/15 bg-black shadow-2xl select-none">
-                    <div className="absolute inset-0 bg-gradient-to-b from-red-950/60 via-[#0b0c12] to-black" />
-                    <div className="absolute inset-x-3 top-[10%] flex flex-col items-center text-center gap-1 z-10 pointer-events-none">
-                      {reelBadge && (
-                        <span className="px-2 py-0.5 rounded-full bg-red-700/90 border border-amber-300/70 text-[8.5px] font-khmer text-white font-medium truncate max-w-full">
-                          {reelBadge}
-                        </span>
-                      )}
-                      {reelTitle && (
-                        <p className="text-[12px] font-khmer font-bold text-amber-300 leading-snug drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] line-clamp-2">
-                          {reelTitle}
-                        </p>
-                      )}
-                      {reelSubtitle && (
-                        <span className="text-[7.5px] font-semibold tracking-wider text-zinc-200 uppercase drop-shadow">
-                          {reelSubtitle}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 border-y border-red-500/70 bg-black overflow-hidden aspect-[16/9] z-10">
-                      {hasVideo && (
-                        <video
-                          ref={reelPreviewVideoRef}
-                          playsInline
-                          className="w-full h-full object-cover cursor-pointer"
-                          src={currentJob?.id ? `/api/jobs/${currentJob.id}/video-stream` : previewUrl || undefined}
-                          onClick={toggleReelPreviewPlay}
-                          onTimeUpdate={(e) => {
-                            const cur = e.currentTarget.currentTime;
-                            setReelPreviewSec(cur);
-                            const endSec = parseClockToSec(reelStart) + (Number(reelDuration) || 75);
-                            if (cur >= endSec) {
-                              e.currentTarget.pause();
-                              setReelPreviewPlaying(false);
-                            }
-                          }}
-                          onPause={() => setReelPreviewPlaying(false)}
-                          onPlay={() => setReelPreviewPlaying(true)}
-                        />
-                      )}
-                      {reelPreviewCue && (
-                        <div className="absolute bottom-1.5 inset-x-1.5 text-center pointer-events-none">
-                          <span className="inline-block px-2 py-0.5 rounded bg-black/80 text-[8px] font-khmer text-amber-300 leading-snug max-w-full truncate">
-                            {reelPreviewCue.translatedText || reelPreviewCue.text}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    {reelCta && (
-                      <div className="absolute inset-x-3 bottom-[23%] flex justify-center z-10 pointer-events-none">
-                        <span className="px-2 py-0.5 rounded-full bg-black/70 border border-amber-300/60 text-[8px] font-khmer text-white text-center truncate max-w-full">
-                          {reelCta}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="absolute inset-x-2 bottom-2 z-20 flex items-center justify-between px-2 py-1 rounded-lg bg-black/75 backdrop-blur border border-white/10 text-[10px]">
-                      <button
-                        type="button"
-                        onClick={toggleReelPreviewPlay}
-                        className="inline-flex items-center gap-1 text-white hover:text-amber-300 font-medium"
-                      >
-                        <Play className="w-2.5 h-2.5 fill-current" />
-                        {reelPreviewPlaying ? 'Pause' : 'Preview'}
-                      </button>
-                      <span className="font-mono text-zinc-400">
-                        {formatSecToClock(reelPreviewSec)} / {formatSecToClock(parseClockToSec(reelStart) + (Number(reelDuration) || 75))}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+              <div className="reel-settings min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
+                <ReelPreview
+                  key={currentJob.id || previewUrl}
+                  showPinyin={showPinyin}
+                  src={hasVideo ? (currentJob.id ? '/api/jobs/'+currentJob.id+'/video-stream' : previewUrl || undefined) : undefined}
+                  start={parseClockToSec(reelStart)} duration={Number(reelDuration) || 75}
+                  cues={currentJob.cues || []} title={reelTitle} badge={reelBadge}
+                  subtitle={reelSubtitle} cta={reelCta} onPlay={() => videoRef.current?.pause()}
+                />
 
                 {smartReelClips.length > 0 && (
                   <div className="space-y-1.5">
@@ -2875,10 +2764,8 @@ export default function DashboardPage() {
                     <input
                       type="text"
                       value={reelStart}
-                      onChange={(e) => {
-                        setReelStart(e.target.value);
-                        syncReelPreviewToStart(e.target.value);
-                      }}
+                      aria-label="Reel start (MM:SS)"
+                      onChange={(e) => setReelStart(e.target.value)}
                       className="w-full h-9 px-2.5 rounded-lg bg-[#08090c] border border-white/[0.09] text-zinc-100 font-mono text-xs"
                     />
                   </div>
@@ -3037,7 +2924,7 @@ export default function DashboardPage() {
                   size="sm"
                   onClick={handleExportReel}
                   disabled={isExportingReel || jobRunning}
-                  className="flex-1 h-9 text-xs bg-white text-black hover:bg-zinc-200 rounded-lg font-medium"
+                  className="flex-1 h-9 text-xs bg-teal-300 text-slate-950 hover:bg-teal-200 rounded-lg font-semibold"
                 >
                   {reelBatchStatus || (isExportingReel ? 'Exporting…' : 'Generate Reel')}
                 </Button>
