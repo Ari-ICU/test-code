@@ -2725,3 +2725,21 @@ test('Episode split recovery verifies the draft and reviews only changed or fail
     assert.deepEqual(svc.exportCheck(jobId).failed, []);
   } finally { cleanup(); }
 });
+
+test('Nested correction fields require fresh valid reviews before any changes can be used', async () => {
+  const {recoverReview} = require('../src/workforce/review-recovery');
+  const items = [{id:12}, {id:14}];
+  for (const field of ['correction', 'corrections']) {
+    const groups = [];
+    const raw = JSON.stringify({reviews:items.map(({id}) => ({id,approved:false,[field]:[{correctedKhmer:'bad'}]}))});
+    const result = await recoverReview(raw, items, true, () => {}, async group => {
+      groups.push(group);
+      return approvals(group.map(x=>x.id));
+    });
+    assert.deepEqual(groups, [[items[0]],[items[1]]]);
+    assert.equal(result.ok, true);
+    assert.equal(result.reviewsById.get(12).correctedKhmer, undefined);
+    const invalid = await recoverReview(raw, items, true, () => {}, async () => raw);
+    assert.equal(invalid.ok, false);
+  }
+});

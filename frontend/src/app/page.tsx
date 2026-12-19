@@ -813,11 +813,11 @@ export default function DashboardPage() {
     setCurrentTimeSec(0);
     setVideoDurationSec(0);
     setIsVideoPlaying(false);
-    if (currentJob && selection.episodeId) setSelection(prev => ({...prev, episodeId:''}));
+    if (selection.episodeId && currentJob?.episodeId === selection.episodeId && currentJob.seriesId === selection.seriesId) setSelection(prev => ({...prev, episodeId:''}));
     const playable = /^(video|audio)\//.test(file.type) || /\.(mp4|mkv|mov|webm|avi|m4v|ts|mp3|wav|m4a)$/i.test(file.name);
     setPreviewUrl(playable ? URL.createObjectURL(file) : null);
     setMessages([]);
-    reportStatus(file.name + ' selected. Choose Translate to start a new job.', 'info');
+    reportStatus(file.name + ' selected.', 'info');
     try {
       const data = await jobsService.findLocal({ fileName: file.name, fileSize: file.size });
       if (pendingMedia.current === file && data.foundPath) setDetectedLocalPath(data.foundPath);
