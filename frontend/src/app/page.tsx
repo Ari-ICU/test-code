@@ -268,6 +268,10 @@ export default function DashboardPage() {
   const [cast,setCast] = useState<{id:string;chinese:string;khmer:string}[]>([]);
   const visibleId = useRef<string | undefined>(undefined);
   visibleId.current = currentJob?.id;
+  // A picked file owns the workspace until its job is created or another job is opened.
+  const pendingMedia = useRef<File | null>(null);
+  const importSequence = useRef(0);
+  const [startingJob, setStartingJob] = useState(false);
   useEffect(()=>{
     let active=true;
     setCast([]);
@@ -608,7 +612,7 @@ export default function DashboardPage() {
             if (type === 'init') {
               if (payload.browser) setBrowserStatus(payload.browser);
               if (payload.workforce) setWorkforceSnapshot(payload.workforce);
-              if (Array.isArray(payload.jobs) && payload.jobs.length > 0) {
+              if (!pendingMedia.current && Array.isArray(payload.jobs) && payload.jobs.length > 0) {
                 const activeOrLastJob = payload.jobs.find((j:any)=>j.id===visibleId.current) || payload.jobs.find((j: any) => j.status === 'running') || payload.jobs[0];
                 if (activeOrLastJob && !autosaveRef.current?.hasPendingForJob(activeOrLastJob.id)) {
                   setCurrentJob(activeOrLastJob);
@@ -638,6 +642,7 @@ export default function DashboardPage() {
                 setModelOptions(payload.models);
               }
             } else if (type === 'job_cleared') {
+              if (pendingMedia.current) return;
               autosaveRef.current?.reset();
               setCurrentJob(null);
               setIsTranslating(false);
@@ -677,7 +682,7 @@ export default function DashboardPage() {
                 });
               }
             } else if (type === 'job_update') {
-              if (visibleId.current && visibleId.current !== payload.id) return;
+              if (pendingMedia.current || (visibleId.current && visibleId.current !== payload.id)) return;
               setCurrentJob((prev) => {
                 if (!prev || prev.id === payload.id) {
                   // Protect in-progress local user edits from being overwritten by delayed WS job_update echoes
@@ -724,7 +729,7 @@ export default function DashboardPage() {
     jobsService
       .listJobs()
       .then((data) => {
-        if (Array.isArray(data.jobs) && data.jobs.length > 0) {
+        if (!pendingMedia.current && Array.isArray(data.jobs) && data.jobs.length > 0) {
           const activeOrLast = data.jobs.find((j:any)=>j.id===visibleId.current) || data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
           if (activeOrLast) {
             setCurrentJob(activeOrLast);
@@ -758,65 +763,65 @@ export default function DashboardPage() {
     };
   }, []);
 
-  const checkExistingOutputSrt = async (fileName: string, lang = targetLanguage) => {
-    if (!fileName || !/\.(mp4|mkv|mov|webm|avi|m4v|ts|mp3|wav|m4a)$/i.test(fileName)) {
-      setExistingSrtInfo(null);
-      return;
-    }
-    try {
-      const data = await jobsService.findExistingSrt({ fileName, targetLanguage: lang });
-      if (data?.found && data?.srtPath) {
-        setExistingSrtInfo({
-          srtPath: data.srtPath,
-          srtFileName: data.srtFileName,
-          cueCount: Number(data.cueCount) || 0
-        });
-      } else {
-        setExistingSrtInfo(null);
-      }
-    } catch (_) {
-      setExistingSrtInfo(null);
-    }
-  };
-
   useEffect(() => {
-    const candidateName =
-      currentJob?.fileName ||
-      selectedFile?.name ||
-      (localPathInput.trim() ? localPathInput.trim().split(/[\\/]/).pop() || '' : '');
-    if (!candidateName) {
-      setExistingSrtInfo(null);
+    const fileName = currentJob?.fileName || selectedFile?.name || localPathInput.trim().split('/').pop();
+    setExistingSrtInfo(null);
+    if (!fileName || !/\.(mp4|mkv|mov|webm|avi|m4v|ts|mp3|wav|m4a)$/i.test(fileName)) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await jobsService.findExistingSrt({fileName, targetLanguage});
+        if (active && data?.found && data.srtPath) {
+          setExistingSrtInfo({srtPath: data.srtPath, srtFileName: data.srtFileName, cueCount: Number(data.cueCount) || 0});
+        }
+      } catch { /* Existing subtitles are optional. */ }
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [localPathInput, currentJob?.fileName, selectedFile, targetLanguage]);
+
+  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+
+  const handleFileChange = async (file: File) => {
+    if (startingJob || isLoadingSrt || editingStructure) {
+      reportStatus('Wait for the current import or subtitle save to finish.', 'info');
       return;
     }
-    const timer = setTimeout(() => {
-      void checkExistingOutputSrt(candidateName, targetLanguage);
-    }, 250);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localPathInput, currentJob?.fileName, selectedFile?.name, targetLanguage]);
-
-  // Check matching local file on Mac when user selects a file
-  const handleFileChange = async (file: File) => {
+    const sequence = ++importSequence.current;
+    try {
+      await autosaveRef.current?.flush();
+    } catch (err: any) {
+      reportStatus(err.message || 'Save pending edits before switching media.', 'error');
+      return;
+    }
+    if (sequence !== importSequence.current) return;
+    pendingMedia.current = file;
+    videoRef.current?.pause();
+    setCurrentJob(null);
+    setIsTranslating(false);
+    setInputMode('upload');
     setSelectedFile(file);
+    setLocalPathInput('');
     setDetectedLocalPath(null);
     setExistingSrtInfo(null);
-
-    // Create instant preview blob URL if it's a video file
-    if (file.type.startsWith('video/') || file.name.match(/\.(mp4|mkv|mov|webm|avi)$/i)) {
-      setPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return URL.createObjectURL(file);
-      });
-      void checkExistingOutputSrt(file.name, targetLanguage);
-    }
-
+    setShowReelPanel(false);
+    setShowWorkforcePanel(false);
+    setSmartReelClips([]);
+    setReelCaption('');
+    setSubtitleSearch('');
+    setActiveCueIndex(null);
+    setTimingOffsetMs(0);
+    setCurrentTimeSec(0);
+    setVideoDurationSec(0);
+    setIsVideoPlaying(false);
+    if (currentJob && selection.episodeId) setSelection(prev => ({...prev, episodeId:''}));
+    const playable = /^(video|audio)\//.test(file.type) || /\.(mp4|mkv|mov|webm|avi|m4v|ts|mp3|wav|m4a)$/i.test(file.name);
+    setPreviewUrl(playable ? URL.createObjectURL(file) : null);
+    setMessages([]);
+    reportStatus(file.name + ' selected. Choose Translate to start a new job.', 'info');
     try {
       const data = await jobsService.findLocal({ fileName: file.name, fileSize: file.size });
-      if (data.foundPath) {
-        setDetectedLocalPath(data.foundPath);
-        setLocalPathInput(data.foundPath);
-      }
-    } catch (_) {}
+      if (pendingMedia.current === file && data.foundPath) setDetectedLocalPath(data.foundPath);
+    } catch { /* Stream the selected file when local discovery is unavailable. */ }
   };
 
   // Launch browser
@@ -858,7 +863,7 @@ export default function DashboardPage() {
         jobsService.listJobs(),
         browserService.getModels(true).catch(()=>({models:[]}))
       ]);
-      if (Array.isArray(data.jobs) && data.jobs.length > 0) {
+      if (!pendingMedia.current && Array.isArray(data.jobs) && data.jobs.length > 0) {
         const activeOrLast = data.jobs.find((j:any)=>j.id===visibleId.current) || data.jobs.find((j: any) => j.status === 'running') || data.jobs[0];
         if (activeOrLast) {
           setCurrentJob(activeOrLast);
@@ -896,7 +901,8 @@ export default function DashboardPage() {
     setIsExportingVideo(false);
     setExportProgress(null);
     pendingAutoDownloadRef.current = false;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    pendingMedia.current = null;
+    importSequence.current++;
     setPreviewUrl(null);
     reportStatus('Archived all jobs', 'success');
   };
@@ -960,15 +966,12 @@ export default function DashboardPage() {
       return { filePath: localPath, fileName: selectedFile?.name };
     }
     if (selectedFile) {
-      const backendPort =
-        process.env.NEXT_PUBLIC_BACKEND_URL ||
-        (typeof window !== 'undefined'
-          ? `${window.location.protocol}//${window.location.hostname}:3456`
-          : 'http://localhost:3456');
+      const backendPort = getDirectBackendUrl();
       const upRes = await fetch(
         `${backendPort}/api/jobs/upload-video-only?fileName=${encodeURIComponent(selectedFile.name)}`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/octet-stream' },
           body: selectedFile
         }
@@ -1004,6 +1007,8 @@ export default function DashboardPage() {
         targetLanguage,
         translationStyle
       });
+      pendingMedia.current = null;
+      visibleId.current = data.jobId;
       setCurrentJob({
         ...selection, id: data.jobId,
         fileName: data.fileName,
@@ -1054,6 +1059,7 @@ export default function DashboardPage() {
       return;
     }
     try {
+      setStartingJob(true);
       setIsTranslating(true);
       let data: any;
 
@@ -1090,14 +1096,11 @@ export default function DashboardPage() {
           });
 
           // Upload directly to backend port 3456 to bypass Next.js rewrite proxy memory limits on multi-GB files
-          const backendPort =
-            process.env.NEXT_PUBLIC_BACKEND_URL ||
-            (typeof window !== 'undefined'
-              ? `${window.location.protocol}//${window.location.hostname}:3456`
-              : 'http://localhost:3456');
+          const backendPort = getDirectBackendUrl();
 
           const res = await fetch(`${backendPort}/api/jobs/upload-stream?${query.toString()}`, {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/octet-stream' },
             body: selectedFile
           });
@@ -1127,6 +1130,8 @@ export default function DashboardPage() {
         }
       }
 
+      pendingMedia.current = null;
+      visibleId.current = data.jobId;
       setCurrentJob({
         ...selection, id: data.jobId,
         fileName: data.fileName,
@@ -1138,12 +1143,14 @@ export default function DashboardPage() {
         cues: []
       });
       const started = await jobsService.getJob(data.jobId);
-      setCurrentJob(started);
+      setCurrentJob(prev => prev?.id === data.jobId ? started : prev);
       setIsTranslating(started.status==='running');
       reportStatus('Translation job started', 'success');
     } catch (err: any) {
       reportResult('Translation Error', err.message || 'Could not start translation job.', 'error');
       setIsTranslating(false);
+    } finally {
+      setStartingJob(false);
     }
   };
 
@@ -1518,9 +1525,16 @@ export default function DashboardPage() {
   const [checkRevision, setCheckRevision] = useState(0);
   const splitJobId = showReelPanel ? currentJob?.id : undefined;
   const reviewRunning = workforceBusy || workforceSnapshot?.jobs?.[splitJobId || '']?.approvalStatus === 'in_progress';
-  const checkSplit = (id: string) => apiRequest<ExportCheck>(
-    '/api/workforce/jobs/' + encodeURIComponent(id) + '/export-check', {cache: 'no-store'}
-  );
+  const checkSplit = async (id: string) => {
+    const path = '/api/workforce/jobs/' + encodeURIComponent(id) + '/export-check';
+    try {
+      return await apiRequest<ExportCheck>(path, {cache: 'no-store'});
+    } catch (err) {
+      // Older servers enforce QA on export-parts but lack the preview route.
+      if (err instanceof ApiError && err.status === 404 && err.message === 'Cannot GET ' + path) return null;
+      throw err;
+    }
+  };
   useEffect(() => {
     setSplitCheck(null);
     if (!splitJobId || reviewRunning) return;
@@ -1547,7 +1561,7 @@ export default function DashboardPage() {
       await autosaveRef.current?.flush();
       const check = await checkSplit(currentJob.id);
       setSplitCheck(check);
-      if (!check.allowed) {
+      if (check && !check.allowed) {
         reportStatus('Resolve the review items under Split Episode before exporting.', 'error');
         return;
       }
@@ -1711,7 +1725,8 @@ export default function DashboardPage() {
   const openSaved = async (id:string) => {
     await autosaveRef.current?.flush();
     const next = await jobsService.getJob(id);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    pendingMedia.current = null;
+    importSequence.current++;
     setPreviewUrl(null);
     setSelectedFile(null);
     setLocalPathInput('');
@@ -2017,7 +2032,7 @@ export default function DashboardPage() {
   const cues = currentJob?.cues || [];
   const isReady = browserStatus.status === 'ready' || browserStatus.status === 'busy';
   const jobRunning = currentJob?.status === 'running' || currentJob?.status === 'starting';
-  const hasVideo = Boolean(currentJob?.id || previewUrl);
+  const hasVideo = currentJob ? currentJob.inputType === 'video' : Boolean(previewUrl);
   const hasMedia = Boolean(hasVideo || selectedFile || currentJob);
 
   const statusMeta: Record<string, { label: string; dot: string }> = {
@@ -2107,7 +2122,12 @@ export default function DashboardPage() {
         <div className="flex items-center gap-2 flex-shrink-0">
           {hasMedia && (
             <div className="flex items-center gap-1.5 mr-1">
-              {isTranslating || jobRunning ? (
+              {startingJob ? (
+                <span role="status" className="inline-flex items-center gap-2 text-xs text-teal-200">
+                  <Loader2 size={14} className="animate-spin" />
+                  {selectedFile && !detectedLocalPath ? 'Uploading…' : 'Starting…'}
+                </span>
+              ) : isTranslating || jobRunning ? (
                 <Button
                   size="sm"
                   variant="destructive"
@@ -2281,7 +2301,9 @@ export default function DashboardPage() {
         className="hidden"
         accept=".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.srt,.vtt,.ass"
         onChange={(e) => {
-          if (e.target.files?.[0]) handleFileChange(e.target.files[0]);
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          if (file) void handleFileChange(file);
         }}
       />
 
@@ -2448,7 +2470,12 @@ export default function DashboardPage() {
         </main>
       ) : (
         /* Full Desktop NLE Workspace: Left Media Sidebar | Center Video + Bottom Timeline | Right Subtitle Editor */
-        <main data-focus={focusPreview} className="studio-desk flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+        <main onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+          onDrop={e => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            void handleFileChange(e.dataTransfer.files[0]);
+          }} data-focus={focusPreview} className="studio-desk flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
           {showMediaSidebar && (
             <StudioMediaSidebar
               fileName={currentJob?.fileName || selectedFile?.name || 'Active Project'}
@@ -2629,6 +2656,7 @@ export default function DashboardPage() {
             {/* Center Video Preview Monitor */}
             <StudioVideoPlayer
               videoRef={videoRef}
+              key={'player-' + (currentJob?.id || previewUrl)}
               src={currentJob?.id ? `/api/jobs/${currentJob.id}/video-stream` : previewUrl || undefined}
               hasVideo={Boolean(hasVideo)}
               isPlaying={isVideoPlaying}
