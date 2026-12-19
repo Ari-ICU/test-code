@@ -40,3 +40,25 @@ assert.equal(cueAtTime(cues, 1000), null);
 assert.equal(cueAtTime(cues, 1499), null);
 assert.equal(cueAtTime(cues, 1500), 1);
 assert.equal(cueAtTime([{startMs:0,endMs:500},{startMs:500,endMs:800}], 500), 1);
+
+import {followVideoFrames} from '../src/components/studio/timelineTiming';
+let frame: VideoFrameRequestCallback;
+let cancelled = 0;
+const movie = {
+  currentTime: 1.6, seeking:false,
+  requestVideoFrameCallback(cb: VideoFrameRequestCallback) { frame = cb; return 7; },
+  cancelVideoFrameCallback(id:number) { cancelled = id; }
+};
+const shown: (number|null)[] = [];
+const stop = followVideoFrames(movie as HTMLVideoElement,t=>shown.push(cueAtTime(cues,t*1000)));
+const render = (mediaTime:number) => frame(0,{mediaTime} as VideoFrameCallbackMetadata);
+render(0.999);
+render(1);
+movie.seeking=true;
+render(1.52);
+movie.seeking=false;
+render(1.5);
+stop();
+render(2);
+assert.deepEqual(shown,[0,null,1]);
+assert.equal(cancelled,7);

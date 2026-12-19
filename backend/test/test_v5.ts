@@ -162,3 +162,80 @@ test('WAV checks ignore metadata, scan later chunks and reject truncated PCM', (
   fs.truncateSync(file,pcm.length-2);
   assert.equal(analyzeWavClipping(file).readable,false);
 });
+
+import {speechSync} from '../src/engine/speechSync';
+const {buildMasterChunkAnchors} = require('../src/engine/videoPipeline');
+
+test('Bilingual OCR tails do not create another caption or remove separate speech',()=>{
+  const hardsubSegments = [
+    {startMs:6315,endMs:8250,text:'现在一想到'},
+    {startMs:8190,endMs:8625,text:'Now, whenever lthink about them，'},
+    {startMs:8610,endMs:10165,text:'就嘴馋得不行'},
+    {startMs:12000,endMs:13200,text:'Hello there'}
+  ];
+  const anchors = buildMasterChunkAnchors({hardsubSegments,vadSegments:[{startMs:3620,endMs:10460}]});
+  assert.deepEqual(anchors.map(a=>a.text),['现在一想到','就嘴馋得不行','Hello there']);
+  const separate = buildMasterChunkAnchors({hardsubSegments,vadSegments:[{startMs:8200,endMs:8620}]});
+  assert.equal(separate.length,4);
+});
+
+test('Sync proposals require unambiguous word timing, VAD, bounds and editable lines',()=>{
+  const cue = {index:1,subtitleId:55,text:'快走！',translatedText:'ឆាប់ទៅ!',startMs:1300,endMs:2300};
+  const speech = {text:'快走',startMs:1000,endMs:2100,words:[
+    {word:'快',startMs:1000,endMs:1450,probability:0.95},
+    {word:'走',startMs:1450,endMs:2100,probability:0.92}]};
+  const t = {cues:[speech],vadSegments:[{startMs:990,endMs:2150}]};
+  const r = speechSync([cue],t,3);
+  assert.equal(r.changes.length,1);
+  assert.equal(r.cues[0].startMs,1000);
+  assert.equal(r.cues[0].endMs,2100);
+  assert.equal(r.cues[0].subtitleId,55);
+  assert.equal(cue.startMs,1300);
+  for (const flags of [{locked:true},{humanApproved:true},{startMs:1100,endMs:2200}])
+    assert.equal(speechSync([{...cue,...flags}],t,3).changes.length,0);
+  assert.equal(speechSync([cue],{...t,vadSegments:[]},3).changes.length,0);
+  assert.equal(speechSync([cue],{...t,cues:[speech,speech]},3).changes.length,0);
+  assert.equal(speechSync([cue],t,2).changes.length,0);
+  assert.equal(speechSync([{text:'等等',startMs:0,endMs:1200},cue],t,3).changes.length,0);
+});
+
+test('Repeated lines and missing dialogue inside continuous speech are review-only',()=>{
+  const cues = [{index:2,startMs:6315,endMs:8165,text:'现在一想到'},
+    {index:3,startMs:8190,endMs:8590,text:'现在一想到'}];
+  const r = speechSync(cues,{vadSegments:[{startMs:6300,endMs:10460}]},11);
+  assert.equal(r.changes.length,0);
+  assert.deepEqual(r.cues,cues);
+  assert.ok(r.findings.some(f=>f.message.includes('repeated')));
+  assert.ok(r.findings.some(f=>f.at===8590 && f.message.includes('missing speech')));
+});
+
+test('Sync reads cached speech, verifies media and leaves the original job untouched', async()=>{
+  const service = new TranslationService({} as any,{broadcast(){},addLog(){}} as any);
+  const workDir = fs.mkdtempSync(path.join(root,'sync-'));
+  const filePath = path.join(workDir,'clip.mp4');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=black:s=160x90:r=5:d=3','-c:v','libx264',filePath]);
+  const timeline = {hardsubChecked:true,vadSegments:[{startMs:1000,endMs:2200}],
+    cues:[{startMs:1000,endMs:2200,text:'快走',words:[{word:'快走',probability:0.9,startMs:1000,endMs:2200}]}]};
+  fs.writeFileSync(path.join(workDir,'whisper_voice_timeline.json'),JSON.stringify(timeline));
+  const job = {id:'job_sync',fileName:'clip.mp4',inputType:'video',status:'completed',filePath,workDir,
+    cuesVersion:4,cues:[{index:1,text:'快走',startMs:1270,endMs:2200,translatedText:'ឆាប់ទៅ!'}]};
+  service.activeJobs.set(job.id,job);
+  const original = structuredClone(job);
+  const review = await service.alignJobWithVoice(job.id);
+  assert.equal(review.version,4);
+  assert.equal(review.cues[0].startMs,1000);
+  assert.equal(review.changes.length,1);
+  assert.deepEqual(job,original);
+  job.status='running';
+  await assert.rejects(service.alignJobWithVoice(job.id),/Wait until translation/);
+});
+
+test('An independent VAD and word match recovers an otherwise suppressed repeated line',()=>{
+  const anchors = buildMasterChunkAnchors({
+    hardsubSegments:[{startMs:1100,endMs:2000,text:'快走'}],
+    vadSegments:[{startMs:1050,endMs:2050},{startMs:4030,endMs:5100}],
+    whisperCues:[{text:'快走',hasVad:true,startMs:4050,endMs:5040,
+      words:[{word:'快走',startMs:4050,endMs:5040,probability:0.97}]}]
+  });
+  assert.equal(anchors.filter(a=>a.text==='快走').length,2);
+});

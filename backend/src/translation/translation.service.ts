@@ -1,3 +1,5 @@
+import {speechSync} from '../engine/speechSync';
+import {extractVoiceTimeline} from '../engine/whisperAligner';
 import { createRelease, verifyText } from '../localization/release';
 import { Library, approvedGlossary, contextFor } from '../localization/library';
 import { applyHumanApproval, ensureCueProtectionFields } from '../workforce/review-validator';
@@ -39,7 +41,6 @@ const {
   translateSubtitleCuesViaBrowser,
   polishSubtitlesViaBrowser,
   processVideoTranslationJob, probeVideoFile,
-  alignMovieCuesWithVoice,
   muxSubtitlesIntoVideo,
   burnSubtitlesIntoVideo
 } = require('../engine/videoPipeline');
@@ -1044,18 +1045,14 @@ export class TranslationService {
 
     this.wsHub.addLog('ffmpeg', 'info', `Auto-aligning ${job.cues?.length || 0} cues to detected voice (Whisper + VAD)...`);
     const version = job.cuesVersion;
-    const aligned = await alignMovieCuesWithVoice(job.filePath, workDir, structuredClone(job.cues || []), {
-      targetLanguage: job.targetLanguage || 'km',
-      chunkDurationSec: job.audioChunkDurationSec || 150,
-      force
-    });
-    if (!aligned.matched) {
-      throw new Error('Could not detect speech anchors for this video');
-    }
-    if (version !== job.cuesVersion || aligned.cues.length !== job.cues.length)
+    const timeline = await extractVoiceTimeline(job.filePath, workDir, {force});
+    if (!timeline) throw new BadRequestException('Speech analysis unavailable. Check Whisper and Silero VAD.');
+    const source = await probeVideoFile(job.filePath);
+    if (!Number.isFinite(source.durationSec) || source.durationSec <= 0)
+      throw new BadRequestException('Cannot verify media duration');
+    if (this.activeJobs.get(jobId)!==job || version!==job.cuesVersion || this.reviewing?.(jobId))
       throw new ConflictException('Subtitles changed. Run alignment again.');
-    const cues = aligned.cues.map((c,i) => job.cues[i].locked || job.cues[i].humanApproved ? job.cues[i] : c);
-    return {ok:true,count:cues.length,cues,version};
+    return {ok:true,count:job.cues.length,version,...speechSync(job.cues,timeline,source.durationSec)};
   }
 
   async profileJobCharacterVoices(jobId: string) {

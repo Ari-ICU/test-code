@@ -49,3 +49,26 @@ export function cueAtTime(cues: CueWindow[], ms: number) {
   const index = lo - 1;
   return index >= 0 && ms < cues[index].endMs ? index : null;
 }
+
+// Match captions to the presentation timestamp of the decoded video frame.
+// Older browsers fall back to sampling the playback clock on repaint.
+export function followVideoFrames(video: HTMLVideoElement, tick: (seconds:number)=>void) {
+  let stopped = false;
+  let id: number;
+  const native = typeof video.requestVideoFrameCallback === 'function';
+  const schedule = () => {
+    id = native ? video.requestVideoFrameCallback((_, frame) => render(frame.mediaTime))
+                : requestAnimationFrame(() => render(video.currentTime));
+  };
+  function render(time:number) {
+    if (stopped) return;
+    if (!video.seeking) tick(time);
+    if (!stopped) schedule();
+  }
+  schedule();
+  return () => {
+    stopped = true;
+    if (native) video.cancelVideoFrameCallback(id);
+    else cancelAnimationFrame(id);
+  };
+}

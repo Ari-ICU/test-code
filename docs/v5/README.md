@@ -12,6 +12,14 @@ Start one backend and frontend with `npm run dev` from the repository root. Open
 6. **Editing.** Inspect highlighted differences and filter unresolved findings. **Undo** and **Redo** track up to 100 finished text edits in the current editor session. Leave the text field to finish an edit. Locked, approved or subsequently changed lines are protected.
 7. **Dubbing.** Under **Exports** open **MP4 captions & voice** and select **Add Khmer dubbing**. This starts off unchecked. An online speech engine may receive the dialogue. Checks cover missing or silent speech, timing, spacing, speed and PCM clipping. Listen to the exported mix before release.
 
+## V5.1 subtitle synchronization
+
+After translation and review finish, open **Timeline → Sync Subtitles**. Select a finding or proposed change to seek to that part of the video. Listen before choosing **Apply changes**, which applies all listed timing proposals. Cancel to keep the existing draft. The other findings are for inspection only. A pause, music or a sign can trigger a warning.
+
+Timing suggestions require a unique nearby match of the original text to confident Whisper words supported by detected speech. Boundaries within 100 ms are left alone. This is a review threshold, not a measured accuracy guarantee. Locked or approved lines stay unchanged. The report also flags adjacent repeats, very short captions and uncovered speech of at least 800 ms. New translations filter overlapping English OCR fragments and can recover independently spoken repetitions.
+
+The preview uses decoded frame timestamps on browsers with video frame callbacks and the playback clock elsewhere. Refresh the page after restarting the backend to use the new report.
+
 ## Optional recovery
 
 Set `STUDIO_AUTO_RESUME_REVIEWS=true` before starting Studio to allow eligible interrupted jobs to resume automatically. The periodic monitor checks about every 45 seconds while the primary browser is connected and idle. A changed draft, failed batch or possibly active provider request requires manual review. Keep this option off to retain manual control over new provider requests.

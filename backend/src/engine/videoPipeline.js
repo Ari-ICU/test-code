@@ -390,6 +390,13 @@ function cleanVisibleSegments(segments, vad = []) {
   const result = [];
   for (const raw of segments || []) {
     const text = cleanHardsubOcrText(raw.text);
+    // Bilingual OCR often alternates Chinese and the English translation
+    // across adjacent frames. A Latin-only tail is not a new spoken line.
+    const last = result[result.length - 1];
+    if (last && /\p{Script=Han}/u.test(last.text) && /[a-z]{2}/i.test(text) &&
+        !/\p{Script=Han}/u.test(text) && raw.startMs <= last.endMs &&
+        raw.endMs <= last.endMs + 1000 &&
+        !vad.some(v => v.startMs >= last.endMs - 100 && v.startMs < raw.endMs)) continue;
     if (!text || isLikelyOcrNoiseSegment(text)) continue;
     const banner = raw.hadAdWatermark || hasHardsubAdWatermark(raw.text);
     const prev = result[result.length - 1];
@@ -556,7 +563,11 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
           (Math.abs(w.startMs - it.startMs) <= dupWindowMs || Math.abs(w.endMs - it.endMs) <= dupWindowMs) &&
           charOverlapScore(w.text, it.text) >= dupScoreMin
       );
-      if (!isNearbyDuplicate) {
+      // A confirmed, fully uncovered utterance can repeat an earlier line.
+      const independentSpeech = overlapMs === 0 && vadList.some(v =>
+        Math.min(w.endMs,v.endMs)-Math.max(w.startMs,v.startMs)>=350) &&
+        w.words?.some(word => word.probability>=0.8 && word.startMs>=w.startMs && word.endMs<=w.endMs);
+      if (!isNearbyDuplicate || independentSpeech) {
         items.push({ startMs: w.startMs, endMs: w.endMs, text: w.text, source: 'whisper' });
       }
     }

@@ -247,8 +247,8 @@ export function StudioTimeline({
             <button
               type="button"
               onClick={onAlignVoice}
-              disabled={aligningVoice || jobRunning || cues.length === 0}
-              title="Align subtitles to detected speech boundaries"
+              disabled={timingBusy || aligningVoice || jobRunning || cues.length === 0}
+              title="Review speech timing, possible duplicates and uncovered dialogue"
               className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[#1f2229] hover:bg-[#262a33] border border-[#2a2e37] text-[11px] text-zinc-300 disabled:opacity-40 transition-colors whitespace-nowrap flex-shrink-0"
             >
               {aligningVoice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clock className="w-3 h-3 text-teal-400" />}

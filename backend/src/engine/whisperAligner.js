@@ -390,17 +390,13 @@ function parseWhisperJsonWithWords(rawJson) {
  */
 async function extractVoiceTimeline(mediaPath, workDir, options = {}) {
   const paths = getWhisperPaths();
-  if (!paths.available) {
-    return null;
-  }
-
   fs.mkdirSync(workDir, { recursive: true });
   const cacheJson = path.join(workDir, 'whisper_voice_timeline.json');
   if (!options.force && fs.existsSync(cacheJson)) {
     try {
       const cached = JSON.parse(fs.readFileSync(cacheJson, 'utf8'));
       if (Array.isArray(cached.cues) && cached.cues.length > 0) {
-        if (cached.hardsubChecked) return cached;
+        if (cached.hardsubChecked || !paths.available) return cached;
         const htl = await extractHardsubTimeline(mediaPath, 0, options.sourceLanguage || 'auto').catch(() => ({ hasHardsubs: false, segments: [] }));
         const upgraded = {
           ...cached,
@@ -413,6 +409,7 @@ async function extractVoiceTimeline(mediaPath, workDir, options = {}) {
       }
     } catch (_) {}
   }
+  if (!paths.available) return null;
 
   const wavPath = path.join(workDir, '_temp_whisper_16k.wav');
   const outPrefix = path.join(workDir, '_temp_whisper_out');

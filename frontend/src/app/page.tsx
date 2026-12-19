@@ -2,7 +2,7 @@
 
 import './workspace.css';
 import { ReelPreview } from '@/components/studio/ReelPreview';
-import { cueAtTime } from '@/components/studio/timelineTiming';
+import { cueAtTime, followVideoFrames } from '@/components/studio/timelineTiming';
 import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -313,11 +313,17 @@ export default function DashboardPage() {
   const reportResult = (title: string, message: string, variant: Tone = 'info') =>
     reportStatus([title, message].filter(Boolean).join(' · '), variant);
 
+  type SyncReport = {
+    findings: {at:number;message:string}[];
+    changes: {index:number;at:number;message:string}[];
+    matched:number;
+    hasVad:boolean;
+  };
   const [timingReview, setTimingReview] = useState<{
-    jobId: string; changes: string[]; resolve: (apply: boolean) => void;
+    jobId: string; changes: string[]; report?:SyncReport; resolve: (apply: boolean) => void;
   } | null>(null);
-  const reviewTiming = (jobId: string, changes: string[]) =>
-    new Promise<boolean>(resolve => setTimingReview({jobId, changes, resolve}));
+  const reviewTiming = (jobId: string, changes: string[], report?:SyncReport) =>
+    new Promise<boolean>(resolve => setTimingReview({jobId, changes, report, resolve}));
   useEffect(() => {
     if (!timingReview) return;
     if (currentJob?.id !== timingReview.jobId) {
@@ -471,12 +477,12 @@ export default function DashboardPage() {
   // Latest values mirrored into refs so the animation-frame loop never reads stale state
   const cuesRef = useRef<SubtitleCue[]>([]);
   const activeIdxRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const stopFrames = useRef<(() => void) | null>(null);
 
   useEffect(() => { cuesRef.current = currentJob?.cues || []; }, [currentJob?.cues]);
 
   // One sync tick: update the active subtitle cue
-  const syncTick = () => {
+  const syncTick = (frameSeconds?:number) => {
     const v = videoRef.current;
     if (!v) return;
     const list = cuesRef.current;
@@ -488,7 +494,7 @@ export default function DashboardPage() {
       return;
     }
 
-    const nowMs = v.currentTime * 1000;
+    const nowMs = (frameSeconds ?? v.currentTime) * 1000;
     const idx = cueAtTime(list as StudioCue[], nowMs);
     if (idx !== activeIdxRef.current) {
       activeIdxRef.current = idx;
@@ -496,18 +502,13 @@ export default function DashboardPage() {
     }
   };
 
-  // Smooth 60fps loop while the video plays (timeupdate alone only fires ~4×/sec)
-  const startSyncLoop = () => {
-    if (rafRef.current !== null) return;
-    const loop = () => {
-      syncTick();
-      rafRef.current = requestAnimationFrame(loop);
-    };
-    rafRef.current = requestAnimationFrame(loop);
-  };
   const stopSyncLoop = () => {
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
+    stopFrames.current?.();
+    stopFrames.current = null;
+  };
+  const startSyncLoop = () => {
+    stopSyncLoop();
+    if (videoRef.current) stopFrames.current = followVideoFrames(videoRef.current, syncTick);
   };
   useEffect(() => () => stopSyncLoop(), []);
 
@@ -536,7 +537,7 @@ export default function DashboardPage() {
   };
   const handleVideoTimeUpdate = () => {
     if (videoRef.current) setCurrentTimeSec(videoRef.current.currentTime || 0);
-    syncTick();
+    if (!stopFrames.current) syncTick();
   };
 
   const handleSeekVideo = (sec: number) => {
@@ -1875,25 +1876,24 @@ export default function DashboardPage() {
     activeIdxRef.current = -2 as any;
     try {
       await autosaveRef.current?.flush();
-      const data = await jobsService.alignVoice<{ ok?: boolean; count?: number; cues?: SubtitleCue[];version:number }>(
+      const data = await jobsService.alignVoice<SyncReport & {cues: SubtitleCue[];version:number}>(
         currentJob.id,
         { force: false }
       );
       if (Array.isArray(data.cues) && data.cues.length > 0) {
-        const differences = data.cues.flatMap((c,i)=>{
-          const old=currentJob.cues?.[i];
-          return old && (old.startMs!==c.startMs || old.endMs!==c.endMs) ?
-            ['#'+c.index+'   '+old.startTime+' – '+old.endTime+' → '+c.startTime+' – '+c.endTime] : [];
-        });
-        if(!differences.length) {reportStatus('No timing changes proposed','info');return}
-        if (!await reviewTiming(currentJob.id, differences)) return;
+        if (selectedJobId.current !== currentJob.id) return;
+        if (!data.changes) throw new Error('Restart the backend after active jobs finish to enable the sync report.');
+        if (!await reviewTiming(currentJob.id, data.changes.map(c=>c.message), data)) return;
+        if (!data.changes.length || selectedJobId.current !== currentJob.id) return;
         await autosaveRef.current?.flush();
-        await apiRequest('/api/jobs/'+currentJob.id+'/update-cues',{method:'POST',body:{cues:data.cues,version:data.version}});
+        const saved = await apiRequest<{cuesVersion:number}>('/api/jobs/'+currentJob.id+'/update-cues',
+          {method:'POST',body:{cues:data.cues,version:data.version}});
+        if (selectedJobId.current !== currentJob.id) return;
         cuesRef.current = data.cues;
-        setCurrentJob((prev) => (prev?.id === currentJob.id ? { ...prev, cues: data.cues } : prev));
+        setCurrentJob(prev => prev?.id === currentJob.id ? {...prev,cues:data.cues,cuesVersion:saved.cuesVersion} : prev);
         setTimingOffsetMs(0);
         syncTick();
-        reportStatus(`Synchronized ${data.cues.length} subtitle lines!`, 'success');
+        reportStatus(`Synchronized ${data.changes.length} subtitle lines!`, 'success');
       }
     } catch (err: any) {
       reportResult('Sync Timing Failed', err.message || 'Could not synchronize subtitle timing.', 'error');
@@ -2239,13 +2239,28 @@ export default function DashboardPage() {
       {timingReview && (
         <section className="studio-decision">
           <div className="flex-1 min-w-0">
+            {timingReview.report && <>
+              <strong>Speech sync · {timingReview.report.matched} matched with word timing · {timingReview.report.findings.length} checks</strong>
+              {!timingReview.report.hasVad && <p>No VAD evidence available. Check the audio manually.</p>}
+              <ul className="max-h-32 overflow-y-auto text-xs text-zinc-300">
+                {timingReview.report.findings.map(({at,message},i)=><li key={i}>
+                  <button type="button" className="text-left hover:text-teal-300"
+                    onClick={()=>handleSeekVideo(at/1000)}>
+                    <span className="font-mono text-teal-300">{formatCueMsToSrt(at)}</span> · {message}
+                  </button>
+                </li>)}
+              </ul>
+            </>}
             <strong>Review timing changes ({timingReview.changes.length})</strong>
             <ul className="max-h-24 overflow-y-auto font-mono text-zinc-300">
-              {timingReview.changes.map((change,i) => <li key={i}>{change}</li>)}
+              {timingReview.changes.map((change,i) => <li key={i}>
+                {timingReview.report ? <button type="button" className="text-left hover:text-teal-300"
+                  onClick={()=>handleSeekVideo(timingReview.report!.changes[i].at/1000)}>{change}</button> : change}
+              </li>)}
             </ul>
           </div>
-          <button onClick={() => { timingReview.resolve(false); setTimingReview(null); }}>Cancel</button>
-          <button className="text-teal-300" onClick={() => {
+          <button onClick={() => { timingReview.resolve(false); setTimingReview(null); }}>{timingReview.changes.length ? 'Cancel' : 'Close'}</button>
+          <button disabled={!timingReview.changes.length} className="text-teal-300 disabled:hidden" onClick={() => {
             timingReview.resolve(true);
             setTimingReview(null);
           }}>Apply changes</button>
