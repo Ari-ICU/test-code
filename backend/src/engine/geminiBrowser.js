@@ -2910,6 +2910,24 @@ class GeminiBrowserController extends EventEmitter {
     let stableTicks = 0;
     let sawNewResponse = false;
     let lastReportedSec = 0;
+    let firstTextSec = null;
+    let lastChangeSec = 0;
+    let waitState = 'waiting for response';
+    const reportProgress = (snapshot) => {
+      const seconds = Math.floor((Date.now() - startTime) / 1000);
+      const length = snapshot.extractedText?.length || 0;
+      if (length && snapshot.extractedText !== lastText) {
+        firstTextSec ??= seconds;
+        lastChangeSec = seconds;
+      }
+      waitState = !length ? 'waiting for response text' :
+        snapshot.isStopVisible ? 'generating' : 'checking completion';
+      if (seconds - lastReportedSec < 10) return;
+      lastReportedSec = seconds;
+      const timing = firstTextSec === null ? '' :
+        `, first text ${firstTextSec}s, unchanged ${seconds - lastChangeSec}s`;
+      this.setStatus('busy', `${options.statusLabel || 'Gemini'} · ${waitState} · ${seconds}s, ${length} chars${timing}`);
+    };
 
     await this.page.waitForTimeout(1500);
 
@@ -2960,7 +2978,8 @@ class GeminiBrowserController extends EventEmitter {
         }
 
         const turnStatus = (targetContainer?.getAttribute?.('data-turn-status') || '').toLowerCase();
-        if (turnStatus && turnStatus !== 'settled') {
+        const turnSettled = turnStatus === 'settled' || turnStatus === 'complete';
+        if (turnStatus && !turnSettled) {
           isStopVisible = true;
         }
 
@@ -3003,7 +3022,7 @@ class GeminiBrowserController extends EventEmitter {
         return {
           totalContainers: containers.length,
           isStopVisible,
-          turnStatus,
+          turnSettled,
           extractedText
         };
     }, initialCount);
@@ -3012,13 +3031,8 @@ class GeminiBrowserController extends EventEmitter {
       if (options.signal?.aborted) {
         throw new Error('Operation cancelled by user');
       }
-      const elapsedSec = Math.round((Date.now() - startTime) / 1000);
-      if (elapsedSec % 10 === 0 && elapsedSec > 0 && elapsedSec !== lastReportedSec) {
-        lastReportedSec = elapsedSec;
-        this.setStatus('busy', `Gemini translating dialogue... (${elapsedSec}s elapsed)`);
-      }
-
       const snapshot = await captureSnapshot();
+      reportProgress(snapshot);
 
       if (snapshot.error) {
         if (/rate[ _-]?limit|too many requests|quota exceeded|reached (?:your|the) (?:daily )?limit/i.test(snapshot.error))
@@ -3043,13 +3057,11 @@ class GeminiBrowserController extends EventEmitter {
           } catch (_) {}
         }
 
-        const turnSettled =
-          snapshot.turnStatus === 'settled' || snapshot.turnStatus === 'complete';
         const incomplete = /\bTRANSLATION\s*:?\s*$/i.test(snapshot.extractedText) ||
           (snapshot.extractedText.match(/```/g) || []).length % 2 === 1;
         if (snapshot.extractedText === lastText && !snapshot.isStopVisible && !incomplete) {
           stableTicks++;
-          if (stableTicks >= (turnSettled ? 2 : 3)) {
+          if (stableTicks >= (snapshot.turnSettled ? 2 : 3)) {
             const lower = snapshot.extractedText.toLowerCase();
             if (
               lower.includes('i encountered an error') ||
@@ -3088,6 +3100,7 @@ class GeminiBrowserController extends EventEmitter {
       }
       try {
         const finalSnap = await captureSnapshot();
+        reportProgress(finalSnap);
         if (
           sawNewResponse &&
           finalSnap.extractedText &&
@@ -3105,7 +3118,8 @@ class GeminiBrowserController extends EventEmitter {
       await this.page.waitForTimeout(1500);
     }
 
-    throw new Error('Timed out waiting for complete Gemini Web response');
+    const elapsed = Math.floor((Date.now() - startTime) / 1000);
+    throw new Error(`Timed out waiting for complete Gemini Web response (${waitState}, ${elapsed}s, ${lastText.length} chars, last change ${elapsed - lastChangeSec}s ago)`);
   }
 }
 

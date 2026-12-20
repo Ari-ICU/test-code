@@ -1,4 +1,5 @@
 import './assert-isolated';
+import {runInNewContext} from 'node:vm';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRelease,verifyText} from '../src/localization/release';
@@ -80,4 +81,46 @@ test('Khmer graphemes, protected text, serialization, and independent dubbing ad
   assert.equal(entry.originalChinese,cue.text);
   assert.equal(entry.approvedKhmer,cue.translatedText);
   assert.equal(entry.dialogue,cue.dubbingText);
+});
+test('Gemini accepts stable complete and settled turns but respects a visible stop button', async () => {
+  const ctrl = new GeminiBrowserController();
+  const now = Date.now;
+  let elapsed = 0;
+  let status = 'complete';
+  let stop = false;
+  const reply = '{"reviews":[]}';
+  const container = {
+    getAttribute: () => status, querySelector: () => null,
+    cloneNode: () => ({innerText: reply, querySelectorAll: () => []})
+  };
+  const doc = {
+    querySelectorAll: () => [container],
+    querySelector: (selector: string) => stop && selector.includes('Stop response')
+      ? {hasAttribute: () => false, getBoundingClientRect: () => ({width: 10, height: 10})}
+      : null
+  };
+  ctrl.page = {
+    waitForTimeout: async (ms: number) => { elapsed += ms; },
+    evaluate: async (fn: Function, count: number) =>
+      runInNewContext('(' + fn.toString() + ')(count)', {
+        document: doc, window: {getComputedStyle: () => ({opacity: '1'})}, count
+      })
+  };
+  try {
+    Date.now = () => elapsed;
+    for (status of ['complete', 'settled']) {
+      elapsed = 0;
+      assert.equal(await ctrl._waitForResponseComplete(0, 600000), reply);
+      assert.ok(elapsed < 5000);
+    }
+    stop = true;
+    const messages: string[] = [];
+    ctrl.setStatus = (_: string, message: string) => messages.push(message);
+    await assert.rejects(ctrl._waitForResponseComplete(0, 5000, null, {statusLabel: 'QA Batch 1'}), /Timed out.*generating/);
+    assert.match(messages[0], /QA Batch 1.*first text.*unchanged/);
+    assert.ok(messages.every(message => !message.includes(reply)));
+    stop = false;
+    status = 'streaming';
+    await assert.rejects(ctrl._waitForResponseComplete(0, 5000), /Timed out/);
+  } finally { Date.now = now; }
 });
