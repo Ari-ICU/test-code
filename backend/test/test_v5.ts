@@ -253,3 +253,102 @@ test('Name reader accepts fixed-size grayscale strips only and preserves vertica
   for(const strips of [[],['file:///tmp/input'],['!'.repeat(61440)],Array(4).fill(strip.toString('base64'))])
     await assert.rejects(api.readSelection({strips}),/Invalid text selection/);
 });
+
+test('Gemini waits for Send and never double-clicks an uncertain submission',async()=>{
+  const {submitOnce}=require('../src/engine/geminiBrowser');
+  let clicks=0;
+  const page={waitForTimeout:async()=>{}, evaluate:async()=>true, clickAt:async()=>{clicks++;}};
+  const opts:any={};
+  await assert.rejects(submitOnce(page,async()=>({found:true,enabled:false}),'draft',opts),/unsent/);
+  assert.equal(opts.submissionAttempted,undefined);
+  assert.equal(clicks,0);
+  await assert.rejects(submitOnce(page,async()=>({found:true,enabled:true,x:1,y:1}),'draft',opts),
+    e=>e.promptSubmitted===true);
+  assert.equal(clicks,1);
+});
+
+test('70 + 39 locked lines: isolate a failed worker, fail over unsent work and resume only pending groups',async()=>{
+  const {processVideoTranslationJob}=require('../src/engine/videoPipeline');
+  const workDir=fs.mkdtempSync(path.join(root,'v52-clips-'));
+  const movie=path.join(workDir,'episode.mp4');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=black:s=160x90:r=1:d=120',
+    '-f','lavfi','-i','anullsrc=r=16000:cl=mono:d=120','-c:v','libx264','-c:a','aac',movie]);
+  const cues=Array.from({length:109},(_,n)=>{
+    const startMs=(n<70?n*800:60000+(n-70)*800)+100;
+    return {startMs,endMs:startMs+600,text:'快走',hasVad:true};
+  });
+  fs.writeFileSync(path.join(workDir,'whisper_voice_timeline.json'),JSON.stringify({
+    cues,hardsubChecked:true,hasHardsubs:true,hardsubSegments:cues,vadSegments:[]
+  }));
+  const calls:string[]=[];
+  let resume=false;
+  const router={
+    getReadyWorkers:()=>[{id:'A'},{id:'B'},{id:'C',provider:'chatgpt'}],
+    enqueuePrompt:async(prompt,opts)=>{
+      if (!opts.filePath) throw Object.assign(new Error('Unexpected '+opts.statusLabel),{promptSubmitted:true});
+      const clip=opts.filePath.endsWith('000.mp3')?1:2;
+      const count=Number(prompt.match(/EXACT (\d+) frame/)[1]);
+      const start=Number(opts.statusLabel.match(/lines (\d+)/)[1]);
+      calls.push([opts.accountId,clip,start,count].join('/'));
+      if (!resume && clip===1 && start===26)
+        throw Object.assign(new Error('Uncertain submission'),{promptSubmitted:true});
+      if (!resume && clip===2) await new Promise(done=>setTimeout(done,20));
+      if (resume && start===26 && opts.accountId==='A') throw new Error('message remained unsent');
+      return Array.from({length:count},(_,n)=>'['+(n+1)+'] SRC: 快走 || KM: ឆាប់ទៅ! || EMO: neutral').join('\n');
+    }
+  };
+  const options={workDir,videoMode:'audio',audioChunkDurationSec:60,autoGlossary:false,batchSize:25};
+  await assert.rejects(processVideoTranslationJob(movie,router,options),/Unfinished clips 1 · 1\/2 saved/);
+  assert.deepEqual(calls.slice().sort(),['A/1/1/25','A/1/26/25','B/2/1/25','B/2/26/14']);
+  assert.ok(fs.existsSync(path.join(workDir,'audio_chunks','chunk_001.km.srt')));
+  resume=true;
+  calls.length=0;
+  const recovered=await processVideoTranslationJob(movie,router,options);
+  assert.deepEqual(calls,['A/1/26/25','B/1/26/25','A/1/51/20']);
+  assert.deepEqual(recovered.cues.map(c=>[c.startMs,c.endMs]),cues.map(c=>[c.startMs,c.endMs]));
+});
+
+test('An interrupted text repair resumes from the saved media reply without another upload', async()=>{
+  const {processVideoTranslationJob}=require('../src/engine/videoPipeline');
+  const workDir=fs.mkdtempSync(path.join(root,'v52-repair-'));
+  const movie=path.join(workDir,'sample.mp4');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=black:s=160x90:r=2:d=4',
+    '-f','lavfi','-i','anullsrc=r=16000:cl=mono:d=4','-c:v','libx264','-c:a','aac',movie]);
+  const cues=[{text:'快走',startMs:100,endMs:1500,hasVad:true},{text:'你好',startMs:1800,endMs:3000,hasVad:true}];
+  fs.writeFileSync(path.join(workDir,'whisper_voice_timeline.json'),JSON.stringify({
+    cues,hardsubChecked:true,hasHardsubs:true,hardsubSegments:cues,vadSegments:[]
+  }));
+  let uploads=0, repairs=0;
+  const router={getReadyWorkers:()=>[{id:'A'}],enqueuePrompt:async(prompt,opts)=>{
+    if (opts.filePath) { uploads++; return '[1] SRC: 快走 || KM: ឆាប់ទៅ!'; }
+    repairs++;
+    if (repairs===1) throw Object.assign(new Error('Uncertain submission'),{promptSubmitted:true});
+    return '[2] សួស្តី';
+  }};
+  const options={workDir,videoMode:'audio',autoGlossary:false};
+  await assert.rejects(processVideoTranslationJob(movie,router,options),/Unfinished clips 1/);
+  const result=await processVideoTranslationJob(movie,router,options);
+  assert.deepEqual(result.cues.map(c=>c.translatedText),['ឆាប់ទៅ!','សួស្តី']);
+  assert.deepEqual([uploads,repairs],[1,2]);
+});
+
+test('A delayed subtitle worker commits its batch before failure is reported',async()=>{
+  const {translateSubtitleCuesViaBrowser}=require('../src/engine/videoPipeline');
+  const cues=[1,2].map(index=>({index,text:'你好',startMs:index*1000,endMs:index*1000+700}));
+  const calls:string[]=[];
+  let resume=false;
+  const router={getReadyWorkers:()=>[{id:'A'},{id:'B'}],enqueuePrompt:async(_,opts)=>{
+    calls.push(opts.accountId);
+    if (opts.accountId==='B') {
+      await new Promise(resolve=>setTimeout(resolve,15));
+      return '[2] សួស្តី';
+    }
+    if (!resume) throw Object.assign(new Error('Check chat'),{promptSubmitted:true});
+    return '[1] សួស្តី';
+  }};
+  await assert.rejects(translateSubtitleCuesViaBrowser(cues,router,{batchSize:1}),/Check chat/);
+  assert.equal(cues[1].translatedText,'សួស្តី');
+  resume=true;
+  await translateSubtitleCuesViaBrowser(cues,router,{batchSize:1});
+  assert.deepEqual(calls,['A','B','A']);
+});

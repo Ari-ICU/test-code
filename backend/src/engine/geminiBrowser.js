@@ -3112,14 +3112,14 @@ class GeminiBrowserController extends EventEmitter {
 // A disabled Send button is a pre-dispatch failure. Once a click or Enter
 // reaches CDP, a slow UI is not proof that the server missed the request.
 async function submitOnce(page, locate, prompt, options) {
-  const draftMatches = () => page.evaluate(expected => {
+  const draftMatches = focus => page.evaluate(({expected,focus}) => {
     const editor = document.querySelector('rich-textarea div.ql-editor[contenteditable="true"]') ||
       document.querySelector('div.ql-editor[contenteditable="true"],rich-textarea div[contenteditable="true"],div[role="textbox"][contenteditable="true"],textarea');
     const normalize = s => String(s || '').replace(/[\s\u200b]+/g,'');
     if (!editor || normalize(editor.value ?? editor.innerText) !== normalize(expected)) return false;
-    editor.focus();
+    if (focus) editor.focus();
     return true;
-  }, prompt);
+  }, {expected:prompt,focus});
   let button;
   for (let tick=0; tick<=30; tick++) {
     options.signal?.throwIfAborted();
@@ -3127,7 +3127,7 @@ async function submitOnce(page, locate, prompt, options) {
     if (button.enabled || (!button.found && tick>=10)) break;
     if (tick<30) await page.waitForTimeout(400);
   }
-  if ((button.found && !button.enabled) || !await draftMatches())
+  if ((button.found && !button.enabled) || !await draftMatches(!button.found))
     throw new Error('Gemini prompt remained unsent in editor. Send was disabled or the draft was incomplete.');
   options.signal?.throwIfAborted();
   options.submissionAttempted = true;
@@ -3136,7 +3136,7 @@ async function submitOnce(page, locate, prompt, options) {
   for (let tick=0; tick<10; tick++) {
     await page.waitForTimeout(500);
     options.signal?.throwIfAborted();
-    if (!await draftMatches()) return;
+    if (!await draftMatches(false)) return;
   }
   throw Object.assign(new Error('Gemini submission uncertain. Check the last chat before retrying.'),
     {promptSubmitted:true});

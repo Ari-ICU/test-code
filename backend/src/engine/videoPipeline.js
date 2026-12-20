@@ -1,3 +1,6 @@
+const {createHash} = require('node:crypto');
+const {setTimeout: delay} = require('node:timers/promises');
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const { dialogue, trackPriority } = require('./dialogue');
 const {rules,guidance,provisionalTerm}=require('../projects/rules');
 const {sceneBatches, sceneContext} = require('../localization/sceneContext');
@@ -930,12 +933,12 @@ function saveChunk(file, contents) {
 }
 
 function requiresManualRetry(error) {
-  return !!error?.checkpointFailed || !!error?.promptSubmitted || /captcha|challenge|verification|sign[ -]?in|login|quota|cooldown|rate.?limit|too many requests|timed? ?out|session expired|duplicate prompt/i.test(error?.message);
+  return !!error?.checkpointFailed || !!error?.promptSubmitted || /captcha|challenge|verification|sign[ -]?in|login|quota|cooldown|rate.?limit|too many requests|timed? ?out|session expired|duplicate (?:gemini )?(?:prompt|request)|submission uncertain|no ready|operation cancelled|aborted|disconnect|target closed|websocket|econnrefused|provider paused/i.test(error?.message);
 }
 
 async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxAttempts = 3) {
   let lastErr;
-  const workers = selectTranslatorWorkers(geminiBrowser);
+  const tried = new Set();
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (promptOptions.signal?.aborted) {
       throw new Error('Translation job cancelled by user');
@@ -945,14 +948,16 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
         ...promptOptions,
         newChat: attempt > 1 ? true : promptOptions.newChat
       };
-      if (attempt > 1 && workers.length > 1) {
-        const otherWorkers = workers.filter((w) => w.id !== currentOptions.accountId);
-        if (otherWorkers.length > 0) {
-          const fallbackWorker = otherWorkers[(attempt - 2) % otherWorkers.length];
-          currentOptions.accountId = fallbackWorker.id;
-          currentOptions.statusLabel = `[Failover to ${fallbackWorker.email || fallbackWorker.id}] ${promptOptions.statusLabel || ''}`;
-        }
+      if (attempt > 1) {
+        const workers = selectTranslatorWorkers(geminiBrowser).filter(w =>
+          !promptOptions.model || ['auto','default'].includes(promptOptions.model) ||
+          !Array.isArray(w.availableModels) || w.availableModels.includes(promptOptions.model));
+        const next = workers.find(w=>!tried.has(w.id)) || workers.find(w=>w.id===promptOptions.accountId) || workers[0];
+        if (!next) throw new Error('No ready Gemini account for the selected model');
+        currentOptions.accountId = next.id;
+        currentOptions.statusLabel = '[Retry '+attempt+' on '+next.id+'] '+(promptOptions.statusLabel || '');
       }
+      tried.add(currentOptions.accountId);
       return await geminiBrowser.enqueuePrompt(prompt, currentOptions);
     } catch (err) {
       if (requiresManualRetry(err)) throw err;
@@ -961,7 +966,7 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
         throw new Error('Translation job cancelled by user');
       }
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 2000));
+        await delay(1000 * 2**(attempt-1), undefined, {signal:promptOptions.signal});
       }
     }
   }
@@ -1025,7 +1030,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
         statusLabel: `[${worker.email || worker.id}] ${statusPrefix} batch ${b + 1}/${totalBatches} (${getLanguageName(targetLang)})...`,
         // V5.2 duplicate prompt protection: one stable key per phase + batch so
         // parallel workers and resumed runs never double-submit the same batch.
-        idempotencyKey: `${options.phaseName || 'translation'}:${b + 1}`,
+        idempotencyKey: `${options.phaseName || 'translation'}:${b + 1}:${digest([options.workDir,prompt])}`,
         allowRetry: true,
         newChat: b === 0 ? Boolean(options.startFreshChat ?? true) : true,
         signal: options.signal,
@@ -1081,7 +1086,10 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
     }
   }
 
-  await Promise.all(workerList.map((w) => runBatchWorker(w)));
+  // Preserve completed SRT batches when another translator fails mid-run.
+  const results = await Promise.allSettled(workerList.map(runBatchWorker));
+  options.signal?.throwIfAborted();
+  for (const result of results) if (result.status==='rejected') throw result.reason;
   await ensureAllCuesTranslated(cues, geminiBrowser, options);
   return cues;
 }
@@ -1124,7 +1132,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
     });
 
     const workers = selectTranslatorWorkers(geminiBrowser);
-    const workerId = workers.length > 0 ? workers[round % workers.length].id : undefined;
+    const workerId = options.preferredWorker || workers[round % workers.length]?.id;
 
     for (let off = 0; off < faultyIndices.length; off += 20) {
       if (options.signal?.aborted) break;
@@ -1708,7 +1716,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
       const chunkDir = path.dirname(chunks[0]?.filePath || '');
       if (chunkDir && fs.existsSync(chunkDir)) {
         for (const f of fs.readdirSync(chunkDir)) {
-          if (/^chunk_\d+\..*\.srt$/i.test(f)) {
+          if (/^chunk_\d+\..*\.srt(?:\.group-\d+\.json)?$/i.test(f)) {
             try { fs.unlinkSync(path.join(chunkDir, f)); } catch (_) {}
           }
         }
@@ -1716,7 +1724,10 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     } catch (_) {}
   }
 
-  const workerList = selectTranslatorWorkers(geminiBrowser);
+  const workerList = selectTranslatorWorkers(geminiBrowser).filter(w =>
+    !options.model || ['default','auto'].includes(options.model) ||
+    !Array.isArray(w.availableModels) || w.availableModels.includes(options.model));
+  if (!workerList.length) throw new Error('No ready Gemini translator for the requested model');
 
   const chunkResults = new Array(chunks.length);
   let nextChunkIndex = 0;
@@ -1757,6 +1768,44 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
   }
 
   const failedChunkMap = new Map();
+  const source = fs.statSync(videoPath);
+  const groupSize = Math.max(1, Math.min(100,Math.floor(Number(options.batchSize) || 25)));
+  const jobKey = digest([videoPath, source.size, source.mtimeMs, chunkDurationSec,
+    targetLang, options.translationStyle, effectiveMovieContext, options.model, groupSize]);
+  const held = new Map();
+  const retired = new Set();
+  // Do not send cleanup or fallback prompts to a tab held for manual inspection.
+  const clipRouter = {
+    getReadyWorkers: () => {
+      const ready = selectTranslatorWorkers(geminiBrowser).filter(w =>
+        !retired.has(w.id) && workerList.some(original=>original.id===w.id));
+      if (!ready.length) throw new Error('No ready translator for the remaining clips');
+      return ready;
+    },
+    enqueuePrompt: async (prompt, request) => {
+      if (retired.has(request.accountId)) throw new Error('No ready translator on this tab');
+      try { return await geminiBrowser.enqueuePrompt(prompt,request); }
+      catch (error) {
+        if (requiresManualRetry(error)) retired.add(request.accountId);
+        throw error;
+      }
+    }
+  };
+  const reportFailure = (i, worker, err) => {
+    const manual = requiresManualRetry(err);
+    if (manual) {
+      held.set(i,err);
+      retired.add(worker.id);
+      failedChunkMap.delete(i);
+    } else failedChunkMap.set(i,err);
+    onProgress({
+      phase:'transcribing_media_chunk', chunkIndex:completedCount, totalChunks:chunks.length,
+      percent:Math.round(10 + completedCount/chunks.length*85),
+      message:'Segment '+(i+1)+' '+(manual ? 'held for manual review' : 'queued for retry')+' · '+err.message,
+      cues:assembleCurrentCues()
+    });
+    return manual;
+  };
 
   async function processSingleChunk(i, worker) {
       const chunk = chunks[i];
@@ -1807,7 +1856,10 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             if (anchor && reconcileHardsub(anchor, cue, targetLang)) needsRepair = true;
           }
           if (needsRepair) {
-            await ensureAllCuesTranslated(restoredCues, geminiBrowser, { ...options, targetLanguage: targetLang });
+            await ensureAllCuesTranslated(restoredCues, clipRouter, {
+              ...options, targetLanguage:targetLang, preferredWorker:worker.id,
+              onProgress:p=>onProgress({...p,cues:assembleCurrentCues()})
+            });
             saveChunk(chunkSrtFile, restoredCues.map((c, idx) =>
               `${idx + 1}\n${c.startTime} --> ${c.endTime}\nORIGINAL: ${c.text}\nTRANSLATION: ${c.translatedText}`
             ).join('\n\n') + '\n');
@@ -1845,85 +1897,58 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
       let cleanedSrt = '';
 
       if (masterAnchors.length > 0) {
-        // 1-to-1 Frame-Locked Master Anchor Mode: zero dropped lines, zero timestamp drift
-        const prevChunkCues = i > 0 && Array.isArray(chunkResults[i - 1]) ? chunkResults[i - 1].slice(-4) : [];
-        const lockedPrompt = buildAnchorLockedChunkPrompt(chunk, chunks.length, masterAnchors, {
-          targetLanguage: targetLang,
-          translationStyle: options.translationStyle || 'dramatic',
-          movieContext: effectiveMovieContext,
-          previousCues: prevChunkCues
-        });
-
-        let mediaLockedOk = false;
-        try {
-          const responseText = await enqueuePromptWithRetry(geminiBrowser, lockedPrompt, {
-            filePath: chunk.filePath,
-            model: options.model,
-            accountId: worker.id,
-            statusLabel: `[${worker.email || worker.id}] Synchronized dubbing clip ${i + 1}/${chunks.length} (${masterAnchors.length} lines)...`,
-            newChat: true,
-            timeoutMs: 240000,
-            signal: options.signal
-          });
-
-          chunkCues = parseAnchorLockedChunkResponse(responseText, masterAnchors, targetLang);
-          mediaLockedOk = chunkCues.length > 0;
-        } catch (mediaErr) {
-          if (options.signal?.aborted || requiresManualRetry(mediaErr)) throw mediaErr;
-          // Fall back to text-only anchor translation if we already have OCR/Whisper anchor text
-          const textAnchors = masterAnchors.filter((a) => a.text && a.text.trim());
-          if (textAnchors.length > 0) {
-            onProgress({
-              phase: 'transcribing_media_chunk',
-              chunkIndex: completedCount + 1,
-              totalChunks: chunks.length,
-              percent: Math.round(10 + (completedCount / chunks.length) * 85),
-              message: `[Fallback] Media upload failed for clip ${i + 1}/${chunks.length} (${mediaErr.message}); translating ${textAnchors.length} locked timestamp anchors in text-only mode so zero timestamps are lost...`,
-              cues: assembleCurrentCues()
+        // Keep clip-relative timing intact. Only the prompt IDs are local
+        // to a group. Commit each validated group before asking for the next.
+        for (let start=0; start<masterAnchors.length; start+=groupSize) {
+          options.signal?.throwIfAborted();
+          const anchors = masterAnchors.slice(start,start+groupSize).map((a,n)=>({...a,id:n+1}));
+          const key = digest([jobKey,i,start,anchors]);
+          const file = chunkSrtFile+'.group-'+start+'.json';
+          let rows;
+          if (fs.existsSync(file)) {
+            try {
+              const saved = JSON.parse(fs.readFileSync(file,'utf8'));
+              if (saved.key===key && Array.isArray(saved.rows) && saved.digest===digest(saved.rows))
+                rows = saved.rows;
+            } catch { /* Incomplete checkpoint. Rebuild only this group. */ }
+          }
+          if (!rows) {
+            const prompt = buildAnchorLockedChunkPrompt(chunk, chunks.length, anchors, {
+              targetLanguage:targetLang, translationStyle:options.translationStyle || 'dramatic',
+              movieContext:effectiveMovieContext,
+              previousCues:(chunkCues.length ? chunkCues : chunkResults[i-1] || []).slice(-4)
             });
-            chunkCues = textAnchors.map((a, idx) => ({
-              index: idx + 1,
-              startMs: a.startMs,
-              endMs: a.endMs,
-              startTime: a.startTime,
-              endTime: a.endTime,
-              text: a.text,
-              translatedText: '',
-              _anchorLocked: true
-            }));
-            mediaLockedOk = true;
-          } else {
-            throw mediaErr;
+            try {
+              const response = await enqueuePromptWithRetry(clipRouter,prompt,{
+                filePath:chunk.filePath, model:options.model, accountId:worker.id,
+                idempotencyKey:'media:'+key, allowRetry:true,
+                statusLabel:`Synchronized dubbing clip ${i+1}/${chunks.length} (lines ${start+1}–${start+anchors.length})`,
+                newChat:true, timeoutMs:240000, signal:options.signal
+              });
+              options.signal?.throwIfAborted();
+              rows = parseAnchorLockedChunkResponse(response,anchors,targetLang);
+            } catch (error) {
+              if (options.signal?.aborted || requiresManualRetry(error) ||
+                  !anchors.every(a=>a.text?.trim())) throw error;
+              // A text-only recovery is safe only when every line has source text.
+              rows = anchors.map((a,n)=>({...a,index:n+1,translatedText:'',_anchorLocked:true}));
+            }
+            if (!rows.length && anchors.some(a=>a.text?.trim())) throw new Error('Missing spoken lines');
+            // Keep the media response even when a subsequent text repair fails.
+            // Every restored group passes the same checks as a new one below.
+            saveChunk(file,JSON.stringify({key,rows,digest:digest(rows)}));
           }
-        }
-
-        // If media response returned 0 cues despite known text anchors, seed directly from masterAnchors
-        if (!mediaLockedOk || chunkCues.length === 0) {
-          const textAnchors = masterAnchors.filter((a) => a.text && a.text.trim());
-          if (textAnchors.length > 0) {
-            chunkCues = textAnchors.map((a, idx) => ({
-              index: idx + 1,
-              startMs: a.startMs,
-              endMs: a.endMs,
-              startTime: a.startTime,
-              endTime: a.endTime,
-              text: a.text,
-              translatedText: '',
-              _anchorLocked: true
-            }));
+          const incomplete = c=>!c.translatedText || !detectTranslationIssues(c.text,c.translatedText,targetLang).ok;
+          if (rows.some(incomplete)) {
+            await ensureAllCuesTranslated(rows,clipRouter,{
+              ...options,targetLanguage:targetLang,preferredWorker:worker.id,
+              onProgress:p=>onProgress({...p,cues:assembleCurrentCues()})
+            });
+            options.signal?.throwIfAborted();
+            if (rows.some(incomplete)) throw new Error('Incomplete subtitle group at clip '+(i+1)+', line '+(start+1));
+            saveChunk(file,JSON.stringify({key,rows,digest:digest(rows)}));
           }
-        }
-
-        // Immediately recover any single skipped or untranslated anchor line in this chunk
-        const hasMissing = chunkCues.some(
-          (c) => !c.translatedText || !detectTranslationIssues(c.text, c.translatedText, targetLang).ok
-        );
-        if (hasMissing) {
-          await ensureAllCuesTranslated(chunkCues, geminiBrowser, {
-            ...options,
-            translationStyle: options.translationStyle || 'dramatic',
-            targetLanguage: targetLang
-          });
+          for (const row of rows) chunkCues.push({...row,index:chunkCues.length+1});
         }
 
         if (chunkCues.length > 0) {
@@ -1942,7 +1967,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           voiceAnchors: chunkVoiceAnchors
         });
 
-        const responseText = await enqueuePromptWithRetry(geminiBrowser, prompt, {
+        const responseText = await enqueuePromptWithRetry(clipRouter, prompt, {
           filePath: chunk.filePath,
           model: options.model,
           accountId: worker.id,
@@ -1973,7 +1998,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               : expected.filter((a) => !chunkCues.some((c) => Math.abs(c.startMs - a.startMs) <= 2500));
 
           try {
-            const allWorkers = selectTranslatorWorkers(geminiBrowser);
+            const allWorkers = selectTranslatorWorkers(clipRouter);
             const retryWorker = allWorkers.find((w) => w.id !== worker.id) || worker;
             const recoveryAnchors = missingList.length > 0 ? missingList : expected;
             const recoveryPrompt =
@@ -1985,7 +2010,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
                   `\n\nOutput ONLY a single valid \`\`\`srt block covering these timestamps cleanly.`
                 : prompt + `\n\nIMPORTANT: Output 100% of every line from start to finish without truncating or skipping!`;
 
-            const recoveryRaw = await enqueuePromptWithRetry(geminiBrowser, recoveryPrompt, {
+            const recoveryRaw = await enqueuePromptWithRetry(clipRouter, recoveryPrompt, {
               filePath: missingList.length > 0 && chunkCues.length > 0 ? undefined : chunk.filePath,
               model: options.model,
               accountId: retryWorker.id,
@@ -2043,7 +2068,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
   }
 
   async function runChunkWorker(worker) {
-    while (nextChunkIndex < chunks.length) {
+    while (!retired.has(worker.id) && nextChunkIndex < chunks.length) {
       if (options.signal?.aborted) {
         throw new Error('Translation job cancelled by user');
       }
@@ -2055,21 +2080,16 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         if (options.signal?.aborted) {
           throw new Error('Translation job cancelled by user');
         }
-        if (requiresManualRetry(err)) throw err;
-        failedChunkMap.set(i, err);
-        onProgress({
-          phase: 'transcribing_media_chunk',
-          chunkIndex: completedCount,
-          totalChunks: chunks.length,
-          percent: Math.round(10 + (completedCount / chunks.length) * 85),
-          message: `Segment ${i + 1}/${chunks.length} failed on [${worker.email || worker.id}] (${err.message}); queued for automatic rescue pass...`,
-          cues: assembleCurrentCues()
-        });
+        if (reportFailure(i,worker,err)) return;
       }
     }
   }
 
-  await Promise.all(workerList.map((w) => runChunkWorker(w)));
+  // Never abort a sibling in the middle of a request or checkpoint.
+  const settled = await Promise.allSettled(workerList.map(runChunkWorker));
+  options.signal?.throwIfAborted();
+  for (const result of settled) if (result.status==='rejected') throw result.reason;
+  for (let i=nextChunkIndex; i<chunks.length; i++) held.set(i,new Error('No available worker'));
 
   // Automatic Rescue Pass: retry any failed chunks sequentially across all accounts so no 3-minute hole is ever left behind
   for (let rescueRound = 1; rescueRound <= 2 && failedChunkMap.size > 0; rescueRound++) {
@@ -2079,7 +2099,9 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         throw new Error('Translation job cancelled by user');
       }
       const chunkIdx = pendingIndices[k];
-      const rescueWorker = workerList[(rescueRound + k) % workerList.length];
+      const ready = workerList.filter(w=>!retired.has(w.id));
+      if (!ready.length) break;
+      const rescueWorker = ready[(rescueRound + k) % ready.length];
       onProgress({
         phase: 'transcribing_media_chunk',
         chunkIndex: completedCount,
@@ -2088,7 +2110,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         message: `[Rescue Round ${rescueRound}/2 -> ${rescueWorker.email || rescueWorker.id}] Retrying missing segment ${chunkIdx + 1}/${chunks.length}...`,
         cues: assembleCurrentCues()
       });
-      await new Promise((r) => setTimeout(r, 2500));
+      await delay(2500, undefined, {signal:options.signal});
       try {
         await processSingleChunk(chunkIdx, rescueWorker);
         failedChunkMap.delete(chunkIdx);
@@ -2096,12 +2118,16 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
         if (options.signal?.aborted) {
           throw new Error('Translation job cancelled by user');
         }
-        if (requiresManualRetry(err)) throw err;
-        failedChunkMap.set(chunkIdx, err);
+        reportFailure(chunkIdx,rescueWorker,err);
       }
     }
   }
 
+  if (held.size) {
+    const parts = [...held.keys(), ...failedChunkMap.keys()].sort((a,b)=>a-b).map(i=>i+1);
+    throw new Error('Check Gemini before Retry. Unfinished clips '+parts.join(', ')+
+      ' · '+completedCount+'/'+chunks.length+' saved · '+held.values().next().value.message);
+  }
   if (failedChunkMap.size > 0) {
     const missingSummary = Array.from(failedChunkMap.keys())
       .sort((a, b) => a - b)
@@ -2187,7 +2213,9 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             } catch (_) {}
           }
         }
-      } catch (_) {}
+      } catch (error) {
+        if (options.signal?.aborted || requiresManualRetry(error)) throw error;
+      }
     }
   }
 
