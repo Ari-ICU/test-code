@@ -391,6 +391,11 @@ export class TranslationController {
     };
   }
 
+  @Post(':jobId/duplicates')
+  async duplicates(@Param('jobId') jobId:string,@Body() body:any) {
+    return this.translationService.reviewDuplicates(validateJobId(jobId),body);
+  }
+
   @Post(':jobId/sync-gap')
   async resolveGap(@Param('jobId') jobId:string, @Body() body:any) {
     return this.translationService.resolveSpeechGap(validateJobId(jobId),body);

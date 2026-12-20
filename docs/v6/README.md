@@ -13,3 +13,14 @@ In the video workspace, choose **Sync Subtitles** after translation. Select a po
 Local speech analysis depends on FFmpeg, Whisper and Silero. Visual suggestions depend on Apple Vision. If speech evidence is unavailable, verify sync by ear. The original video remains unchanged.
 
 Run `npm --prefix backend run test:v6` for focused checks or `npm test` for both suites.
+
+## V6.1 duplicate translation review
+
+Open **Subtitles → Duplicates** on a completed Khmer video or subtitle draft. The report runs locally across the assembled timeline, including non-adjacent lines from different batches or clips. Select a pair and click either time to listen. Each card shows the source, Pinyin and Khmer draft.
+
+- **Different Chinese, same Khmer** identifies matching translations after Unicode, spacing and punctuation normalization. The scan compares each line with the most recent occurrence. It checks short replies under four normalized characters only within eight seconds. Matching wording can be correct.
+- **Possible repeated dialogue** flags nearby identical dialogue within two seconds. Different known speakers or distinct detected speech windows can explain the repetition. Sound effects are excluded.
+- **Retranslate** requests a suggestion for the selected ID from Gemini. The comparison includes the other line, nearby dialogue, timing, speaker and available glossary context. Only **Apply** writes the suggested text. Locked or approved lines are protected. A changed draft requires a fresh report.
+- **Keep both** moves on without changing the draft. The pair can appear in future scans. Warnings alone do not block release.
+
+Use **Sync Subtitles** to see the number of matching Khmer translations on different Chinese lines. Duplicate review does not require speech recognition. Listen to the source when timing or meaning is ambiguous.

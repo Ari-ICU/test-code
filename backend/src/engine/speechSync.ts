@@ -1,3 +1,4 @@
+import {duplicateTranslations,separateSpeech} from './duplicateTranslations';
 import {speechCoverage,gapId} from './masterTimeline';
 import {validateTimestampProposal, CueLike} from '../workforce/timestamp-validator';
 import {isSoundEffectCue, readingUnits} from './khmerUtils';
@@ -40,6 +41,7 @@ function matchWords(cue:CueLike, groups:Word[][], vad:Span[]) {
 
 export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number, reviewed:string[] = []) {
   const vad = timeline.vadSegments || [];
+  const translationPairs=duplicateTranslations(cues,vad).filter(p=>p.kind==='translation');
   const speech = timeline.cues || [];
   const groups = speech.map(s=>s.words || []).filter(g=>g.length);
   const proposed = cues.slice();
@@ -54,7 +56,7 @@ export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number
     const prev = cues[i-1];
     const repeated = (a:CueLike & {speakerId?:string},b:CueLike & {speakerId?:string}) => a && b && key(a.text) && key(a.text)===key(b.text)
       && b.startMs-a.endMs < 150
-      && !(a.speakerId && b.speakerId && a.speakerId!==b.speakerId);
+      && !separateSpeech(a,b,vad);
     if (repeated(prev,c)) {
       duplicates++;
       warn('Possible repeated caption · compare audio before merging');
@@ -99,7 +101,7 @@ export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number
       (candidate ? ' · '+candidate : ' · verify by ear')});
     return {...g,id:gapId(g),candidate,ocr,asr};
   });
-  const metrics={...coverage,early,late,within,duplicates,
+  const metrics={...coverage,early,late,within,duplicates,duplicateTranslations:translationPairs.length,
     meanDrift:matched ? Math.round(drift/(2*matched)) : null};
   return {cues:proposed,gaps:pending,metrics,changes,findings:findings.sort((a,b)=>a.at-b.at),matched,hasVad:!!vad.length};
 }

@@ -1,4 +1,5 @@
 'use client';
+import {DuplicateReview} from './DuplicateReview';
 import {ChangedText} from './ReviewChanges';
 
 import { studyCue, pronunciation, searchReading } from './pronunciation';
@@ -19,11 +20,12 @@ import { StudioCue, formatMsToSrtShort, parseSrtTimestampToMs } from './types';
 
 export type AutomatedReport = {
   errorCount:number; warningCount:number; score:number;
-  checks?:{translation?:{errorCount:number};glossary?:{mismatchCount:number};timing?:{overlapCount:number;timingAnomalyCount:number}};
+  checks?:{dialogueIntegrity?:{duplicateCount:number};translation?:{errorCount:number};glossary?:{mismatchCount:number};timing?:{overlapCount:number;timingAnomalyCount:number}};
   issues?:Array<{category:string;message:string;cueIndex:number|null}>;
 };
 interface StudioSubtitleEditorProps {
   report?:AutomatedReport;
+  reviewDuplicates?:React.ComponentProps<typeof DuplicateReview>['run'];
 
   cast: {id:string;chinese:string;khmer:string}[];
   onReview: (cue:StudioCue,action:string,details?:Record<string,unknown>)=>void;
@@ -62,7 +64,7 @@ function getCueStatus(cue: StudioCue): { kind: 'ok' | 'missing' | 'warning'; lab
 }
 
 export function StudioSubtitleEditor({
-  cast, onReview, busy, cueListRef, report,
+  cast, onReview, busy, cueListRef, report, reviewDuplicates,
   cues,
   activeCueIndex,
   retranslatingIndex,
@@ -197,6 +199,8 @@ export function StudioSubtitleEditor({
           })}
         </div> : <p className="mt-2">Run the timing and quality check for a detailed report.</p>}
       </details>
+      {reviewDuplicates && cues.length>1 && <DuplicateReview cues={cues} busy={busy}
+        count={report?.checks?.dialogueIntegrity?.duplicateCount} run={reviewDuplicates} jump={onJumpToCue}/>}
       {/* Search & Filter Bar */}
       <div className="p-2.5 border-b border-[#2a2e37] bg-[#15171c] space-y-2 flex-shrink-0">
         <div className="relative">

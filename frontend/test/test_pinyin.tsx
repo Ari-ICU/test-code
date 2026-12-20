@@ -111,3 +111,9 @@ assert.match(reportPanel,/Speech covered 75%/);
 assert.match(reportPanel,/Missing translations · 17/);
 assert.match(reportPanel,/xiān jiè/);
 assert.match(reportPanel,/Mean absolute drift —/);
+
+import {DuplicateReview} from '../src/components/studio/DuplicateReview';
+const duplicates=renderToStaticMarkup(<DuplicateReview cues={[cue,{...cue,index:2}]}
+  count={1} busy={false} run={async()=>({version:1,pairs:[]})} jump={noop}/>);
+assert.match(duplicates,/Duplicates 1/);
+assert.doesNotMatch(duplicates,/Apply to/);

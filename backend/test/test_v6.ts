@@ -91,3 +91,82 @@ test('Distinct voiced repeats and different speakers are preserved',()=>{
   const voices=cues.map((c,i)=>({...c,speakerId:String(i+1),startMs:0}));
   assert.equal(speechSync(voices,{},3).metrics.duplicates,0);
 });
+
+import {duplicateTranslations} from '../src/engine/duplicateTranslations';
+import {runFullQualityControl} from '../src/engine/qualityControl';
+
+function sharedDraft() {
+  return [
+    {index:23,startMs:147000,endMs:148000,text:'快走',translatedText:'ឆាប់ទៅ!',speakerId:'A'},
+    {index:77,startMs:149000,endMs:150000,text:'好',translatedText:'បាន'},
+    {index:24,startMs:151000,endMs:152000,text:'小心',translatedText:'ឆាប់ទៅ។',speakerId:'B'}
+  ];
+}
+
+test('Full-track duplicate review matches normalized Khmer across clips without merging or renumbering',()=>{
+  const cues=sharedDraft();
+  const before=structuredClone(cues);
+  const pair={firstId:23,id:24,kind:'translation',gapMs:3000};
+  assert.deepEqual(duplicateTranslations([...cues].reverse()),[pair]);
+  assert.deepEqual(runFullQualityControl(cues).checks.dialogueIntegrity.pairs,[pair]);
+  assert.equal(speechSync(cues,{},200).metrics.duplicateTranslations,1);
+  assert.deepEqual(before,cues);
+  cues[2].text='[雷声]';
+  assert.deepEqual(duplicateTranslations(cues),[]);
+  cues[2].text='快走';
+  cues[2].startMs=148050;
+  assert.deepEqual(duplicateTranslations(cues),[]);
+  cues[2].speakerId='A';
+  assert.equal(duplicateTranslations(cues)[0].kind,'repeat');
+  assert.deepEqual(duplicateTranslations(cues,[{startMs:147000,endMs:148000},{startMs:148100,endMs:149000}]),[]);
+});
+
+function duplicateFixture(enqueuePrompt:(p:string)=>Promise<string>) {
+  const service=new TranslationService({getPoolRouter:()=>({enqueuePrompt})} as any,{broadcast(){},addLog(){}} as any);
+  const cues=sharedDraft();
+  const job:any={id:'job_dups',status:'completed',targetLanguage:'km',cuesVersion:3,cues,
+    masterTimeline:captureTimeline(cues)};
+  service.activeJobs.set(job.id,job);
+  const request={firstId:23,id:24,targetId:24,version:3,action:'suggest'};
+  return {job,request,review:(input:any)=>service.reviewDuplicates(job.id,input)};
+}
+
+test('Only a confirmed suggestion changes one ID and leaves all other lines and timestamps intact',async()=>{
+  let calls=0;
+  const {job,review,request}=duplicateFixture(async prompt=>{
+    calls++;
+    assert.ok(prompt.includes('single line [24]') && prompt.includes('小心') && prompt.includes('快走'));
+    return '[24] ប្រយ័ត្ន!';
+  });
+  const before=structuredClone(job);
+  assert.equal((await review({action:'report'})).pairs.length,1);
+  const proposal=await review(request);
+  assert.deepEqual(job,before);
+  await assert.rejects(review({...request,action:'apply',text:'another'}),/Suggestion changed/);
+  await review({...request,action:'apply',text:proposal.text});
+  assert.equal(job.cues[2].translatedText,'ប្រយ័ត្ន!');
+  assert.deepEqual(job.cues.slice(0,2),before.cues.slice(0,2));
+  assert.deepEqual(captureTimeline(job.cues),before.masterTimeline);
+  assert.equal(job.cuesVersion,4);
+  assert.equal((await review({action:'report'})).pairs.length,0);
+  assert.equal(calls,1);
+});
+
+test('No unsafe duplicate recovery on protected lines, invalid replies, stale jobs or simultaneous requests',async()=>{
+  let reply='[23] ប្រយ័ត្ន!';
+  const {job,review,request}=duplicateFixture(async()=>reply);
+  job.cues[2].humanApproved=true;
+  await assert.rejects(review(request),/Protected/);
+  job.cues[2].humanApproved=false;
+  await assert.rejects(review({...request,targetId:77}),/flagged/);
+  await assert.rejects(review(request),/Invalid Khmer/);
+  reply='[24] ឆាប់ទៅ!';
+  assert.deepEqual(await review(request),{unchanged:true});
+  reply='[24] ប្រយ័ត្ន!';
+  const pending=review(request);
+  const blocked=review(request);
+  job.cuesVersion++;
+  await assert.rejects(blocked,/already running/);
+  await assert.rejects(pending,/Draft changed/);
+  assert.deepEqual(job.cues.map(c=>c.translatedText),sharedDraft().map(c=>c.translatedText));
+});

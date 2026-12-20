@@ -12,6 +12,7 @@
  */
 
 const fs = require('fs');
+const {duplicateTranslations,separateSpeech}=require('./duplicateTranslations');
 const { formatMsToSrtTime, resolveStableSubtitleId } = require('./subtitleParser');
 const {
   readingUnits, numericTokens,
@@ -117,7 +118,7 @@ function autoRepairCuesForExport(cues, options = {}) {
         const hasWorkflowRef =
           hasProtectedWorkflowReferences(prev, protectedIdsSet) ||
           hasProtectedWorkflowReferences(cue, protectedIdsSet);
-        if (!allowDuplicateMerge || hasWorkflowRef) {
+        if (!allowDuplicateMerge || hasWorkflowRef || separateSpeech(prev,cue,options.voiceTimeline?.vadSegments || [])) {
           // Do NOT silently destroy an original ID or revision/approval reference
           fixesApplied.push({
             type: 'duplicate_cue_preserved',
@@ -499,20 +500,15 @@ function runFullQualityControl(cues, options = {}) {
   }
 
   // 4. Missing or duplicated dialogue
-  let duplicateCount = 0;
-  for (let i = 1; i < list.length; i++) {
-    const prevKm = normalizeForDup(list[i - 1].translatedText || list[i - 1].text);
-    const curKm = normalizeForDup(list[i].translatedText || list[i].text);
-    const gap = (list[i].startMs || 0) - (list[i - 1].endMs || 0);
-    if (curKm && curKm.length >= 4 && curKm === prevKm && gap <= 2000) {
-      duplicateCount++;
-      issues.push({
-        category: 'dialogue_integrity',
-        severity: 'warning',
-        cueIndex: list[i].index || i + 1,
-        message: `Cue #${list[i].index || i + 1} duplicates previous line within ${Math.max(0, gap)}ms`
-      });
-    }
+  const pairs=duplicateTranslations(list,voiceTimeline?.vadSegments || options.vadSegments || []);
+  const duplicateCount=pairs.length;
+  for (const {firstId,id,kind} of pairs) {
+    issues.push({
+      category:'dialogue_integrity',severity:'warning',cueIndex:id,
+      message:kind==='translation'
+        ? 'Different Chinese lines #'+firstId+' and #'+id+' share a Khmer translation. Compare both meanings.'
+        : 'Possible repeated dialogue #'+firstId+' and #'+id+'. Check the audio.'
+    });
   }
 
   let uncoveredVadCount = 0;
@@ -604,7 +600,7 @@ function runFullQualityControl(cues, options = {}) {
       translation: { passed: translationErrorCount === 0, errorCount: translationErrorCount },
       glossary: { passed: glossaryMismatchCount === 0, mismatchCount: glossaryMismatchCount, termCount: glossaryEntries.length },
       timing: { passed: overlapCount === 0 && timingAnomalyCount === 0, overlapCount, timingAnomalyCount },
-      dialogueIntegrity: { passed: duplicateCount === 0, duplicateCount, uncoveredVadCount },
+      dialogueIntegrity: { passed: duplicateCount === 0, duplicateCount, pairs, uncoveredVadCount },
       audioSync: { passed: audioOverlapCount === 0, audioOverlapCount, maxDubDriftMs },
       audioClipping: wavCheck,
       voiceIdentity: {

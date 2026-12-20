@@ -2733,6 +2733,23 @@ export default function DashboardPage() {
             <StudioSubtitleEditor
               key={currentJob?.id || 'preview'}
               report={currentJob?.qualityReport}
+              reviewDuplicates={currentJob?.id && currentJob.targetLanguage==='km' ? async input=>{
+                const jobId=currentJob.id;
+                if (input.action==='apply') setEditingStructure(true);
+                try {
+                  await autosaveRef.current?.flush();
+                  if (selectedJobId.current!==jobId) throw new Error('Project changed.');
+                  const result=await apiRequest('/api/jobs/'+encodeURIComponent(jobId)+'/duplicates',
+                    {method:'POST',body:input});
+                  if (input.action==='apply' && selectedJobId.current===jobId) {
+                    setCurrentJob(prev=>prev?.id===jobId ? result : prev);
+                    return {};
+                  }
+                  return result;
+                } finally {
+                  if (input.action==='apply') setEditingStructure(false);
+                }
+              } : undefined}
               cast={cast}
               onReview={reviewCue}
               busy={timingBusy}

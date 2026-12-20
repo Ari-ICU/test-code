@@ -13,7 +13,7 @@ export type SyncReport = {
   gaps:Gap[];
   metrics:{
     spoken:number; translated:number; missing:number[]; coverage:number|null;
-    within:number; early:number; late:number; duplicates:number; meanDrift:number|null;
+    within:number; early:number; late:number; duplicates:number; duplicateTranslations?:number; meanDrift:number|null;
   };
 };
 
@@ -30,7 +30,8 @@ export function SyncDashboard({report, jobId, seek, onSaved}:{
       <span>Both ends ±100 ms {matched ? m.within+'/'+matched : '—'}</span>
       <span>Early starts {m.early} · Late starts {m.late}</span>
       <span>Mean absolute drift {m.meanDrift===null?'—':m.meanDrift+' ms'}</span>
-      <span>Possible repeats {m.duplicates}</span>
+      <span>Possible spoken repeats {m.duplicates}</span>
+      {!!m.duplicateTranslations && <span className="text-amber-200">Shared Khmer translations {m.duplicateTranslations} · Review in Subtitles → Duplicates</span>}
     </div>
     {!!m.missing.length && <p className="text-amber-300">Missing translations · {m.missing.join(', ')}</p>}
     {gap && <>
