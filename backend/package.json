@@ -25,6 +25,7 @@
     "migrate:projects": "ts-node -T scripts/migrate-projects.ts",
     "benchmark:v4": "ts-node -T benchmark/import-v4.ts",
     "test:v5": "node test/isolated-suite.js chatgpt v5 v52",
+    "test:v6": "node test/isolated-suite.js v6",
     "test:v52": "node test/isolated-suite.js v52",
     "test:v4": "node test/isolated-suite.js universal v4",
     "test:v3": "node test/isolated-suite.js recovery v3",

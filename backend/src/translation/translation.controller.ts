@@ -391,6 +391,11 @@ export class TranslationController {
     };
   }
 
+  @Post(':jobId/sync-gap')
+  async resolveGap(@Param('jobId') jobId:string, @Body() body:any) {
+    return this.translationService.resolveSpeechGap(validateJobId(jobId),body);
+  }
+
   @Post(':jobId/align-voice')
   async alignVoice(@Param('jobId') jobId: string, @Body() body?: { force?: boolean }) {
     return this.translationService.alignJobWithVoice(validateJobId(jobId), Boolean(body?.force));

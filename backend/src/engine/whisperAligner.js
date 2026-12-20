@@ -27,6 +27,7 @@ function getWhisperPaths() {
     '/usr/local/bin/whisper-vad-speech-segments'
   ]);
   const whisperModel = findExecutable([
+    path.join(modelsDir, 'ggml-large-v3.bin'),
     path.join(modelsDir, 'ggml-medium.bin'),
     path.join(modelsDir, 'ggml-small.bin'),
     path.join(modelsDir, 'ggml-base.bin'),
@@ -85,8 +86,15 @@ function refineWhisperCuesWithVad(rawCues, vadSegments) {
         break;
       }
     }
+    // Repeated dialogue with acoustic support at both locations is real evidence.
+    if (recentMatch && c.startMs >= recentMatch.endMs &&
+        hasVadOverlap(recentMatch.startMs,recentMatch.endMs) && hasVadOverlap(c.startMs,c.endMs)) {
+      dedupedLoops.push({...c});
+      continue;
+    }
     if (recentMatch) {
       if (!hasVadOverlap(recentMatch.startMs, recentMatch.endMs) && hasVadOverlap(c.startMs, c.endMs)) {
+        recentMatch.words = c.words;
         recentMatch.startMs = c.startMs;
         recentMatch.endMs = c.endMs;
         recentMatch.startTime = c.startTime;
@@ -388,6 +396,13 @@ function parseWhisperJsonWithWords(rawJson) {
  * Extract true voice timestamps & draft transcript across an entire movie/audio file
  * using local Metal-accelerated whisper-cli (with word-level JSON timestamps) + Silero VAD.
  */
+async function extractTimedAudio(mediaPath,wavPath) {
+  // WAV has no PTS. Preserve initial audio delay and discontinuities as silence
+  // on the normalized media clock before Whisper and VAD consume the samples.
+  await execFileAsync('ffmpeg', ['-v','error','-y','-i',mediaPath,'-vn',
+    '-af','aresample=16000:async=1:first_pts=0','-ac','1','-c:a','pcm_s16le',wavPath]);
+}
+
 async function extractVoiceTimeline(mediaPath, workDir, options = {}) {
   const paths = getWhisperPaths();
   fs.mkdirSync(workDir, { recursive: true });
@@ -409,18 +424,18 @@ async function extractVoiceTimeline(mediaPath, workDir, options = {}) {
       }
     } catch (_) {}
   }
-  if (!paths.available) return null;
+  if (!paths.available) {
+    if (!options.gapReview) return null;
+    const htl=await extractHardsubTimeline(mediaPath,0,options.sourceLanguage || 'auto',true);
+    return htl.segments?.length ? {cues:[],vadSegments:[],hardsubSegments:htl.segments} : null;
+  }
 
   const wavPath = path.join(workDir, '_temp_whisper_16k.wav');
   const outPrefix = path.join(workDir, '_temp_whisper_out');
-  const hardsubPromise = extractHardsubTimeline(mediaPath, 0, options.sourceLanguage || 'auto').catch(() => ({ hasHardsubs: false, segments: [] }));
+  const hardsubPromise = extractHardsubTimeline(mediaPath, 0, options.sourceLanguage || 'auto',options.gapReview).catch(() => ({ hasHardsubs: false, segments: [] }));
 
   try {
-    await execFileAsync(
-      'ffmpeg',
-      ['-y', '-i', mediaPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wavPath],
-      { maxBuffer: 20 * 1024 * 1024 }
-    );
+    await extractTimedAudio(mediaPath,wavPath);
 
     const lang = options.sourceLanguage || 'auto';
     const whisperArgs = [
@@ -437,15 +452,20 @@ async function extractVoiceTimeline(mediaPath, workDir, options = {}) {
       whisperArgs.push('--prompt', '简体中文国漫修仙对话。');
     }
 
+    const runWhisper = async args => {
+      try {
+        await execFileAsync(paths.whisperCli,args,{maxBuffer:40*1024*1024});
+      } catch (error) {
+        if (!/failed to allocate (?:Metal|MTL)|ggml_metal.*error|CUDA error/i.test(error.stderr || '')) throw error;
+        // Keep word timestamps on machines where the GPU cannot load the model.
+        await execFileAsync(paths.whisperCli,['-ng',...args],{maxBuffer:40*1024*1024});
+      }
+    };
     try {
-      await execFileAsync(paths.whisperCli, whisperArgs, { maxBuffer: 40 * 1024 * 1024 });
-    } catch (_) {
-      // Fallback to standard -osrt if older whisper-cli rejects -ojf or --prompt
-      await execFileAsync(
-        paths.whisperCli,
-        ['-m', paths.whisperModel, '-l', lang, '-mc', '0', '-f', wavPath, '-osrt', '-of', outPrefix],
-        { maxBuffer: 20 * 1024 * 1024 }
-      );
+      await runWhisper(whisperArgs);
+    } catch (error) {
+      if (!/unknown (?:argument|option)|unrecognized option|invalid option/i.test(error.stderr || error.message)) throw error;
+      await runWhisper(['-m', paths.whisperModel, '-l', lang, '-mc', '0', '-f', wavPath, '-osrt', '-of', outPrefix]);
     }
 
     const jsonFile = `${outPrefix}.json`;
@@ -793,18 +813,8 @@ function snapChunkCuesToVoiceAnchors(cues, anchorCues, vadSegments = []) {
     return { ...c, startMs: s, endMs: e };
   });
 
-  // Enforce non-overlapping monotonic order
+  // Preserve overlaps for review without delaying later speech.
   for (let i = 0; i < aligned.length; i++) {
-    if (i > 0 && aligned[i].startMs < aligned[i - 1].endMs) {
-      if (aligned[i].startMs >= aligned[i - 1].startMs + 350) {
-        aligned[i - 1].endMs = aligned[i].startMs - 20;
-      } else {
-        aligned[i].startMs = aligned[i - 1].endMs + 20;
-        if (aligned[i].endMs <= aligned[i].startMs + 350) {
-          aligned[i].endMs = aligned[i].startMs + 600;
-        }
-      }
-    }
     aligned[i].startTime = formatMsToSrtTime(aligned[i].startMs);
     aligned[i].endTime = formatMsToSrtTime(aligned[i].endMs);
   }
@@ -814,6 +824,7 @@ function snapChunkCuesToVoiceAnchors(cues, anchorCues, vadSegments = []) {
 
 module.exports = {
   getWhisperPaths,
+  extractTimedAudio,
   parseWhisperJsonWithWords,
   extractVoiceTimeline,
   refineWhisperCuesWithVad,

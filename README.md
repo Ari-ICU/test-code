@@ -1,5 +1,9 @@
 # Universal Chinese-to-Khmer Localization Studio
 
+## V6 subtitle synchronization
+
+Use [Sync Subtitles](docs/v6/README.md) to check speech coverage, review missing lines and compare timing with detected speech.
+
 ## V5 engineering preview
 
 See the [V5 guide](docs/v5/README.md) for review recovery, subtitle exports, Khmer QA, series memory, optional SQLite storage, editing, dubbing and the V5.2 multi-account reliability features (independent workers, duplicate prompt protection, smart retry, account failover, checkpoint recovery and auto batch splitting). Existing JSON projects work without migration.

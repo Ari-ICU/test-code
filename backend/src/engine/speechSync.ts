@@ -1,10 +1,11 @@
+import {speechCoverage,gapId} from './masterTimeline';
 import {validateTimestampProposal, CueLike} from '../workforce/timestamp-validator';
 import {isSoundEffectCue, readingUnits} from './khmerUtils';
 import {formatMsToSrtTime} from './subtitleParser';
 
 type Span = {startMs:number; endMs:number};
 type Word = Span & {word:string; probability:number};
-type Timeline = {cues?: (Span & {words?:Word[]; text:string})[]; vadSegments?:Span[]};
+type Timeline = {hardsubSegments?:(Span & {text:string})[]; cues?: (Span & {words?:Word[]; text:string})[]; vadSegments?:Span[]};
 const key = (s:string) => (s || '').normalize('NFC').replace(/[\s\p{P}]/gu,'');
 const overlap = (a:Span,b:Span) => Math.min(a.endMs,b.endMs)-Math.max(a.startMs,b.startMs);
 
@@ -37,22 +38,28 @@ function matchWords(cue:CueLike, groups:Word[][], vad:Span[]) {
   return hits.length===1 ? hits[0] : undefined;
 }
 
-export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number) {
+export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number, reviewed:string[] = []) {
   const vad = timeline.vadSegments || [];
   const speech = timeline.cues || [];
   const groups = speech.map(s=>s.words || []).filter(g=>g.length);
   const proposed = cues.slice();
   const findings:{at:number;message:string}[] = [];
   const changes:{index:number;at:number;message:string}[] = [];
-  let matched = 0;
+  let matched=0, early=0, late=0, within=0, drift=0, duplicates=0;
+  const {gaps,...coverage}=speechCoverage(cues,vad,durationSec);
   for (const [i,c] of cues.entries()) {
     if (isSoundEffectCue(c.text)) continue;
     const label = '#' + (c.subtitleId ?? c.index ?? i+1);
     const warn = (message:string) => findings.push({at:c.startMs,message:label+' · '+message});
     const prev = cues[i-1];
-    const repeated = (a:CueLike,b:CueLike) => a && b && key(a.text) && key(a.text)===key(b.text)
-      && b.startMs-a.endMs < 150;
-    if (repeated(prev,c)) warn('Possible repeated caption · compare audio before merging');
+    const repeated = (a:CueLike & {speakerId?:string},b:CueLike & {speakerId?:string}) => a && b && key(a.text) && key(a.text)===key(b.text)
+      && b.startMs-a.endMs < 150
+      && !(a.speakerId && b.speakerId && a.speakerId!==b.speakerId);
+    if (repeated(prev,c)) {
+      duplicates++;
+      warn('Possible repeated caption · compare audio before merging');
+    }
+    if (readingUnits(c.translatedText || '')*1000>28*(c.endMs-c.startMs)) warn('Fast reading · over 28 units/s');
     if (c.endMs-c.startMs<500) warn('Short display · '+(c.endMs-c.startMs)+' ms');
     if (vad.length && !vad.some(v=>overlap(v,c)>0)) warn('No detected speech · check for screen text');
     if (repeated(prev,c) || repeated(c,cues[i+1])) continue;
@@ -60,7 +67,10 @@ export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number
     if (!hit) continue;
     matched++;
     const ds = c.startMs-hit.startMs, de = c.endMs-hit.endMs;
-    if (Math.max(Math.abs(ds),Math.abs(de))<=100) continue;
+    drift+=Math.abs(ds)+Math.abs(de);
+    if (ds < -100) early++;
+    if (ds > 100) late++;
+    if (Math.max(Math.abs(ds),Math.abs(de))<=100) {within++;continue;}
     const detail = 'Whisper + VAD · start '+ds+' ms · end '+de+' ms (+ late, − early)';
     const startMs = Math.abs(ds)>100 ? hit.startMs : c.startMs;
     const endMs = Math.abs(de)>100 ? hit.endMs : c.endMs;
@@ -79,23 +89,17 @@ export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number
         ' → '+startTime+' – '+endTime+' · '+detail
     });
   }
-  // Detect uncovered portions even when one long speech interval spans many cues.
-  for (const v of vad) {
-    let cursor = Math.max(0,v.startMs);
-    const end = Math.min(Math.round(durationSec*1000),v.endMs);
-    const gap = (until:number) => {
-      if (until-cursor<800) return;
-      const line = speech.find(s=>overlap(s,{startMs:cursor,endMs:until})>=400);
-      findings.push({at:cursor,message:'Possible missing speech · '+formatMsToSrtTime(until)+
-        (line ? ' · ASR candidate '+line.text : ' · verify by ear')});
-    };
-    for (const c of cues) {
-      if (cursor>=end || c.startMs>=end) break;
-      if (c.endMs<=cursor) continue;
-      gap(c.startMs);
-      cursor = Math.max(cursor,c.endMs);
-    }
-    gap(end);
-  }
-  return {cues:proposed,changes,findings:findings.sort((a,b)=>a.at-b.at),matched,hasVad:!!vad.length};
+  const pending=gaps.filter(g=>!reviewed.includes(gapId(g))).map(g=>{
+    const fits=(s:Span & {text:string})=>s.startMs>=g.startMs-100 && s.endMs<=g.endMs+100 &&
+      overlap(s,g)>=Math.min(200,g.endMs-g.startMs) && /\p{Script=Han}/u.test(s.text);
+    const ocr=timeline.hardsubSegments?.find(fits)?.text;
+    const asr=speech.find(fits)?.text;
+    const candidate=ocr || asr || '';
+    findings.push({at:g.startMs,message:'Possible missing speech · '+formatMsToSrtTime(g.endMs)+
+      (candidate ? ' · '+candidate : ' · verify by ear')});
+    return {...g,id:gapId(g),candidate,ocr,asr};
+  });
+  const metrics={...coverage,early,late,within,duplicates,
+    meanDrift:matched ? Math.round(drift/(2*matched)) : null};
+  return {cues:proposed,gaps:pending,metrics,changes,findings:findings.sort((a,b)=>a.at-b.at),matched,hasVad:!!vad.length};
 }

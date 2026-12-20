@@ -39,15 +39,28 @@ export function followScroll(x: number, left: number, width: number, total: numb
   return Math.max(0, Math.min(max, x - width * 0.32));
 }
 
-export function cueAtTime(cues: CueWindow[], ms: number) {
-  let lo = 0, hi = cues.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (cues[mid].startMs <= ms) lo = mid + 1;
-    else hi = mid;
-  }
-  const index = lo - 1;
-  return index >= 0 && ms < cues[index].endMs ? index : null;
+// Search from the last start time back to the last possible overlapping cue.
+export function buildCueIndex(cues: CueWindow[]) {
+  const rows = cues.map(({startMs,endMs},index)=>({startMs,endMs,index}))
+    .sort((a,b)=>a.startMs-b.startMs);
+  let end = -Infinity;
+  const maxEnds = rows.map(row => end=Math.max(end,row.endMs));
+  return (ms:number) => {
+    let lo=0, hi=rows.length;
+    while (lo<hi) {
+      const mid=(lo+hi)>>>1;
+      if (rows[mid].startMs<=ms) lo=mid+1;
+      else hi=mid;
+    }
+    const active:number[]=[];
+    for (let i=lo-1;i>=0 && maxEnds[i]>ms;i--)
+      if (ms<rows[i].endMs) active.push(rows[i].index);
+    return active.reverse();
+  };
+}
+
+export function cueAtTime(cues: CueWindow[], ms:number) {
+  return buildCueIndex(cues)(ms).at(-1) ?? null;
 }
 
 // Match captions to the presentation timestamp of the decoded video frame.

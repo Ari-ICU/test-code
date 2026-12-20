@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { dragWindow, TimingAction } from '../src/components/studio/timelineTiming';
+import { buildCueIndex, dragWindow, TimingAction } from '../src/components/studio/timelineTiming';
 import { StudioCue } from '../src/components/studio/types';
 
 const cues = [
@@ -62,3 +62,10 @@ stop();
 render(2);
 assert.deepEqual(shown,[0,null,1]);
 assert.equal(cancelled,7);
+
+const lookup = buildCueIndex([{startMs:400,endMs:600},{startMs:0,endMs:1000},{startMs:600,endMs:800}]);
+assert.deepEqual(lookup(400),[1,0]);
+assert.deepEqual(lookup(600),[1,2]);
+assert.deepEqual(lookup(999),[1]);
+assert.deepEqual(lookup(1000),[]);
+assert.deepEqual(lookup(0),[1]);

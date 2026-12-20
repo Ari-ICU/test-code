@@ -1,3 +1,5 @@
+import {captureTimeline,timelineErrors,speechCoverage,gapId} from '../engine/masterTimeline';
+import {formatMsToSrtTime} from '../engine/subtitleParser';
 import {speechSync} from '../engine/speechSync';
 import {extractVoiceTimeline} from '../engine/whisperAligner';
 import { createRelease, verifyText } from '../localization/release';
@@ -40,7 +42,7 @@ const {
   getTranslationStyleGuide,
   translateSubtitleCuesViaBrowser,
   polishSubtitlesViaBrowser,
-  processVideoTranslationJob, probeVideoFile,
+  processVideoTranslationJob, probeVideoFile, cleanVisibleSegments,
   muxSubtitlesIntoVideo,
   burnSubtitlesIntoVideo
 } = require('../engine/videoPipeline');
@@ -238,11 +240,14 @@ export class TranslationService {
       if (prevCues.length) this.checkpoints.backup(job);
       this.bindSeries(job,params);
       this.invalidateOutputs(job);
+      const prevById = new Map<number,any>(prevCues.map((c,i)=>[getStableCueId(c,i+1),c]));
       const preserveSourceText = prevCues.length === normalizedCues.length;
       job.cues = normalizedCues.map((c: any, i: number) => ({
         ...c,
-        text: preserveSourceText && prevCues[i]?.text ? prevCues[i].text : c.text
+        text: (preserveSourceText && prevById.get(getStableCueId(c,i+1))?.text) || c.text
       }));
+      job.masterTimeline = captureTimeline(job.cues);
+      job.reviewedGaps = [];
       job.cuesVersion = (job.cuesVersion || 0) + 1;
       job.exportState = undefined;
       job.status = 'completed';
@@ -337,6 +342,7 @@ export class TranslationService {
       percent: 100,
       message: `Loaded ${normalizedCues.length} subtitles from ${path.basename(params.srtPath || srtFileName)} — ready to export!`,
       cues: normalizedCues,
+      masterTimeline:captureTimeline(normalizedCues),
       cuesVersion: 1,
       episodeGlossary,
       outputs: {
@@ -592,6 +598,7 @@ export class TranslationService {
         if (!result.cues?.length) throw new Error('No dialogue was extracted. Check the source track and recognition settings.');
         job.cues = result.cues;
         job.modeUsed = result.mode;
+        job.syncEvidence = {durationSec:result.durationSec,vad:result.vadSegments || []};
         job.workDir = result.workDir;
       } else {
         const rawContent = fs.readFileSync(job.filePath, 'utf8');
@@ -628,6 +635,7 @@ export class TranslationService {
       }
 
       signal.throwIfAborted();
+      job.masterTimeline = captureTimeline(job.cues);
       job.qualityReport = runFullQualityControl(job.cues, {
         targetLanguage: job.targetLanguage || 'km',
         episodeGlossary: job.episodeGlossary || ''
@@ -795,6 +803,9 @@ export class TranslationService {
       allowIdChanges: options.allowIdChanges
     });
 
+    if (job.masterTimeline && actor !== 'human' && !options.allowTimestampChanges &&
+        JSON.stringify(captureTimeline(cues)) !== JSON.stringify(job.masterTimeline))
+      throw new ConflictException('Subtitle IDs or timestamps changed during translation');
     const existingById = new Map<number, any>();
     for (let i = 0; i < existingCues.length; i++) {
       const ex = existingCues[i];
@@ -919,6 +930,9 @@ export class TranslationService {
       return baseCue;
     });
 
+    const preview=this.syncPreviews.get(job);
+    if (preview?.evidence.vad.length) job.syncEvidence=preview.evidence;
+    if (actor === 'human' || options.allowTimestampChanges) job.masterTimeline = captureTimeline(job.cues);
     if (options.revision !== undefined) {
       job.lastClientRevision = options.revision;
     }
@@ -962,7 +976,8 @@ export class TranslationService {
       cues.splice(last.position, 0, last.cue);
     }
     cues.forEach((cue, i) => { cue.displayOrder = i + 1; });
-    const next = { ...job, cues, cuesVersion: version + 1, qualityReport: null };
+    const next = { ...job, cues, masterTimeline:captureTimeline(cues),
+      highestCueId:Math.max(job.highestCueId || 0,cueId), cuesVersion: version + 1, qualityReport: null };
     this.invalidateOutputs(next);
     if (next.outputs?.srtPath) {
       atomicWrite(next.outputs.srtPath, formatCuesToSrt(cues, {useTranslated:true,bilingual:false,stableIds:true}));
@@ -1031,6 +1046,64 @@ export class TranslationService {
     }
   }
 
+  private readonly syncPreviews = new WeakMap<object,{version:number;evidence:any}>();
+
+  async resolveSpeechGap(id:string, input:any) {
+    const job = this.activeJobs.get(id);
+    const preview = job && this.syncPreviews.get(job);
+    const check = () => {
+      if (!job || job !== this.activeJobs.get(id) || job.archived || job.status !== 'completed' ||
+          job.phase === 'polishing_khmer' || this.reviewing?.(id) || !preview ||
+          preview.version !== job.cuesVersion || input?.version !== job.cuesVersion ||
+          this.syncPreviews.get(job) !== preview || (job.sourceVersion && sourceVersion(job.filePath)!==job.sourceVersion))
+        throw new ConflictException('Run Sync Subtitles again on the latest draft');
+    };
+    check();
+    const {durationSec,vad} = preview.evidence;
+    const gap = speechCoverage(job.cues,vad,durationSec).gaps.find(g=>gapId(g)===input.id);
+    if (!gap || job.reviewedGaps?.includes(input.id)) throw new BadRequestException('Unknown speech gap');
+    const {startMs,endMs} = gap;
+    if (input.action === 'scan') {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(),'studio-scan-'));
+      const clip = path.join(temp,'speech.mp4');
+      const from = Math.max(0,startMs-1000);
+      const until = Math.min(endMs,startMs+12000);
+      try {
+        await execFileAsync('ffmpeg',['-v','error','-ss',String(from/1000),'-i',job.filePath,
+          '-t',String((until+1000-from)/1000),'-map','0:v:0','-map','0:a:0','-c:v','libx264',
+          '-preset','ultrafast','-c:a','aac',clip],{timeout:60000});
+        const result = await extractVoiceTimeline(clip,temp,{sourceLanguage:'zh',gapReview:true});
+        check();
+        if (!result) throw new BadRequestException('Speech recognition unavailable');
+        const read = (segments:any[]=[]) => segments.filter(s=>{
+          const mid=from+(s.startMs+s.endMs)/2;
+          return mid>=startMs && mid<until && /\p{Script=Han}/u.test(s.text);
+        }).map(s=>s.text).join(' ');
+        return {ocr:read(cleanVisibleSegments(result.hardsubSegments,result.vadSegments)),asr:read(result.cues)};
+      } finally {
+        fs.rmSync(temp,{recursive:true,force:true});
+      }
+    }
+    const cues = [...job.cues];
+    if (input.action === 'insert') {
+      const text = typeof input.text==='string' ? input.text.trim() : '';
+      const translatedText = typeof input.translation==='string' ? input.translation.trim() : '';
+      const end = input.endMs ?? endMs;
+      if (!text || !Number.isInteger(end) || end>endMs || end-startMs<250 || end-startMs>12000)
+        throw new BadRequestException('Enter dialogue and choose a duration of 250–12000 ms within the gap');
+      const index = cues.reduce((max,c)=>Math.max(max,getStableCueId(c)),job.highestCueId || 0)+1;
+      cues.push({index,originalId:index,subtitleId:index,text,translatedText,startMs,endMs:end,
+        startTime:formatMsToSrtTime(startMs),endTime:formatMsToSrtTime(end)});
+      cues.sort((a,b)=>a.startMs-b.startMs);
+    } else if (input.action !== 'dismiss') throw new BadRequestException('Unknown speech review action');
+    assertValidSubtitleCuesUpdate(cues,{actor:'system',allowIdChanges:true});
+    this.checkpoints.backup(job);
+    job.syncEvidence = preview.evidence;
+    if (input.action==='dismiss') job.reviewedGaps = [...(job.reviewedGaps || []),input.id];
+    this.updateCues(id,cues,{actor:'system',allowTimestampChanges:true,allowIdChanges:true});
+    return {cues:job.cues,cuesVersion:job.cuesVersion};
+  }
+
   async alignJobWithVoice(jobId: string, force = false) {
     const job = this.activeJobs.get(jobId);
     if (!job || job.inputType !== 'video' || !job.filePath) {
@@ -1052,7 +1125,12 @@ export class TranslationService {
       throw new BadRequestException('Cannot verify media duration');
     if (this.activeJobs.get(jobId)!==job || version!==job.cuesVersion || this.reviewing?.(jobId))
       throw new ConflictException('Subtitles changed. Run alignment again.');
-    return {ok:true,count:job.cues.length,version,...speechSync(job.cues,timeline,source.durationSec)};
+    if (!timeline.vadSegments?.length && job.syncEvidence?.vad?.length)
+      timeline.vadSegments=job.syncEvidence.vad;
+    const evidence = {durationSec:source.durationSec,vad:timeline.vadSegments || []};
+    timeline.hardsubSegments = cleanVisibleSegments(timeline.hardsubSegments,evidence.vad);
+    this.syncPreviews.set(job,{version,evidence});
+    return {ok:true,count:job.cues.length,version,...speechSync(job.cues,timeline,source.durationSec,job.reviewedGaps)};
   }
 
   async profileJobCharacterVoices(jobId: string) {
@@ -1093,6 +1171,12 @@ export class TranslationService {
     return this.checkpoints.reviewedDraft(id, version);
   }
 
+  private syncErrors(job:any) {
+    const preview=this.syncPreviews.get(job);
+    const syncEvidence=preview?.evidence.vad.length ? preview.evidence : job.syncEvidence;
+    return timelineErrors({...job,syncEvidence});
+  }
+
   public evaluateJobExportSafety(jobId: string): { report: any; exportGate: ExportSafetyEvaluation } {
     const job = this.activeJobs.get(jobId);
     if (!job || !Array.isArray(job.cues)) {
@@ -1107,6 +1191,7 @@ export class TranslationService {
     });
     const workforceState = this.getWorkforceStateForJob(jobId);
     const exportGate = evaluateExportSafety({ qualityReport: report, workforceState });
+    exportGate.blockingReasons.push(...this.syncErrors(job));
     if (job.status === 'running' || this.reviewing?.(jobId)) exportGate.blockingReasons.push('Processing is still active');
     if (job.sourceVersion && job.status !== 'completed') exportGate.blockingReasons.push('Finish translation before release');
     if (job.seriesId && this.library.get(job.seriesId).version !== job.glossaryVersion)
@@ -1280,6 +1365,8 @@ export class TranslationService {
       qualityReport: report,
       workforceState: this.getWorkforceStateForJob(jobId)
     });
+    exportGate.blockingReasons.push(...this.syncErrors(job));
+    exportGate.allowed = !exportGate.blockingReasons.length;
     job.qualityReport = report;
     this.wsHub.addLog(
       'system',

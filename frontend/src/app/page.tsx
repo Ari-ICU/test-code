@@ -2,7 +2,8 @@
 
 import './workspace.css';
 import { ReelPreview } from '@/components/studio/ReelPreview';
-import { cueAtTime, followVideoFrames } from '@/components/studio/timelineTiming';
+import {SyncDashboard, type SyncReport} from '@/components/studio/SyncDashboard';
+import { buildCueIndex, followVideoFrames } from '@/components/studio/timelineTiming';
 import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -313,12 +314,7 @@ export default function DashboardPage() {
   const reportResult = (title: string, message: string, variant: Tone = 'info') =>
     reportStatus([title, message].filter(Boolean).join(' · '), variant);
 
-  type SyncReport = {
-    findings: {at:number;message:string}[];
-    changes: {index:number;at:number;message:string}[];
-    matched:number;
-    hasVad:boolean;
-  };
+  const refreshSync = useRef(false);
   const [timingReview, setTimingReview] = useState<{
     jobId: string; changes: string[]; report?:SyncReport; resolve: (apply: boolean) => void;
   } | null>(null);
@@ -479,23 +475,24 @@ export default function DashboardPage() {
   const activeIdxRef = useRef<number | null>(null);
   const stopFrames = useRef<(() => void) | null>(null);
 
-  useEffect(() => { cuesRef.current = currentJob?.cues || []; }, [currentJob?.cues]);
+  const lookup = useRef(buildCueIndex([]));
+  const visibleKey = useRef('');
+  const [visible,setVisible] = useState<number[]>([]);
+  useEffect(() => {
+    cuesRef.current = currentJob?.cues || [];
+    lookup.current = buildCueIndex(cuesRef.current as StudioCue[]);
+  }, [currentJob?.cues]);
 
-  // One sync tick: update the active subtitle cue
   const syncTick = (frameSeconds?:number) => {
     const v = videoRef.current;
     if (!v) return;
-    const list = cuesRef.current;
-    if (list.length === 0) {
-      if (activeIdxRef.current !== null) {
-        activeIdxRef.current = null;
-        setActiveCueIndex(null);
-      }
-      return;
+    const indices = lookup.current((frameSeconds ?? v.currentTime)*1000);
+    const key = indices.join(',');
+    if (key!==visibleKey.current) {
+      visibleKey.current=key;
+      setVisible(indices);
     }
-
-    const nowMs = (frameSeconds ?? v.currentTime) * 1000;
-    const idx = cueAtTime(list as StudioCue[], nowMs);
+    const idx = indices.at(-1) ?? null;
     if (idx !== activeIdxRef.current) {
       activeIdxRef.current = idx;
       setActiveCueIndex(idx);
@@ -1876,25 +1873,30 @@ export default function DashboardPage() {
     activeIdxRef.current = -2 as any;
     try {
       await autosaveRef.current?.flush();
-      const data = await jobsService.alignVoice<SyncReport & {cues: SubtitleCue[];version:number}>(
-        currentJob.id,
-        { force: false }
-      );
-      if (Array.isArray(data.cues) && data.cues.length > 0) {
-        if (selectedJobId.current !== currentJob.id) return;
-        if (!data.changes) throw new Error('Restart the backend after active jobs finish to enable the sync report.');
-        if (!await reviewTiming(currentJob.id, data.changes.map(c=>c.message), data)) return;
-        if (!data.changes.length || selectedJobId.current !== currentJob.id) return;
-        await autosaveRef.current?.flush();
-        const saved = await apiRequest<{cuesVersion:number}>('/api/jobs/'+currentJob.id+'/update-cues',
-          {method:'POST',body:{cues:data.cues,version:data.version}});
-        if (selectedJobId.current !== currentJob.id) return;
-        cuesRef.current = data.cues;
-        setCurrentJob(prev => prev?.id === currentJob.id ? {...prev,cues:data.cues,cuesVersion:saved.cuesVersion} : prev);
-        setTimingOffsetMs(0);
-        syncTick();
-        reportStatus(`Synchronized ${data.changes.length} subtitle lines!`, 'success');
-      }
+      do {
+        refreshSync.current = false;
+        const data = await jobsService.alignVoice<SyncReport & {cues: SubtitleCue[];version:number}>(
+          currentJob.id,
+          { force: false }
+        );
+        if (Array.isArray(data.cues) && data.cues.length > 0) {
+          if (selectedJobId.current !== currentJob.id) return;
+          if (!data.changes) throw new Error('Restart the backend after active jobs finish to enable the sync report.');
+          const apply = await reviewTiming(currentJob.id, data.changes.map(c=>c.message), data);
+          if (refreshSync.current && selectedJobId.current===currentJob.id) continue;
+          if (!apply) return;
+          if (!data.changes.length || selectedJobId.current !== currentJob.id) return;
+          await autosaveRef.current?.flush();
+          const saved = await apiRequest<{cuesVersion:number}>('/api/jobs/'+currentJob.id+'/update-cues',
+            {method:'POST',body:{cues:data.cues,version:data.version}});
+          if (selectedJobId.current !== currentJob.id) return;
+          cuesRef.current = data.cues;
+          setCurrentJob(prev => prev?.id === currentJob.id ? {...prev,cues:data.cues,cuesVersion:saved.cuesVersion} : prev);
+          setTimingOffsetMs(0);
+          syncTick();
+          reportStatus(`Synchronized ${data.changes.length} subtitle lines!`, 'success');
+        }
+      } while (refreshSync.current);
     } catch (err: any) {
       reportResult('Sync Timing Failed', err.message || 'Could not synchronize subtitle timing.', 'error');
     } finally {
@@ -2019,9 +2021,6 @@ export default function DashboardPage() {
     }
   };
 
-  const activeSubtitle =
-    activeCueIndex !== null && currentJob?.cues ? currentJob.cues[activeCueIndex] : null;
-
   const cues = currentJob?.cues || [];
   const isReady = browserStatus.status === 'ready' || browserStatus.status === 'busy';
   const jobRunning = currentJob?.status === 'running' || currentJob?.status === 'starting';
@@ -2061,19 +2060,6 @@ export default function DashboardPage() {
     emotion: (c as any).emotion,
     voiceProfile: (c as any).voiceProfile
   }));
-
-  const activeStudioCue: StudioCue | null =
-    activeSubtitle
-      ? {
-          index: activeSubtitle.index ?? 1,
-          startTime: activeSubtitle.startTime || formatMsToSrtShort(activeSubtitle.startMs ?? 0),
-          endTime: activeSubtitle.endTime || formatMsToSrtShort(activeSubtitle.endMs ?? 400),
-          startMs: activeSubtitle.startMs ?? 0,
-          endMs: activeSubtitle.endMs ?? 400,
-          text: activeSubtitle.text || '',
-          translatedText: activeSubtitle.translatedText || ''
-        }
-      : null;
 
   return (
     <div className="studio-shell min-h-screen lg:h-screen bg-[#121316] text-zinc-100 flex flex-col font-sans lg:overflow-hidden">
@@ -2237,9 +2223,18 @@ export default function DashboardPage() {
         </section>
       )}
       {timingReview && (
-        <section className="studio-decision">
+        <section className="studio-decision max-h-[45vh] overflow-y-auto">
           <div className="flex-1 min-w-0">
             {timingReview.report && <>
+              {timingReview.report.metrics && <SyncDashboard key={timingReview.report.version}
+                report={timingReview.report} jobId={timingReview.jobId} seek={handleSeekVideo}
+                onSaved={(result)=>{
+                  if (selectedJobId.current!==timingReview.jobId) return;
+                  setCurrentJob(prev=>prev?.id===timingReview.jobId ? {...prev,...result} : prev);
+                  refreshSync.current=true;
+                  timingReview.resolve(false);
+                  setTimingReview(null);
+                }}/>}
               <strong>Speech sync · {timingReview.report.matched} matched with word timing · {timingReview.report.findings.length} checks</strong>
               {!timingReview.report.hasVad && <p>No VAD evidence available. Check the audio manually.</p>}
               <ul className="max-h-32 overflow-y-auto text-xs text-zinc-300">
@@ -2670,7 +2665,7 @@ export default function DashboardPage() {
               isPlaying={isVideoPlaying}
               currentTimeSec={currentTimeSec}
               durationSec={videoDurationSec}
-              activeSubtitle={activeStudioCue}
+              activeSubtitles={visible.map(i=>normalizedStudioCues[i]).filter(Boolean)}
               namesOnly={pinyinMode === 'names'}
               study={{ cast, cues: currentJob?.cues, glossary: currentJob?.episodeGlossary }}
               showPinyin={showPinyin}

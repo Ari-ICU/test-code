@@ -94,3 +94,20 @@ const nameView = renderToStaticMarkup(<StudioVideoPlayer videoRef={{current:null
   onToggleBilingual={noop} onTimeUpdate={noop} onSeeked={noop} onPlay={noop} onPause={noop} onLoadedMetadata={noop} onSeek={noop}/>);
 assert.doesNotMatch(nameView,/xiān jiè/);
 assert.match(nameView,/អានឈ្មោះ/);
+
+import {SyncDashboard} from '../src/components/studio/SyncDashboard';
+const simultaneous=renderToStaticMarkup(
+  <StudioVideoPlayer videoRef={{current:null}} hasVideo isPlaying={false} currentTimeSec={0} durationSec={2}
+    activeSubtitles={[cue,{...cue,index:2,text:'你好',translatedText:'សួស្តី'}]}
+    showPinyin showBilingualOverlay onToggleBilingual={noop} onTimeUpdate={noop} onSeeked={noop}
+    onPlay={noop} onPause={noop} onLoadedMetadata={noop} onSeek={noop}/>
+);
+assert.match(simultaneous,/ពិភពអមតៈ.*仙界.*សួស្តី.*你好/);
+const reportPanel=renderToStaticMarkup(<SyncDashboard jobId="test" seek={noop} onSaved={noop}
+  report={{version:1,changes:[],findings:[],matched:0,hasVad:true,
+    gaps:[{id:'300-800',startMs:300,endMs:800,candidate:'仙界'}],
+    metrics:{spoken:3,translated:2,missing:[17],coverage:75,within:0,early:0,late:0,duplicates:0,meanDrift:null}}}/>);
+assert.match(reportPanel,/Speech covered 75%/);
+assert.match(reportPanel,/Missing translations · 17/);
+assert.match(reportPanel,/xiān jiè/);
+assert.match(reportPanel,/Mean absolute drift —/);

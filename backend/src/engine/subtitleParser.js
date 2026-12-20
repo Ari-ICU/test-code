@@ -374,11 +374,21 @@ function parseBatchTranslationResponse(responseText, batchCues, options = {}) {
   let match;
   let bracketMatches = 0;
   const expected = i => resolveStableSubtitleId(batchCues[i] || {},i+1);
+  // Partial replies may omit IDs, but never invent, duplicate or reorder them.
+  const positions = options.allowGaps ? new Map(batchCues.map((_,i)=>[expected(i),i])) : null;
+  let lastPosition = -1;
+  const accept = (id,i) => {
+    if (!positions) return i<batchCues.length && expected(i)===id;
+    const pos = positions.get(id);
+    if (pos===undefined || pos<=lastPosition) return false;
+    lastPosition=pos;
+    return true;
+  };
   while ((match = bracketRegex.exec(cleaned)) !== null) {
     const id = parseInt(match[1], 10);
     const trans = stripLeadingBatchId(match[2]);
+    if (options.strict && (!accept(id,bracketMatches) || String(id)!==match[1])) return {};
     if (!isNaN(id) && trans) {
-      if (options.strict && (resultMap[id] || id!==expected(bracketMatches))) return {};
       resultMap[id] = trans;
       bracketMatches++;
     }
@@ -396,7 +406,7 @@ function parseBatchTranslationResponse(responseText, batchCues, options = {}) {
       if (Array.isArray(parsed)) {
         for (const [position,item] of parsed.entries()) {
           const id = parseInt(item.id ?? item.index, 10);
-          if(options.strict && (id!==expected(position) || String(id)!==String(item.id??item.index)))return {};
+          if(options.strict && (!accept(id,position) || String(id)!==String(item.id??item.index)))return {};
           const text = stripLeadingBatchId(item.translation ?? item.translatedText ?? item.text ?? '');
           if (!isNaN(id) && text) {
             if (options.strict && resultMap[id]) return {};

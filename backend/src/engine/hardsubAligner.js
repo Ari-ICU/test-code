@@ -340,14 +340,14 @@ function charLcsStats(target, candidateJoined) {
  * Scans a video for burnt-in hardsubs, splits consecutive zero-gap transitions, OCRs each plateau
  * using native macOS Vision, and returns frame-accurate hardsub segments { startMs, endMs, text }.
  */
-async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLanguage = 'auto') {
+async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLanguage = 'auto', gapReview = false) {
   const ocrBin = ensureHardsubOcrBinary();
   if (!ocrBin) return { hasHardsubs: false, segments: [] };
   const langArg = `--langs=${mapSourceLangToVisionLocales(sourceLanguage).join(',')}`;
 
   const info = probeVideoStream(mediaPath);
   const durationSec = info?.durationSec || durationHintSec || 0;
-  if (!info || durationSec < 5) return { hasHardsubs: false, segments: [] };
+  if (!info || durationSec < (gapReview ? 0.2 : 5)) return { hasHardsubs: false, segments: [] };
 
   const stripW = 720;
   const stripH = 104;
@@ -451,7 +451,8 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
       bufs[wi] = null; // Free slice buffer immediately
     }
 
-    if (rawSegments.length < 8) {
+    // A human-requested rescan can contain just one subtitle.
+    if (rawSegments.length < (gapReview ? 1 : 8)) {
       console.log(`[HARDSUB] Only ${rawSegments.length} visual plateaus detected; treating video as clean (no hardsubs).`);
       return { hasHardsubs: false, segments: [] };
     }
@@ -534,7 +535,7 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
         `${rawSegments.length} visual plateaus -> ${ocrSegments.length} text-verified hardsubs`
     );
 
-    if (ocrSegments.length < 12) {
+    if (ocrSegments.length < (gapReview ? 1 : 12)) {
       return { hasHardsubs: false, segments: [] };
     }
     return { hasHardsubs: true, segments: ocrSegments };

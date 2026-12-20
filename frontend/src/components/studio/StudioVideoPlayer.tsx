@@ -27,6 +27,7 @@ interface StudioVideoPlayerProps {
   currentTimeSec: number;
   durationSec: number;
   activeSubtitle?: StudioCue | null;
+  activeSubtitles?: StudioCue[];
   study?: StudyData;
   namesOnly?: boolean;
   showPinyin: boolean;
@@ -49,7 +50,8 @@ export function StudioVideoPlayer({
   isPlaying,
   currentTimeSec,
   durationSec,
-  activeSubtitle: rawSubtitle,
+  activeSubtitle,
+  activeSubtitles = activeSubtitle ? [activeSubtitle] : [],
   study,
   namesOnly,
   showPinyin,
@@ -62,10 +64,8 @@ export function StudioVideoPlayer({
   onLoadedMetadata,
   onSeek
 }: StudioVideoPlayerProps) {
-  const activeSubtitle = studyCue(rawSubtitle);
   const [selecting,setSelecting] = useState(false);
   const closeReader = React.useCallback(()=>setSelecting(false),[]);
-  const reading = showPinyin && !namesOnly && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
@@ -152,25 +152,31 @@ export function StudioVideoPlayer({
             {selecting && <NameReader videoRef={videoRef} data={study || {}} close={closeReader}/>}
             {study && <StudyCards videoRef={videoRef} source={src || ''} data={study} namesOnly={namesOnly} enabled={showPinyin && !selecting}/>}
             {/* Readable Khmer Subtitle Overlay */}
-            {!selecting && activeSubtitle && (
+            {!selecting && activeSubtitles.length>0 && (
               <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">
                 <div className="inline-block bg-black/85 px-4 py-1.5 rounded-md border border-white/10 max-w-3xl shadow-lg">
-                  <div className="font-khmer text-white font-medium text-base sm:text-lg lg:text-xl leading-[1.7]">
-                    {activeSubtitle.translatedText || activeSubtitle.text}
-                  </div>
-                  {showBilingualOverlay &&
-                    activeSubtitle.text &&
-                    activeSubtitle.translatedText &&
-                    activeSubtitle.text !== activeSubtitle.translatedText && (
-                      <div className="text-zinc-300 text-xs sm:text-sm font-sans mt-0.5 leading-snug">
-                        {activeSubtitle.text}
+                  {activeSubtitles.map(raw=>{
+                    const activeSubtitle = studyCue(raw);
+                    const reading = showPinyin && !namesOnly && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
+                    return <div key={raw.index} className="whitespace-pre-line">
+                      <div className="font-khmer text-white font-medium text-base sm:text-lg lg:text-xl leading-[1.7]">
+                        {activeSubtitle.translatedText || activeSubtitle.text}
                       </div>
-                    )}
-                  {reading && (
-                    <div lang="zh-Latn-pinyin" className="mt-1 text-amber-200 text-sm sm:text-base leading-snug break-words">
-                      {reading}
-                    </div>
-                  )}
+                      {showBilingualOverlay &&
+                        activeSubtitle.text &&
+                        activeSubtitle.translatedText &&
+                        activeSubtitle.text !== activeSubtitle.translatedText && (
+                          <div className="text-zinc-300 text-xs sm:text-sm font-sans mt-0.5 leading-snug">
+                            {activeSubtitle.text}
+                          </div>
+                        )}
+                      {reading && (
+                        <div lang="zh-Latn-pinyin" className="mt-1 text-amber-200 text-sm sm:text-base leading-snug break-words">
+                          {reading}
+                        </div>
+                      )}
+                    </div>;
+                  })}
                 </div>
               </div>
             )}

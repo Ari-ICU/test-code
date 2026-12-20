@@ -3405,7 +3405,6 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             this.persistJobState(state);
 
             if (!allAlreadyTranslated) {
-              const assertCurrent = this.batchGuard(job,batch);
               const batchModel = assignedWorker?.actualModel || translatorModel;
               if (!assignedWorker) {
                 const switchCheck = await this.switchAndVerifyModel('gemini_translator', batchModel, exec);
@@ -3419,103 +3418,118 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const editable = slice.flatMap((cue,i)=>cue.humanApproved || cue.locked || (retryIndices && cue.translatedText?.trim()) ? [] :
                 [{cue,id:getStableCueId(cue,batch.startCueIndex+i+1),i}]);
               if (!editable.length) throw new Error('Protected subtitles need human attention');
-              const ids = editable.map(entry=>entry.id);
-              const numberedLines = editable.map(({cue,id}) => `[${id}] ${cue.text || ''}`).join('\n');
+              const translateRows = async (rows:typeof editable, pass:number):Promise<void> => {
+                const assertCurrent = this.batchGuard(job,batch);
+                const ids = rows.map(entry=>entry.id);
+                const numberedLines = rows.map(({cue,id}) => `[${id}] ${cue.text || ''}`).join('\n');
 
-              const prompt =
-                `You are a professional Chinese-to-Khmer translator.\n` +
-                JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
-                (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
-                `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms.\n` +
-                (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
-                sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
-                `Lines to translate:\n${numberedLines}\n` +
-                `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
+                const prompt =
+                  `You are a professional Chinese-to-Khmer translator.\n` +
+                  JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
+                  (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
+                  `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms.\n` +
+                  (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
+                  sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
+                  `Lines to translate:\n${numberedLines}\n` +
+                  `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
 
-              // Reroute only before enqueue. A timeout or lost reply may mean
-              // the original provider already received the prompt.
-              const eligible = assignedWorker && activeWorkers
-                ? this.browserService.getReadyWorkers().filter(w => w.provider !== 'chatgpt' &&
-                  activeWorkers.some(a=>a.accountId === w.id) && (batchModel === 'auto' ||
-                  w.availableModels?.includes(batchModel))) : [];
-              const alternate = assignedWorker && !eligible.some(w=>w.id===assignedWorker.accountId)
-                ? eligible.find(w => w.id !== assignedWorker.accountId && !this.browserService.isAccountBusy(w.id))
-                : undefined;
-              if (alternate) this.addWorkflowWarning(state, 'Switched translator before sending batch ' + (batch.batchIndex + 1));
-              // V5.2 duplicate prompt protection + smart retry with account failover.
-              // The stable per-batch key is persisted with the checkpoint, so a
-              // resumed run can never double-submit a batch that already ran.
-              const promptOptions: any = {
-                signal: controller.signal,
-                timeoutMs: 420000,
-                newChat: true,
-                model: batchModel,
-                idempotencyKey: batch.translationKey,
-                allowRetry: Boolean(options.retryOnlyFailed),
-                ...(assignedWorker ? { accountId: alternate?.id || assignedWorker.accountId } : {}),
-                statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-              };
-              let rawReply = '';
-              let lastPromptErr: any = null;
-              let failoverAccountId: string | null = null;
-              for (let attempt = 1; attempt <= 2; attempt++) {
-                try {
-                  rawReply = await exec.enqueuePrompt(prompt, attempt === 1 ? promptOptions : {
-                    ...promptOptions,
-                    newChat: true,
-                    allowRetry: true,
-                    ...(failoverAccountId ? { accountId: failoverAccountId } : {}),
-                    statusLabel: `${promptOptions.statusLabel} (Safe retry)`
-                  });
-                  lastPromptErr = null;
-                  break;
-                } catch (promptErr: any) {
-                  lastPromptErr = promptErr;
-                  if (controller.signal.aborted || this.cancelledJobs.has(jobId)) throw promptErr;
-                  const errMsg = String(promptErr?.message || '').toLowerCase();
-                  const alreadySubmitted =
-                    Boolean(promptErr?.promptSubmitted) || errMsg.includes('timed out') || errMsg.includes('duplicate');
-                  const requiresManual =
-                    /disconnect|closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|captcha|login_required|sign-in|sign in|rate\s*limit|quota/i.test(
-                      errMsg
-                    );
-                  const preSubmissionTransient =
-                    errMsg.includes('encountered an error') ||
-                    errMsg.includes('encountering an error') ||
-                    errMsg.includes('try again') ||
-                    errMsg.includes('remained unsent') ||
-                    errMsg.includes('no ready') ||
-                    errMsg.includes('unavailable or in cooldown');
-                  if (!preSubmissionTransient || alreadySubmitted || requiresManual || attempt >= 2) throw promptErr;
-                  // Fail over to another ready Gemini account before resubmitting.
-                  if (!options.executorOverride && typeof this.browserService.getReadyWorkers === 'function') {
-                    const readyAlternate = this.browserService.getReadyWorkers().find(w =>
-                      w.provider !== 'chatgpt' &&
-                      w.id !== promptOptions.accountId &&
-                      (batchModel === 'auto' || !w.availableModels || w.availableModels.includes(batchModel)) &&
-                      !this.browserService.isAccountBusy(w.id));
-                    if (readyAlternate) failoverAccountId = readyAlternate.id;
+                // Reroute only before enqueue. A timeout or lost reply may mean
+                // the original provider already received the prompt.
+                const eligible = assignedWorker && activeWorkers
+                  ? this.browserService.getReadyWorkers().filter(w => w.provider !== 'chatgpt' &&
+                    activeWorkers.some(a=>a.accountId === w.id) && (batchModel === 'auto' ||
+                    w.availableModels?.includes(batchModel))) : [];
+                const alternate = assignedWorker && !eligible.some(w=>w.id===assignedWorker.accountId)
+                  ? eligible.find(w => w.id !== assignedWorker.accountId && !this.browserService.isAccountBusy(w.id))
+                  : undefined;
+                if (alternate) this.addWorkflowWarning(state, 'Switched translator before sending batch ' + (batch.batchIndex + 1));
+                // V5.2 duplicate prompt protection + smart retry with account failover.
+                // The stable per-batch key is persisted with the checkpoint, so a
+                // resumed run can never double-submit a batch that already ran.
+                const promptOptions: any = {
+                  signal: controller.signal,
+                  timeoutMs: 420000,
+                  newChat: true,
+                  model: batchModel,
+                  idempotencyKey: pass ? batch.translationKey + ':missing:' + ids.join('-') : batch.translationKey,
+                  allowRetry: Boolean(options.retryOnlyFailed),
+                  ...(assignedWorker ? { accountId: alternate?.id || assignedWorker.accountId } : {}),
+                  statusLabel: `${assignedWorker?.workerName || 'Translator'} Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+                };
+                let rawReply = '';
+                let lastPromptErr: any = null;
+                let failoverAccountId: string | null = null;
+                for (let attempt = 1; attempt <= 2; attempt++) {
+                  try {
+                    rawReply = await exec.enqueuePrompt(prompt, attempt === 1 ? promptOptions : {
+                      ...promptOptions,
+                      newChat: true,
+                      allowRetry: true,
+                      ...(failoverAccountId ? { accountId: failoverAccountId } : {}),
+                      statusLabel: `${promptOptions.statusLabel} (Safe retry)`
+                    });
+                    lastPromptErr = null;
+                    break;
+                  } catch (promptErr: any) {
+                    lastPromptErr = promptErr;
+                    if (controller.signal.aborted || this.cancelledJobs.has(jobId)) throw promptErr;
+                    const errMsg = String(promptErr?.message || '').toLowerCase();
+                    const alreadySubmitted =
+                      Boolean(promptErr?.promptSubmitted) || errMsg.includes('timed out') || errMsg.includes('duplicate');
+                    const requiresManual =
+                      /disconnect|closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|captcha|login_required|sign-in|sign in|rate\s*limit|quota/i.test(
+                        errMsg
+                      );
+                    const preSubmissionTransient =
+                      errMsg.includes('encountered an error') ||
+                      errMsg.includes('encountering an error') ||
+                      errMsg.includes('try again') ||
+                      errMsg.includes('remained unsent') ||
+                      errMsg.includes('no ready') ||
+                      errMsg.includes('unavailable or in cooldown');
+                    if (!preSubmissionTransient || alreadySubmitted || requiresManual || attempt >= 2) throw promptErr;
+                    // Fail over to another ready Gemini account before resubmitting.
+                    if (!options.executorOverride && typeof this.browserService.getReadyWorkers === 'function') {
+                      const readyAlternate = this.browserService.getReadyWorkers().find(w =>
+                        w.provider !== 'chatgpt' &&
+                        w.id !== promptOptions.accountId &&
+                        (batchModel === 'auto' || !w.availableModels || w.availableModels.includes(batchModel)) &&
+                        !this.browserService.isAccountBusy(w.id));
+                      if (readyAlternate) failoverAccountId = readyAlternate.id;
+                    }
+                    this.addWorkflowWarning(state,
+                      `Batch ${batch.batchIndex + 1} retried after a safe pre-submission error` +
+                      (failoverAccountId ? ` on account ${failoverAccountId}` : ''));
+                    await new Promise((r) => setTimeout(r, 1500));
                   }
-                  this.addWorkflowWarning(state,
-                    `Batch ${batch.batchIndex + 1} retried after a safe pre-submission error` +
-                    (failoverAccountId ? ` on account ${failoverAccountId}` : ''));
-                  await new Promise((r) => setTimeout(r, 1500));
                 }
-              }
-              if (lastPromptErr) throw lastPromptErr;
-              controller.signal.throwIfAborted();
-              assertCurrent();
-              const parsedMap = parseBatchTranslationResponse(rawReply, editable.map(e=>e.cue), { strict: true });
-              if (Object.keys(parsedMap).length !== editable.length || ids.some(id => !parsedMap[id])) {
-                throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
-              }
-
-              const texts = editable.map(({id, cue}) => provisionalTerm(cue.text,
-                cleanTranslatedSubtitleText(parsedMap[id] || '', 'km'), 'km', job.episodeGlossary));
-              if (texts.some(text=>!text)) throw new Error('Incomplete Khmer translation');
-              const conflict = editable.find(({cue}, n) => conflictsWithSource(cue.text, texts[n]));
-              if (conflict) throw new Error('Khmer conflicts with Chinese at subtitle ' + conflict.id + '. Retry this batch.');
-              editable.forEach(({i},n)=>{job.cues[batch.startCueIndex+i].translatedText = texts[n];});
+                if (lastPromptErr) throw lastPromptErr;
+                controller.signal.throwIfAborted();
+                assertCurrent();
+                const parsedMap = parseBatchTranslationResponse(rawReply, rows.map(e=>e.cue), {strict:true,allowGaps:true});
+                if (!Object.keys(parsedMap).length) throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
+                const missing:typeof editable = [];
+                const accepted = [];
+                for (const row of rows) {
+                  if (!parsedMap[row.id]) {
+                    missing.push(row);
+                    continue;
+                  }
+                  const text = provisionalTerm(row.cue.text,
+                    cleanTranslatedSubtitleText(parsedMap[row.id], 'km'), 'km', job.episodeGlossary);
+                  if (!text) throw new Error('Incomplete Khmer translation');
+                  if (conflictsWithSource(row.cue.text,text))
+                    throw new Error('Khmer conflicts with Chinese at subtitle ' + row.id + '. Retry this batch.');
+                  accepted.push({i:row.i,text});
+                }
+                for (const {i,text} of accepted) job.cues[batch.startCueIndex+i].translatedText = text;
+                if (!missing.length) return;
+                this.translationService.updateCues(jobId,job.cues,{actor:'system'});
+                if (pass>=2) throw new Error('Unresolved translation IDs '+missing.map(r=>r.id).join(', '));
+                const size = pass===0 ? 10 : 5;
+                for (let i=0;i<missing.length;i+=size) await translateRows(missing.slice(i,i+size),pass+1);
+              };
+              await translateRows(editable,0);
               const batchOk = slice.length;
               batch.translatedCount = batchOk;
               totalTranslated += batchOk;
