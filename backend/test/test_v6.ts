@@ -170,3 +170,21 @@ test('No unsafe duplicate recovery on protected lines, invalid replies, stale jo
   await assert.rejects(pending,/Draft changed/);
   assert.deepEqual(job.cues.map(c=>c.translatedText),sharedDraft().map(c=>c.translatedText));
 });
+
+test('Duplicate comparison can repair the earlier draft across a long interval and keeps a protected partner',async()=>{
+  const {job,review,request}=duplicateFixture(async()=>'[23] ឆាប់ទៅ!');
+  job.cues[2].startMs=250000;
+  job.cues[2].endMs=251000;
+  job.cues[2].locked=true;
+  job.cues[0].translatedText='ប្រយ័ត្ន។';
+  job.cues[2].translatedText='ប្រយ័ត្ន!';
+  job.masterTimeline=captureTimeline(job.cues);
+  const partner=structuredClone(job.cues[2]);
+  await assert.rejects(review(request),/Protected/);
+  const target={...request,targetId:23};
+  const {text}=await review(target);
+  await review({...target,action:'apply',text});
+  assert.equal(job.cues[0].translatedText,'ឆាប់ទៅ!');
+  assert.deepEqual(job.cues[2],partner);
+  assert.deepEqual(captureTimeline(job.cues),job.masterTimeline);
+});
