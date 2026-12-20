@@ -105,3 +105,41 @@ export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number
     meanDrift:matched ? Math.round(drift/(2*matched)) : null};
   return {cues:proposed,gaps:pending,metrics,changes,findings:findings.sort((a,b)=>a.at-b.at),matched,hasVad:!!vad.length};
 }
+
+/**
+ * V7 Automatic Timestamp Correction: applies only unambiguous Whisper + VAD
+ * word-boundary timing fixes (never touching locked/human-approved cues or
+ * proposals that violate reading-speed or overlap constraints).
+ */
+export function autoFixTimestamps(
+  cues: CueLike[],
+  timeline: Timeline,
+  durationSec: number,
+  reviewed: string[] = []
+) {
+  const report = speechSync(cues, timeline, durationSec, reviewed);
+  if (!report.changes.length) {
+    return {...report, cues, appliedChanges: [] as typeof report.changes};
+  }
+  // Re-evaluate metrics after clear-evidence fixes are applied so within/meanDrift reflect the final timeline.
+  const after = speechSync(report.cues, timeline, durationSec, reviewed);
+  return {
+    ...after,
+    cues: report.cues,
+    appliedChanges: report.changes
+  };
+}
+
+/**
+ * Extract overlapping original-speech evidence (Whisper ASR + Apple Vision OCR)
+ * for a subtitle cue so AI reviewers can verify meaning against the actual audio.
+ */
+export function audioEvidenceForCue(cue: Span, timeline?: Timeline | null) {
+  if (!timeline) return null;
+  const matches = (seg: Span & {text?: string}) =>
+    Boolean(seg?.text?.trim()) && overlap(seg, cue) > 0;
+  const asr = (timeline.cues || []).filter(matches).map((s) => s.text.trim()).join(' ');
+  const ocr = (timeline.hardsubSegments || []).filter(matches).map((s) => s.text.trim()).join(' ');
+  if (!asr && !ocr) return null;
+  return {asr: asr || undefined, ocr: ocr || undefined};
+}

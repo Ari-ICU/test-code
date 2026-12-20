@@ -3,6 +3,7 @@
 import './workspace.css';
 import { ReelPreview } from '@/components/studio/ReelPreview';
 import {SyncDashboard, type SyncReport} from '@/components/studio/SyncDashboard';
+import {RealTimeQualityDashboard, type LiveQualityMetrics} from '@/components/studio/RealTimeQualityDashboard';
 import { buildCueIndex, followVideoFrames } from '@/components/studio/timelineTiming';
 import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
@@ -82,7 +83,9 @@ interface ExportCheck {
 }
 
 interface TranslationJob {
-  duplicateCheck?:{checked:number;fixed:number[];unavailable:boolean};
+  duplicateCheck?:{checked:number;fixed:number[];unresolvedConflicts?:number[];unavailable:boolean};
+  liveQuality?:LiveQualityMetrics;
+  autoMode?:boolean;
   qualityReport?:AutomatedReport;
   id: string;
   fileName: string;
@@ -2277,6 +2280,9 @@ export default function DashboardPage() {
             setDraftBackup(null);
           }}>Discard copy</button>
         </section>
+      )}
+      {currentJob?.liveQuality && (
+        <RealTimeQualityDashboard metrics={currentJob.liveQuality} />
       )}
       <div role="status" className="studio-log">
         {messages.map(line => (

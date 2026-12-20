@@ -191,6 +191,7 @@ export class TranslationController {
       const translationStyle = query.translationStyle || 'modern';
       const batchSize = Number(query.batchSize) || 25;
       const forceAudioMode = query.forceAudioMode === 'true';
+      const autoMode = query.autoMode === 'true';
       const videoMode = query.videoMode || (forceAudioMode ? 'audio' : 'auto');
       const audioChunkDurationSec = Number(query.audioChunkDurationSec) || 150;
       const movieContext = safeDecodeParam(query.movieContext, '');
@@ -208,7 +209,8 @@ export class TranslationController {
         batchSize,
         videoMode,
         forceAudioMode,
-        audioChunkDurationSec
+        audioChunkDurationSec,
+        autoMode
       });
 
       return {
@@ -236,6 +238,7 @@ export class TranslationController {
       videoMode,
       forceAudioMode = false,
       audioChunkDurationSec = 150,
+      autoMode = false,
       model = 'gemini-2.5-flash'
     } = body || {};
 
@@ -260,7 +263,8 @@ export class TranslationController {
       batchSize: Number(batchSize) || 25,
       videoMode: videoMode || (forceAudioMode ? 'audio' : 'auto'),
       forceAudioMode: Boolean(forceAudioMode),
-      audioChunkDurationSec: Number(audioChunkDurationSec) || 150
+      audioChunkDurationSec: Number(audioChunkDurationSec) || 150,
+      autoMode: Boolean(autoMode)
     });
 
     return {
@@ -340,6 +344,7 @@ export class TranslationController {
       videoMode = existing.videoMode || 'auto',
       forceAudioMode = false,
       audioChunkDurationSec = existing.audioChunkDurationSec || 150,
+      autoMode = Boolean(existing.autoMode),
       model = existing.model || 'gemini-2.5-flash'
     } = body || {};
 
@@ -354,7 +359,8 @@ export class TranslationController {
       batchSize: Number(batchSize) || 25,
       videoMode: videoMode || (forceAudioMode ? 'audio' : 'auto'),
       forceAudioMode: Boolean(forceAudioMode),
-      audioChunkDurationSec: Number(audioChunkDurationSec) || 150
+      audioChunkDurationSec: Number(audioChunkDurationSec) || 150,
+      autoMode: Boolean(autoMode)
     });
 
     return {

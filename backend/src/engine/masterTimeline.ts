@@ -19,19 +19,31 @@ function union(input:WindowMs[], limit:number) {
 
 // Subtract merged caption windows from merged VAD regions. Simultaneous
 // speakers cover a single interval of wall-clock time.
-export function speechCoverage(cues:any[],vad:WindowMs[],durationSec:number) {
+export function speechCoverage(
+  cues:any[],
+  vad:WindowMs[],
+  durationSec:number,
+  options:{minGapMs?:number; shortGapMinMs?:number} = {}
+) {
+  const minGapMs = Number.isFinite(options.minGapMs) ? Math.max(1, Math.round(options.minGapMs!)) : 300;
+  const shortGapMinMs = Number.isFinite(options.shortGapMinMs)
+    ? Math.max(1, Math.round(options.shortGapMinMs!))
+    : 150;
   const limit=Math.round(durationSec*1000);
   const lines=cues.filter(c=>!isSoundEffectCue(c.text));
   const captions=union(lines,limit);
   const gaps:WindowMs[]=[];
+  const shortGaps:WindowMs[]=[];
   let total=0,uncovered=0,i=0;
   for (const voice of union(vad,limit)) {
     total+=voice.endMs-voice.startMs;
     let cursor=voice.startMs;
     const gap=(endMs:number)=>{
       if (endMs<=cursor) return;
-      uncovered+=endMs-cursor;
-      if (endMs-cursor>=300) gaps.push({startMs:cursor,endMs});
+      const spanMs = endMs-cursor;
+      uncovered+=spanMs;
+      if (spanMs>=minGapMs) gaps.push({startMs:cursor,endMs});
+      else if (spanMs>=shortGapMinMs) shortGaps.push({startMs:cursor,endMs});
     };
     while (i<captions.length && captions[i].endMs<=cursor) i++;
     for (let j=i;j<captions.length && captions[j].startMs<voice.endMs;j++) {
@@ -41,7 +53,7 @@ export function speechCoverage(cues:any[],vad:WindowMs[],durationSec:number) {
     gap(voice.endMs);
   }
   const missing=lines.filter(c=>!c.translatedText?.trim()).map(c=>getStableCueId(c));
-  return {gaps,missing,spoken:lines.length,translated:lines.length-missing.length,
+  return {gaps,shortGaps,missing,spoken:lines.length,translated:lines.length-missing.length,
     coverage:total ? Math.round((total-uncovered)*1000/total)/10 : null};
 }
 

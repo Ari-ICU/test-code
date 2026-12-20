@@ -1,8 +1,10 @@
 import {autoDuplicates} from '../engine/autoDuplicates';
+import {autoMissingDialogue} from '../engine/autoMissingDialogue';
+import {buildLiveQualityMetrics} from '../engine/qualityDashboard';
 import {duplicateTranslations,comparisonKey,speaker} from '../engine/duplicateTranslations';
 import {captureTimeline,timelineErrors,speechCoverage,gapId} from '../engine/masterTimeline';
 import {formatMsToSrtTime,parseBatchTranslationResponse} from '../engine/subtitleParser';
-import {speechSync} from '../engine/speechSync';
+import {speechSync,autoFixTimestamps,audioEvidenceForCue} from '../engine/speechSync';
 import {extractVoiceTimeline} from '../engine/whisperAligner';
 import { createRelease, verifyText } from '../localization/release';
 import { Library, approvedGlossary, contextFor } from '../localization/library';
@@ -414,10 +416,12 @@ export class TranslationService {
     videoMode?: string;
     forceAudioMode?: boolean;
     audioChunkDurationSec?: number;
+    autoMode?: boolean;
   }) {
     const id = 'job_' + crypto.randomUUID();
     if (!/^[a-zA-Z_-]{1,20}$/.test(params.targetLanguage || 'km')) throw new BadRequestException('Invalid language');
     const inputType = this.isVideoExtension(params.fileName) ? 'video' : 'subtitle';
+    const autoMode = Boolean(params.autoMode);
     const job: any = {
       id, workDir: path.join(this.checkpoints.folder(id), 'media'),
       sourceVersion: sourceVersion(params.filePath),
@@ -432,6 +436,8 @@ export class TranslationService {
       videoMode: params.videoMode || (params.forceAudioMode ? 'audio' : 'auto'),
       forceAudioMode: Boolean(params.forceAudioMode),
       audioChunkDurationSec: Math.max(10, Math.min(600, Number(params.audioChunkDurationSec) || 150)),
+      autoMode,
+      ...(autoMode ? {autoMissingRecovery: true, autoTimestampFix: true, verifyDuplicateFixes: true} : {}),
       status: 'running',
       phase: 'starting',
       percent: 0,
@@ -603,6 +609,9 @@ export class TranslationService {
         job.modeUsed = result.mode;
         job.syncEvidence = {durationSec:result.durationSec,vad:result.vadSegments || []};
         job.workDir = result.workDir;
+        if (job.syncEvidence.vad.length && job.autoMissingRecovery !== false) {
+          job.cues = await this.recoverMissingDialogue(job, job.cues, poolRouter, signal);
+        }
       } else {
         const rawContent = fs.readFileSync(job.filePath, 'utf8');
         const cues = job.cues?.length ? job.cues : parseSubtitles(rawContent);
@@ -640,6 +649,9 @@ export class TranslationService {
       signal.throwIfAborted();
       job.cues=await this.repairTranslatedDuplicates(job,job.cues,poolRouter,signal);
       signal.throwIfAborted();
+      if (job.inputType === 'video' && job.autoTimestampFix !== false) {
+        job.cues = this.autoSyncJobTimestamps(job, job.cues);
+      }
       job.masterTimeline = captureTimeline(job.cues);
       job.qualityReport = runFullQualityControl(job.cues, {
         vadSegments:job.syncEvidence?.vad,
@@ -674,9 +686,25 @@ export class TranslationService {
     }
   }
 
+  getJobLiveQuality(job: any) {
+    let exportGate: ExportSafetyEvaluation | null = null;
+    if (job?.status === 'completed' && Array.isArray(job.cues) && this.activeJobs.get(job.id) === job) {
+      try {
+        exportGate = this.evaluateJobExportSafety(job.id).exportGate;
+      } catch (_) {}
+    }
+    return buildLiveQualityMetrics(job, {
+      workforceState: this.getWorkforceStateForJob(job.id),
+      exportGate,
+      isReviewing: Boolean(this.reviewing?.(job.id))
+    });
+  }
+
   broadcastJob(job: any) {
     if (job.archived) return;
     if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
+    const liveQuality = this.getJobLiveQuality(job);
+    job.liveQuality = liveQuality;
     const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
       id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion, seriesRevision:job.seriesRevision,
@@ -694,6 +722,10 @@ export class TranslationService {
       inputType: job.inputType,
       episodeGlossary: job.episodeGlossary || '',
       duplicateCheck: job.duplicateCheck,
+      missingDialogueRecovery: job.missingDialogueRecovery,
+      autoTimestampSync: job.autoTimestampSync,
+      autoMode: Boolean(job.autoMode),
+      liveQuality,
       qualityReport: job.qualityReport || null
     });
     for (const listener of this.onJobProgressListeners) {
@@ -1055,17 +1087,159 @@ export class TranslationService {
     }
   }
 
+  async scanSpeechGapMedia(filePath: string, gap: {startMs: number; endMs: number}, contextPadMs = 1000) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-scan-'));
+    const clip = path.join(temp, 'speech.mp4');
+    const from = Math.max(0, gap.startMs - contextPadMs);
+    const until = Math.min(gap.endMs, gap.startMs + 12000);
+    try {
+      await execFileAsync('ffmpeg', [
+        '-v', 'error', '-ss', String(from / 1000), '-i', filePath,
+        '-t', String((until + contextPadMs - from) / 1000),
+        '-map', '0:v:0?', '-map', '0:a:0',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', clip
+      ], {timeout: 60000});
+      const result = await extractVoiceTimeline(clip, temp, {sourceLanguage: 'zh', gapReview: true});
+      if (!result) return null;
+      const inside = (s: any) => {
+        const mid = from + (s.startMs + s.endMs) / 2;
+        return mid >= gap.startMs && mid < until && /\p{Script=Han}/u.test(s.text || '');
+      };
+      const ocrSegments = cleanVisibleSegments(result.hardsubSegments, result.vadSegments).filter(inside);
+      const asrCues = (result.cues || []).filter(inside);
+      const words = asrCues.flatMap((c: any) =>
+        (c.words || []).map((w: any) => ({
+          word: String(w.word || ''),
+          startMs: from + Number(w.startMs || 0),
+          endMs: from + Number(w.endMs || 0),
+          probability: Number(w.probability || 0)
+        }))
+      );
+      return {
+        ocr: ocrSegments.map((s: any) => s.text).join(' '),
+        asr: asrCues.map((s: any) => s.text).join(' '),
+        words
+      };
+    } finally {
+      fs.rmSync(temp, {recursive: true, force: true});
+    }
+  }
+
+  async recoverMissingDialogue(job: any, cues: any[], router: any, signal: AbortSignal, model?: string) {
+    const vad = job.syncEvidence?.vad || [];
+    const durationSec = job.syncEvidence?.durationSec || 0;
+    if (!job.filePath || !vad.length || !durationSec) return cues;
+    const original = job.cues;
+    const version = job.cuesVersion;
+    const result = await autoMissingDialogue({
+      job,
+      cues,
+      vad,
+      durationSec,
+      signal,
+      minGapMs: job.minMissingGapMs ?? 150,
+      scanGap: (gap) => this.scanSpeechGapMedia(job.filePath, gap, 1000),
+      context: (rows) => [
+        getTranslationStyleGuide(job.targetLanguage || 'km', job.translationStyle || 'natural'),
+        this.localizationContext(job, rows)
+      ].join('\n'),
+      send: (prompt, key) => router.enqueuePrompt(prompt, {
+        model: model || (job.model === 'cached-srt' ? 'auto' : job.model),
+        signal,
+        newChat: true,
+        timeoutMs: 90000,
+        idempotencyKey: key,
+        statusLabel: 'Verifying recovered missing dialogue'
+      }),
+      progress: (stage, done, total) => {
+        const message = stage === 'scan'
+          ? `Rescanning missing speech ${done + 1}/${total}`
+          : `Verifying recovered dialogue ${done + 1}/${total}`;
+        this.wsHub.addLog('gemini', 'info', message);
+        if (job.status === 'running') {
+          job.message = message;
+          this.broadcastJob(job);
+        }
+      }
+    });
+    signal.throwIfAborted();
+    if (job.archived || job.cues !== original || job.cuesVersion !== version || this.activeJobs.get(job.id) !== job) {
+      throw new ConflictException('Draft changed during automatic missing dialogue recovery.');
+    }
+    job.missingDialogueRecovery = {
+      scanned: result.scanned,
+      recovered: result.recovered,
+      skipped: result.skipped,
+      unavailable: result.unavailable
+    };
+    if (result.scanned || result.unavailable) {
+      this.wsHub.addLog(
+        'gemini',
+        result.unavailable ? 'warn' : (result.recovered.length ? 'success' : 'info'),
+        `Missing dialogue recovery · ${result.scanned} scanned · ${result.recovered.length} recovered · ${result.skipped} skipped` +
+          (result.unavailable ? ' · remaining gaps preserved' : '')
+      );
+    }
+    return result.cues;
+  }
+
+  loadCachedVoiceTimeline(job: any) {
+    if (!job?.filePath && !job?.workDir) return null;
+    try {
+      const workDir = job.workDir || findJobWorkDir(this.rootDir, job.filePath, job.workDir);
+      const timelinePath = path.join(workDir, 'whisper_voice_timeline.json');
+      if (fs.existsSync(timelinePath)) {
+        return JSON.parse(fs.readFileSync(timelinePath, 'utf8'));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  autoSyncJobTimestamps(job: any, cues: any[]) {
+    const timeline = this.loadCachedVoiceTimeline(job);
+    const durationSec = job.syncEvidence?.durationSec || 0;
+    if (!timeline || !durationSec) return cues;
+    const result = autoFixTimestamps(cues, timeline, durationSec, job.reviewedGaps || []);
+    job.autoTimestampSync = {
+      applied: result.appliedChanges.length,
+      matched: result.matched,
+      within: result.metrics.within,
+      meanDrift: result.metrics.meanDrift,
+      coverage: result.metrics.coverage,
+      early: result.metrics.early,
+      late: result.metrics.late
+    };
+    if (result.appliedChanges.length) {
+      this.wsHub.addLog(
+        'system',
+        'success',
+        `Auto-aligned ${result.appliedChanges.length} subtitle timestamp(s) to Whisper + VAD (±100ms matched: ${result.metrics.within}/${result.matched})`
+      );
+    }
+    return result.cues;
+  }
+
   async repairTranslatedDuplicates(job:any,cues:any[],router:any,signal:AbortSignal,model?:string,eligible?:Set<number>) {
     const original=job.cues;
     const version=job.cuesVersion;
+    const timeline = this.loadCachedVoiceTimeline(job);
     const result=await autoDuplicates({
       job,cues,signal,eligible,
+      audioEvidence: timeline ? (cue) => audioEvidenceForCue(cue, timeline) : undefined,
       context:rows=>[getTranslationStyleGuide('km',job.translationStyle || 'natural'),
         this.localizationContext(job,rows)].join('\n'),
       send:(prompt,key)=>router.enqueuePrompt(prompt,{
         model:model || (job.model==='cached-srt' ? 'auto' : job.model),signal,newChat:true,
         timeoutMs:90000,idempotencyKey:key,statusLabel:'Checking duplicate Khmer translations automatically'
       }),
+      verify: job.verifyDuplicateFixes ? (prompt, key) => router.enqueuePrompt(prompt, {
+        model: model || (job.model === 'cached-srt' ? 'auto' : job.model),
+        signal,
+        newChat: true,
+        timeoutMs: 90000,
+        idempotencyKey: key,
+        statusLabel: 'Independently verifying duplicate Khmer fixes'
+      }) : undefined,
       progress:(done,total)=>{
         const message='Checking duplicate Khmer translations '+(done+1)+'/'+total;
         this.wsHub.addLog('gemini','info',message);
@@ -1078,9 +1252,17 @@ export class TranslationService {
     signal.throwIfAborted();
     if (job.archived || job.cues!==original || job.cuesVersion!==version || this.activeJobs.get(job.id)!==job)
       throw new ConflictException('Draft changed during automatic duplicate check.');
-    job.duplicateCheck={checked:result.checked,fixed:result.fixed,unavailable:result.unavailable};
+    job.duplicateCheck={
+      checked:result.checked,
+      fixed:result.fixed,
+      ...(job.verifyDuplicateFixes || result.unresolvedConflicts.length
+        ? {unresolvedConflicts:result.unresolvedConflicts}
+        : {}),
+      unavailable:result.unavailable
+    };
     if (result.checked || result.unavailable) this.wsHub.addLog('gemini',result.unavailable?'warn':'info',
       'Duplicate check · '+result.checked+' checked · '+result.fixed.length+' corrected'+
+      (result.unresolvedConflicts.length ? ' · '+result.unresolvedConflicts.length+' unresolved' : '')+
       (result.unavailable?' · remaining drafts preserved':''));
     return result.cues;
   }
@@ -1182,33 +1364,18 @@ export class TranslationService {
     if (!gap || job.reviewedGaps?.includes(input.id)) throw new BadRequestException('Unknown speech gap');
     const {startMs,endMs} = gap;
     if (input.action === 'scan') {
-      const temp = fs.mkdtempSync(path.join(os.tmpdir(),'studio-scan-'));
-      const clip = path.join(temp,'speech.mp4');
-      const from = Math.max(0,startMs-1000);
-      const until = Math.min(endMs,startMs+12000);
-      try {
-        await execFileAsync('ffmpeg',['-v','error','-ss',String(from/1000),'-i',job.filePath,
-          '-t',String((until+1000-from)/1000),'-map','0:v:0','-map','0:a:0','-c:v','libx264',
-          '-preset','ultrafast','-c:a','aac',clip],{timeout:60000});
-        const result = await extractVoiceTimeline(clip,temp,{sourceLanguage:'zh',gapReview:true});
-        check();
-        if (!result) throw new BadRequestException('Speech recognition unavailable');
-        const read = (segments:any[]=[]) => segments.filter(s=>{
-          const mid=from+(s.startMs+s.endMs)/2;
-          return mid>=startMs && mid<until && /\p{Script=Han}/u.test(s.text);
-        }).map(s=>s.text).join(' ');
-        return {ocr:read(cleanVisibleSegments(result.hardsubSegments,result.vadSegments)),asr:read(result.cues)};
-      } finally {
-        fs.rmSync(temp,{recursive:true,force:true});
-      }
+      const scanned = await this.scanSpeechGapMedia(job.filePath, gap, 1000);
+      check();
+      if (!scanned) throw new BadRequestException('Speech recognition unavailable');
+      return {ocr: scanned.ocr, asr: scanned.asr};
     }
     const cues = [...job.cues];
     if (input.action === 'insert') {
       const text = typeof input.text==='string' ? input.text.trim() : '';
       const translatedText = typeof input.translation==='string' ? input.translation.trim() : '';
       const end = input.endMs ?? endMs;
-      if (!text || !Number.isInteger(end) || end>endMs || end-startMs<250 || end-startMs>12000)
-        throw new BadRequestException('Enter dialogue and choose a duration of 250–12000 ms within the gap');
+      if (!text || !Number.isInteger(end) || end>endMs || end-startMs<150 || end-startMs>12000)
+        throw new BadRequestException('Enter dialogue and choose a duration of 150–12000 ms within the gap');
       const index = cues.reduce((max,c)=>Math.max(max,getStableCueId(c)),job.highestCueId || 0)+1;
       cues.push({index,originalId:index,subtitleId:index,text,translatedText,startMs,endMs:end,
         startTime:formatMsToSrtTime(startMs),endTime:formatMsToSrtTime(end)});
@@ -1315,7 +1482,22 @@ export class TranslationService {
     if (job.sourceVersion && job.status !== 'completed') exportGate.blockingReasons.push('Finish translation before release');
     if (job.seriesId && this.library.get(job.seriesId).version !== job.glossaryVersion)
       exportGate.blockingReasons.push('Series terminology changed. Refresh the job before release.');
-    if ((job.seriesId || (job.sourceVersion && job.targetLanguage==='km')) && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
+    const unresolvedDupCount = Array.isArray(job.duplicateCheck?.unresolvedConflicts)
+      ? job.duplicateCheck.unresolvedConflicts.length
+      : 0;
+    if (job.autoMode && unresolvedDupCount > 0) {
+      exportGate.blockingReasons.push(
+        `Resolve ${unresolvedDupCount} duplicate translation conflict(s) before automatic release`
+      );
+    }
+    const autoModeReady = Boolean(
+      job.autoMode &&
+      job.status === 'completed' &&
+      report.passed &&
+      unresolvedDupCount === 0 &&
+      !exportGate.blockingReasons.length
+    );
+    if (!autoModeReady && (job.seriesId || (job.sourceVersion && job.targetLanguage==='km')) && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
       exportGate.blockingReasons.push('Approve every spoken subtitle before release');
     if (job.seriesId && report.checks.glossary.mismatchCount)
       exportGate.blockingReasons.push('Resolve approved glossary mismatches');
