@@ -148,3 +148,48 @@ test('V8 review deadlines stop idle replies and allow fresh output beyond the es
     assert.ok(elapsed > 8000);
   } finally { Date.now = originalNow; }
 });
+
+test('CDP recovery reads the same Gemini turn only, without submitting or switching tabs', async () => {
+  const {CdpPageSession} = require('../src/engine/geminiBrowser');
+  const connect = CdpPageSession.prototype.connect;
+  const modes = ['same', 'new-turn', 'different-account', 'abort', 'offline'];
+  try {
+    for (const mode of modes) {
+      const ctrl = new GeminiBrowserController({googleAccountIndex:1});
+      const target = {type:'page', id:'recovery-'+mode, url:'https://gemini.google.com/u/1/app/test',
+        webSocketDebuggerUrl:'ws://localhost/fake-'+mode};
+      let connects = 0;
+      let polls = 0;
+      const signal = new AbortController();
+      const response = () => ({
+        getAttribute: () => 'complete', querySelector: () => null,
+        cloneNode: () => ({innerText: connects === 1 ? 'generating' : 'finished', querySelectorAll: () => []})
+      });
+      const original = response();
+      const doc = {
+        querySelectorAll: () => [mode === 'new-turn' && connects > 1 ? response() : original],
+        querySelector: () => null
+      };
+      ctrl.fetchJson = async () => [target];
+      CdpPageSession.prototype.connect = async function () {
+        connects++;
+        assert.equal(this.wsUrl, target.webSocketDebuggerUrl);
+        if (connects > 1 && mode === 'offline') throw new Error('offline');
+        if (connects > 1 && mode === 'abort') signal.abort();
+        this.waitForTimeout = async () => {};
+        this.evaluate = async (fn:Function,...args:any[]) => {
+          if (++polls === 2) throw new Error('CDP session is not open');
+          const location = new URL(target.url);
+          if (mode === 'different-account' && connects > 1) location.pathname = '/u/0/app/test';
+          return runInNewContext('(' + fn.toString() + ')(...args)', {args, document:doc, location});
+        };
+      };
+      ctrl.page = await ctrl.findOrCreateGeminiTab();
+      const result = ctrl._waitForResponseComplete(0,10000,null,{signal:signal.signal});
+      if (mode === 'same') assert.equal(await result, 'finished');
+      else if (mode === 'abort') await assert.rejects(result, {name:'AbortError'});
+      else await assert.rejects(result, {promptSubmitted:true});
+      assert.equal(connects, mode === 'offline' ? 4 : 2);
+    }
+  } finally { CdpPageSession.prototype.connect = connect; }
+});

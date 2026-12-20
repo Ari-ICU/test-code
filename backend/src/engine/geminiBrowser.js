@@ -154,6 +154,19 @@ class CdpPageSession {
     });
   }
 
+  async reconnectSameTarget() {
+    // Use a fresh session so late close events on the old socket cannot reject
+    // commands on the replacement. Never open a new tab or navigate here.
+    const replacement = new CdpPageSession(this.wsUrl, this.targetInfo);
+    try {
+      await replacement.connect();
+      return replacement;
+    } catch (error) {
+      replacement.close();
+      throw error;
+    }
+  }
+
   isClosed() {
     return this.isClosedFlag || !this.ws || this.ws.readyState !== 1;
   }
@@ -987,6 +1000,8 @@ class GeminiBrowserController extends EventEmitter {
   }
 
   async refreshAuthStatus(manual = false) {
+    // The response reader owns the tab until it finishes or exhausts recovery.
+    if (this.readingReply) return Boolean(this.page && !this.page.isClosed() && !this.providerPause);
     if (this.providerPause && !manual) return false;
     if (!this.page || this.page.isClosed()) {
       if (this.isLaunching) {
@@ -2881,12 +2896,18 @@ class GeminiBrowserController extends EventEmitter {
       return { initialResponseCount: initCount, preSendLastText: preLast };
     });
 
-    const responseText = await this._waitForResponseComplete(
-      initialResponseCount,
-      options.timeoutMs || 240000,
-      options.onStreamUpdate,
-      { ...options, preSendLastText }
-    );
+    this.readingReply = true;
+    let responseText;
+    try {
+      responseText = await this._waitForResponseComplete(
+        initialResponseCount,
+        options.timeoutMs || 240000,
+        options.onStreamUpdate,
+        { ...options, preSendLastText }
+      );
+    } finally {
+      this.readingReply = false;
+    }
 
     this.messageCountInCurrentChat++;
     return responseText;
@@ -2929,10 +2950,13 @@ class GeminiBrowserController extends EventEmitter {
       this.setStatus('busy', `${options.statusLabel || 'Gemini'} · ${waitState} · ${seconds}s, ${length} chars${timing}`);
     };
 
-    await this.page.waitForTimeout(1500);
+    let session = this.page;
+    await session.waitForTimeout(1500);
 
-    const captureSnapshot = async () =>
-      this.page.evaluate((prevCount) => {
+    const marker = crypto.randomUUID();
+    let reconnects = 0;
+    const readSnapshot = (page, reconnecting) =>
+      page.evaluate((prevCount, token, verifyTurn, accountIndex) => {
         const errSelectors = ['.error-message', 'error-message', '[data-test-id*="error"]', '.response-error', '.toast-message'];
         for (const sel of errSelectors) {
           const el = document.querySelector(sel);
@@ -2960,6 +2984,17 @@ class GeminiBrowserController extends EventEmitter {
           targetContainer = containers[containers.length - 1];
         } else if (containers.length > 0 && prevCount === 0) {
           targetContainer = containers[containers.length - 1];
+        }
+
+        // A reconnect must observe the very same response node in the same
+        // document. A reload, switched account or new conversation fails closed.
+        if (token) {
+          const key = Symbol.for('studio.pendingResponse');
+          if (verifyTurn) {
+            const index = Number(location.pathname.match(/^\/u\/(\d+)(?:\/|$)/)?.[1] || 0);
+            if (location.origin !== 'https://gemini.google.com' || index !== accountIndex ||
+                !targetContainer || targetContainer[key] !== token) return {differentTurn:true};
+          } else if (targetContainer) targetContainer[key] = token;
         }
 
         const stopBtn = document.querySelector(
@@ -3025,7 +3060,47 @@ class GeminiBrowserController extends EventEmitter {
           turnSettled,
           extractedText
         };
-    }, initialCount);
+    }, initialCount, marker, reconnecting, this.googleAccountIndex);
+
+    const lostTurn = () => Object.assign(new Error(
+      'Gemini disconnected. Could not verify the original response. Saved work retained.'
+    ), {promptSubmitted:true});
+    const captureSnapshot = async () => {
+      if (this.page !== session) throw lostTurn();
+      try {
+        const snap = await readSnapshot(session, reconnects > 0);
+        if (snap.differentTurn || this.page !== session) throw lostTurn();
+        return snap;
+      } catch (err) {
+        if (!/CDP session is not open|Chrome tab connection closed/i.test(err?.message)) throw err;
+        if (!sawNewResponse || !session.targetInfo?.id || !session.reconnectSameTarget) throw lostTurn();
+      }
+      const ownsTab = () => this.page === session && this.claimedTargetId === session.targetInfo.id &&
+        claimedTabTargets.get(this.claimedTargetId) === this && !this.providerPause;
+      while (reconnects < 3 && ownsTab()) {
+        options.signal?.throwIfAborted();
+        this.setStatus('busy', 'Reconnecting to original Gemini response (' + (++reconnects) + '/3)');
+        let replacement;
+        try {
+          replacement = await session.reconnectSameTarget();
+          options.signal?.throwIfAborted();
+          if (!ownsTab()) throw lostTurn();
+          const snap = await readSnapshot(replacement, true);
+          options.signal?.throwIfAborted();
+          if (!ownsTab() || snap.differentTurn) throw lostTurn();
+          this.page = session = replacement;
+          stableTicks = 0;
+          this.setStatus('busy', 'Resumed Gemini response without resending prompt');
+          return snap;
+        } catch (error) {
+          replacement?.close();
+          options.signal?.throwIfAborted();
+          if (error.promptSubmitted) throw error;
+          if (reconnects < 3) await session.waitForTimeout(500 * reconnects);
+        }
+      }
+      throw lostTurn();
+    };
 
     // Reviews with fresh output may finish past the estimate. Bound both a
     // stalled stream and total time without replaying a submitted request.
@@ -3090,7 +3165,7 @@ class GeminiBrowserController extends EventEmitter {
         }
       }
 
-      await this.page.waitForTimeout(800);
+      await session.waitForTimeout(800);
     }
 
     // Deadline salvage: deep reviewer models frequently finish right around the
@@ -3121,8 +3196,10 @@ class GeminiBrowserController extends EventEmitter {
         if (finalSnap.extractedText && finalSnap.extractedText !== lastText) {
           lastText = finalSnap.extractedText;
         }
-      } catch (_) {}
-      await this.page.waitForTimeout(1500);
+      } catch (error) {
+        if (error.promptSubmitted || options.signal?.aborted) throw error;
+      }
+      await session.waitForTimeout(1500);
     }
 
     const elapsed = Math.floor((Date.now() - startTime) / 1000);
