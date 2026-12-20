@@ -480,6 +480,37 @@ test('V7 selectTranslatorWorkersForModel prefers Free workers for auto and falls
   assert.deepEqual(selectTranslatorWorkersForModel(router, 'nonexistent-model'), []);
 });
 
+test('V7 stalled Gemini Web stream retries automatically in a fresh chat instead of aborting', async () => {
+  const cues = [
+    {index: 1, startMs: 0, endMs: 1000, text: '快走', translatedText: ''},
+    {index: 2, startMs: 1200, endMs: 2200, text: '小心', translatedText: ''}
+  ];
+  let attempts = 0;
+  const seenNewChat: boolean[] = [];
+  await translateSubtitleCuesViaBrowser(
+    cues,
+    {
+      getReadyWorkers: () => [{id: 'acc_primary', provider: 'gemini', availableModels: ['Auto']}],
+      enqueuePrompt: async (_prompt: string, opts: any) => {
+        attempts++;
+        seenNewChat.push(Boolean(opts?.newChat));
+        if (attempts === 1) {
+          throw Object.assign(
+            new Error('Gemini Web stream stalled (generating, 45s, 9 chars, unchanged 44s)'),
+            {stalled: true, retryable: true}
+          );
+        }
+        return '[1] ឆាប់ទៅ!\n[2] ប្រយ័ត្ន!';
+      }
+    },
+    {batchSize: 25, autoGlossary: false}
+  );
+  assert.equal(attempts, 2);
+  assert.equal(seenNewChat[1], true);
+  assert.equal(cues[0].translatedText, 'ឆាប់ទៅ!');
+  assert.equal(cues[1].translatedText, 'ប្រយ័ត្ន!');
+});
+
 test('V7 completed translation reflects failed review, current speech gaps and timing sample', () => {
   const job = {
     status: 'completed', cuesVersion: 10, qualityReport: {passed: true},

@@ -1229,6 +1229,8 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
           model: options.model,
           accountId: workerId,
           statusLabel: `Cleaning & completing ${sliceIdx.length} subtitle line(s) in ${targetName}...`,
+          timeoutMs: 90000,
+          stallTimeoutMs: 45000,
           newChat: true,
           signal: options.signal
         });

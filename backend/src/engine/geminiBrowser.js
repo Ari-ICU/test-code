@@ -3120,9 +3120,23 @@ class GeminiBrowserController extends EventEmitter {
     // Keep polling with the same validation and cancellation rules during
     // overtime. Only recent changes may extend a non-review deadline.
     const idleMs = Number(options.reviewIdleMs) || 0;
+    const shortStallMs = idleMs || options.stallTimeoutMs === 0 ? 0 : (Number(options.stallTimeoutMs) || 60000);
+    const longStallMs = shortStallMs ? Math.max(shortStallMs, 90000) : 0;
     const deadline = startTime + timeoutMs + (idleMs ? 0 : 90000);
     const hardDeadline = deadline + 90000;
     const idleFor = () => Date.now() - startTime - lastChangeSec * 1000;
+    const tryStopGeneration = async () => {
+      try {
+        await session.evaluate(() => {
+          const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+          const stop = btns.find((b) => {
+            const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '')).toLowerCase();
+            return (label.includes('stop') || b.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) && b.offsetParent !== null;
+          });
+          if (stop) stop.click();
+        });
+      } catch (_) {}
+    };
     while (Date.now() < hardDeadline) {
       if (idleMs) {
         if (firstTextSec === null ? Date.now() >= deadline : idleFor() >= idleMs) break;
@@ -3151,6 +3165,22 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       reportProgress(sawNewResponse ? snapshot : {extractedText: ''});
+      if (
+        shortStallMs > 0 &&
+        sawNewResponse &&
+        firstTextSec !== null &&
+        snapshot.isStopVisible &&
+        !snapshot.turnSettled &&
+        idleFor() >= (lastText.length < 40 ? shortStallMs : longStallMs)
+      ) {
+        await tryStopGeneration();
+        const elapsed = Math.floor((Date.now() - startTime) / 1000);
+        const unchanged = Math.floor(idleFor() / 1000);
+        throw Object.assign(
+          new Error(`Gemini Web stream stalled (${waitState}, ${elapsed}s, ${lastText.length} chars, unchanged ${unchanged}s)`),
+          {stalled: true, retryable: true}
+        );
+      }
       if (sawNewResponse && snapshot.extractedText) {
         if (onStreamUpdate && snapshot.extractedText !== lastText) {
           try {
