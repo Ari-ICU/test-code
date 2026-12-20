@@ -25,9 +25,10 @@ function repairHint(result: ReviewValidationResult): string | undefined {
 export async function recoverReview(
   raw: string, items: {id: number}[], requireDetails: boolean,
   guard: () => void, submit: (items: {id: number}[], part: number, hint: string) => Promise<string>,
-  dimensions?: readonly string[]
+  dimensions?: readonly string[],
+  report?: (reason:string) => void
 ): Promise<ReviewValidationResult> {
-  if (dimensions) return recoverCompactReview(raw, items, requireDetails, guard, submit, dimensions);
+  if (dimensions) return recoverCompactReview(raw, items, requireDetails, guard, submit, dimensions, report);
   const initial = validateStructuredReviewOutput(raw, items.map(item => item.id), requireDetails);
   const hint = repairHint(initial);
   if (!hint || !items.length) return initial;
@@ -69,11 +70,28 @@ export function compactReviewFormat(dimensions: readonly string[]) {
     '. For changes set approved:false and include correctedKhmer, reason, category, severity, confidence on that object. No nested corrections.\n';
 }
 
+// Some replies contain the requested records as a bare JSON array. Decode
+// the entire array before checking IDs, never just its first/last braces.
+function compactPayload(raw: string) {
+  const body = raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1]?.trim() ?? raw.trim();
+  if (body.startsWith('[')) {
+    const rows = JSON.parse(body);
+    return {reviews:rows};
+  }
+  return JSON.parse(extractJsonPayload(raw) || '');
+}
+
 function readCompact(raw: string, items: {id:number}[], details: boolean, dimensions: readonly string[]) {
   const ids = items.map(i => i.id);
   let parsed: any;
-  try { parsed = JSON.parse(extractJsonPayload(raw) || ''); }
-  catch { return validateStructuredReviewOutput(raw, ids, details); }
+  try { parsed = compactPayload(raw); }
+  catch {
+    // Never extract an inner object from a truncated array.
+    const code = raw?.trim() ? 'malformed_json' : 'empty_response';
+    return {ok:false, error:code, errorDetail:'Expected a complete JSON review',
+      validationErrors:[{code, field:'$', message:'Cannot decode review'}],
+      reviewsById:new Map(), duplicateIds:[], unknownIds:[], missingIds:ids} as ReviewValidationResult;
+  }
   if (Array.isArray(parsed?.reviews)) {
     for (const row of parsed.reviews) {
       const scores = row?.scores;
@@ -89,15 +107,18 @@ function readCompact(raw: string, items: {id:number}[], details: boolean, dimens
 export async function recoverCompactReview(
   raw: string, items: {id:number}[], details: boolean,
   guard: () => void, submit: (items: {id:number}[], part:number, hint:string) => Promise<string>,
-  dimensions: readonly string[]
+  dimensions: readonly string[],
+  report?: (reason:string) => void
 ): Promise<ReviewValidationResult> {
   const result = readCompact(raw, items, details, dimensions);
   if (result.ok && !result.missingIds.length) return result;
+  report?.(result.ok ? 'missing IDs: ' + result.missingIds.length :
+    result.error + ' (' + result.validationErrors.map(e => e.code).slice(0,3).join(', ') + ')');
   if (result.error === 'unknown_id' || result.error === 'duplicate_id') return result;
 
   let rows: any[] = [];
   if (result.ok || result.error === 'invalid_schema') {
-    const parsed = JSON.parse(extractJsonPayload(raw)!);
+    const parsed = compactPayload(raw);
     if (!Array.isArray(parsed?.reviews) || Object.keys(parsed).length !== 1) return result;
     rows = parsed.reviews;
     const expected = new Set(items.map(i => i.id));
@@ -122,6 +143,9 @@ export async function recoverCompactReview(
       const reply = await submit(group, ++part, 'Return valid JSON for exactly these IDs once each: ' + group.map(g => g.id).join(', '));
       guard();
       const next = readCompact(reply, group, details, dimensions);
+      if (!next.ok || next.missingIds.length) {
+        report?.('repair ' + part + ': ' + (next.error || 'missing IDs: ' + next.missingIds.length));
+      }
       if (!next.ok && next.error !== 'malformed_json' && next.error !== 'empty_response') return next;
       for (const item of group) {
         const valid = next.reviewsById.get(item.id);

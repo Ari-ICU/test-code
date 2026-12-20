@@ -4156,7 +4156,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               idempotencyKey: proIdempotencyKey + ':repair:' + part,
               statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
             });
-          }, requireDetails ? semanticDimensions : undefined);
+          }, requireDetails ? semanticDimensions : undefined, reason =>
+            this.logStructured('warn', `Gemini QA batch ${batch.batchIndex + 1}/${batch.totalBatches} · ${reason}`, 'gemini'));
           if (!validation.ok) {
             // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
             const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;

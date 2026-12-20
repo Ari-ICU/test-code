@@ -273,3 +273,19 @@ test('Gemini QA waits for review rows through a 9-character prelude on main and 
     assert.ok(elapsed < 2000);
   } finally { Date.now = now; }
 });
+
+test('Gemini reads a single JSON code block beside a status label in the current turn', async () => {
+  const ctrl = new GeminiBrowserController();
+  const answer = '[{"id":7,"approved":true}]';
+  const block = {textContent:answer};
+  const clone = {innerText:'123456789',
+    querySelectorAll:(s:string) => s.startsWith('pre, code') ? [block] : []};
+  const turn = {getAttribute:()=> 'complete',cloneNode:()=>clone};
+  const doc = {querySelectorAll:()=>[turn], querySelector:()=>null};
+  ctrl.page = {
+    waitForTimeout:async()=>{},
+    evaluate:async (fn:Function,...args:any[]) =>
+      runInNewContext('('+fn.toString()+')(...args)',{document:doc,args})
+  };
+  assert.equal(await ctrl._waitForResponseComplete(0,3000,null,{expectReviewJson:true}),answer);
+});

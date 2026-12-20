@@ -3032,3 +3032,26 @@ test('V8 hands off an unsent batch when a second picker fails verification', asy
     assert.deepEqual(submitted.sort((a,b)=>a-b),Array.from({length:32},(_,i)=>i+1));
   } finally { cleanup(); }
 });
+
+test('Review arrays use strict ID validation and report repair causes without dialogue', async () => {
+  const {recoverCompactReview} = require('../src/workforce/review-recovery');
+  const {semanticDimensions} = require('../src/workforce/review-validator');
+  const rows = [7,11].map(id => ({id,approved:true,scores:[5,5,4,4,5]}));
+  const logs = [];
+  const attempts = [];
+  const run = raw => recoverCompactReview(raw, rows, true, () => {}, async group => {
+    attempts.push(group.map(r => r.id));
+    return JSON.stringify(group);
+  },semanticDimensions, reason => logs.push(reason));
+  const success = await run('```json\n' + JSON.stringify(rows) + '\n```');
+  assert.equal(success.ok,true);
+  assert.equal(success.reviewsById.size,2);
+  assert.equal((await run(JSON.stringify([rows[0],rows[0]]))).ok,false);
+  assert.equal((await run(JSON.stringify([{id:5,approved:true}]))).ok,false);
+  assert.equal(attempts.length,0);
+  assert.equal((await run(JSON.stringify([rows[0]]))).ok,true);
+  assert.equal((await run('[{"reviews":[{"id":7,"approved":true}]}')).ok,true);
+  assert.deepEqual(attempts,[[11],[7,11]]);
+  assert.ok(logs.includes('missing IDs: 1'));
+  assert.ok(logs.some(m=>m.startsWith('malformed_json')));
+});

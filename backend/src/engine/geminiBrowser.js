@@ -2941,7 +2941,7 @@ class GeminiBrowserController extends EventEmitter {
       // Only a review row starts the shorter inactivity timer. Completion and
       // provider errors are still handled independently of this progress hint.
       const waitingForReview = options.expectReviewJson && firstTextSec === null &&
-        !/"reviews"\s*:\s*\[\s*\{\s*"[^"]+"\s*:/.test(snapshot.extractedText || '');
+        !/(?:"reviews"\s*:|^\s*(?:```(?:json)?\s*)?)\s*\[\s*\{\s*"[^"]+"\s*:/.test(snapshot.extractedText || '');
       if (!waitingForReview && length && snapshot.extractedText !== lastText) {
         firstTextSec ??= seconds;
         lastChangeSec = seconds;
@@ -2962,7 +2962,7 @@ class GeminiBrowserController extends EventEmitter {
     const marker = crypto.randomUUID();
     let reconnects = 0;
     const readSnapshot = (page, reconnecting) =>
-      page.evaluate((prevCount, token, verifyTurn, accountIndex) => {
+      page.evaluate((prevCount, token, verifyTurn, accountIndex, expectReviewJson) => {
         const errSelectors = ['.error-message', 'error-message', '[data-test-id*="error"]', '.response-error', '.toast-message'];
         for (const sel of errSelectors) {
           const el = document.querySelector(sel);
@@ -3026,7 +3026,9 @@ class GeminiBrowserController extends EventEmitter {
 
         let extractedText = '';
         if (targetContainer) {
-          const contentEl =
+          // In review mode a status label and the JSON code block can be
+          // siblings. Inspect the whole current turn after removing thoughts.
+          const contentEl = expectReviewJson ? targetContainer :
             targetContainer.querySelector('[data-model-response-turn-id]') ||
             targetContainer.querySelector('message-content') ||
             targetContainer.querySelector('.markdown') ||
@@ -3059,6 +3061,12 @@ class GeminiBrowserController extends EventEmitter {
           });
 
           extractedText = (clone.innerText || '').trim();
+          if (expectReviewJson) {
+            const blocks = Array.from(clone.querySelectorAll('pre, code, [data-testid="code-content"]'))
+              .filter(el => !el.parentElement?.closest('pre, code, [data-testid="code-content"]'))
+              .map(el => (el.textContent || '').trim()).filter(text => text.startsWith('{') || text.startsWith('['));
+            if (blocks.length === 1) extractedText = blocks[0];
+          }
         }
 
         return {
@@ -3067,7 +3075,7 @@ class GeminiBrowserController extends EventEmitter {
           turnSettled,
           extractedText
         };
-    }, initialCount, marker, reconnecting, this.googleAccountIndex);
+    }, initialCount, marker, reconnecting, this.googleAccountIndex, Boolean(options.expectReviewJson));
 
     const lostTurn = () => Object.assign(new Error(
       'Gemini disconnected. Could not verify the original response. Saved work retained.'
