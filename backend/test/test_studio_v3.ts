@@ -124,3 +124,27 @@ test('Gemini accepts stable complete and settled turns but respects a visible st
     await assert.rejects(ctrl._waitForResponseComplete(0, 5000), /Timed out/);
   } finally { Date.now = now; }
 });
+
+test('V8 review deadlines stop idle replies and allow fresh output beyond the estimate', async () => {
+  const ctrl = new GeminiBrowserController();
+  const originalNow = Date.now;
+  let elapsed = 0;
+  let generating = true;
+  ctrl.page = {
+    waitForTimeout: async (ms: number) => { elapsed += ms; },
+    evaluate: async () => ({
+      totalContainers:1, turnSettled:true,
+      extractedText:generating ? 'partial' : elapsed < 8000 ? String(elapsed) : 'complete',
+      isStopVisible:generating || elapsed < 8000
+    })
+  };
+  try {
+    Date.now = () => elapsed;
+    await assert.rejects(ctrl._waitForResponseComplete(0,60000,null,{reviewIdleMs:5000}), /Timed out/);
+    assert.ok(elapsed < 8000);
+    generating = false;
+    elapsed = 0;
+    assert.equal(await ctrl._waitForResponseComplete(0,5000,null,{reviewIdleMs:5000}), 'complete');
+    assert.ok(elapsed > 8000);
+  } finally { Date.now = originalNow; }
+});

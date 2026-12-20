@@ -1,3 +1,4 @@
+import { withChromePortLock } from '../engine/geminiBrowser';
 import { atomicWrite } from '../jobs/checkpoints';
 import {
   BadRequestException,
@@ -33,7 +34,8 @@ import {
   isFindingPendingHumanApproval,
   recordAgentSuggestion,
 } from './review-validator';
-import { recoverReview, reviewFormat } from './review-recovery';
+import { reviewAccounts, reviewDeadline, reviewKey, reviewSize } from './adaptive-review';
+import { recoverReview, reviewFormat, compactReviewFormat } from './review-recovery';
 import {
   classifyModels,
   mapDiscoverySourceToVerificationSource,
@@ -825,12 +827,13 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Never replay a possibly submitted browser request on startup. Automatic
-  // recovery is opt-in and limited to checkpoints between requests.
+  // recovery only runs between requests for V8 or explicitly opted-in legacy jobs.
   private resumeReadyCheckpoint() {
-    if (process.env.STUDIO_AUTO_RESUME_REVIEWS !== 'true' || this.activeJobRuns.size) return;
+    if (process.env.STUDIO_AUTO_RESUME_REVIEWS === 'false' || this.activeJobRuns.size) return;
     for (const id of this.interruptedJobs) {
       const state = this.jobStates.get(id);
       const job = this.translationService.getJob(id);
+      if (!state?.adaptiveReview && process.env.STUDIO_AUTO_RESUME_REVIEWS !== 'true') continue;
       if (!state || !job || state.approvalStatus !== 'pending' || job.status !== 'completed' ||
           job.contextChanged || job.cuesVersion !== state.cuesVersion ||
           state.batches.some(b => b.stage === 'failed' || b.stage === 'translating' || b.stage === 'reviewing' ||
@@ -1114,7 +1117,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         const existing = this.jobStates.get(job.id);
         const existingApproved = existing && existing.approvalStatus === 'approved';
         if (!existing || (!existingApproved && existing.batches.every((b) => b.stage === 'waiting' || b.stage === 'translating'))) {
-          const batches = this.ensureTranslationKeys(job.id, this.buildBatches(cues, Number(job.batchSize) || 25)).map((b) => ({
+          const batches = this.ensureTranslationKeys(job.id, this.buildBatches(cues, reviewSize(cues, job.batchSize))).map((b) => ({
             ...b,
             stage: 'translation_completed' as const,
             translatedCount: b.endCueIndex - b.startCueIndex + 1
@@ -1440,11 +1443,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     } finally {release();}
   }
 
-  private getDefaultExecutor(): PromptExecutor {
+  private getDefaultExecutor(accountId = 'acc_primary'): PromptExecutor {
     return {
       getAvailableModels: (refresh = false) => this.browserService.getAvailableModels(refresh),
-      switchModel: (model: string) => this.browserService.switchModel(model),
-      getSelectedModel: () => this.browserService.getSelectedModel(),
+      switchModel: (model: string) => this.browserService.switchModel(model, accountId),
+      getSelectedModel: () => this.browserService.getSelectedModel(accountId),
       enqueuePrompt: (prompt: string, options?: any) => this.browserService.enqueuePrompt(prompt, options)
     };
   }
@@ -3286,16 +3289,26 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       if (retryIndices && existingState.cuesVersion !== job.cuesVersion) {
         throw new ConflictException('Subtitles changed during verification. Refresh before retrying.');
       }
+      const requestedSize = options.batchSize ?? job.batchSize ?? 25;
+      const batchSize = options.skipTranslationIfPresent && job.cues.every(c => c.translatedText?.trim())
+        ? reviewSize(job.cues, requestedSize) : requestedSize;
+      if (options.skipTranslationIfPresent && !options.retryOnlyFailed && !job.contextChanged &&
+          existingState?.approvalStatus === 'approved' && existingState.reviewCacheKey &&
+          existingState.allowGeminiOnlyCompletion === allowGeminiOnlyCompletion &&
+          verification?.reviewer?.model && existingState.reviewCacheKey === reviewKey(job, verification.reviewer.model, useLiveChatGpt)) {
+        return existingState;
+      }
       const batches =
         options.retryOnlyFailed && existingState && existingState.batches.length > 0
           ? existingState.batches
-          : this.buildBatches(job.cues, options.batchSize ?? job.batchSize ?? 25);
+          : this.buildBatches(job.cues, batchSize);
       // V5.2: older checkpoints have no translator key yet; backfill it in place.
       this.ensureTranslationKeys(jobId, batches);
 
       const state: JobWorkforceState = {
         jobId,
         fileName: job.fileName || jobId,
+        adaptiveReview: !options.executorOverride,
         resuming: !!options.retryOnlyFailed,
         enableChatGptQa: useLiveChatGpt, allowGeminiOnlyCompletion,
         linguisticEstimates: options.retryOnlyFailed ? {...existingState?.linguisticEstimates} : {},
@@ -3711,6 +3724,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         cancelled: this.cancelledJobs.has(jobId)
       });
 
+      if (state.approvalStatus === 'approved' && !options.retryOnlyFailed && verification?.reviewer?.model && !this.cancelledJobs.has(jobId) &&
+          state.batches.every(b => b.geminiReview?.status === 'completed' && !b.missingReviewCount &&
+            (!useLiveChatGpt || b.chatgptReview?.status === 'completed'))) {
+        state.reviewCacheKey = reviewKey(job, verification.reviewer.model, useLiveChatGpt);
+      }
       this.persistJobState(state);
       this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
         jobId,
@@ -3864,7 +3882,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const reviewerModel = reviewerInfo?.model;
     // V5.2 account failover: prefer the primary Pro account, else any ready
     // Gemini account with verified access to the reviewer model.
-    const reviewerAccountId = this.pickReviewerAccount(reviewerModel);
+    const fallback = this.pickReviewerAccount(reviewerModel);
+    const accounts = resumeChatGpt ? [fallback] : reviewAccounts(
+      this.browserService.getReadyWorkers?.() || [], reviewerModel || '', fallback);
+    const reviewerAccountId = accounts[0];
     if (reviewerAccountId !== 'acc_primary') {
       this.addWorkflowWarning(state, `Gemini Pro review failed over to account ${reviewerAccountId}`);
     }
@@ -3902,7 +3923,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           status: 'REVIEWING',
           currentJobId: job.id,
           totalBatches: state.batches.length,
-          currentTask: `Reviewing ${reviewableBatches.length} translated batch(es)`,
+          currentTask: `V8 · Reviewing ${reviewableBatches.length} batches with ${accounts.length} Gemini account(s)`,
           progress: 0,
           failedCount: 0,
           approvedLines: 0,
@@ -3992,12 +4013,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    for (let rIdx = 0; rIdx < reviewableBatches.length; rIdx++) {
+    let cursor = 0;
+    let reviewed = 0;
+    const disabledAccounts = new Set<string>();
+    const reviewBatch = async (reviewerAccountId: string, accountExec: PromptExecutor, rIdx: number) => {
       const batch = reviewableBatches[rIdx];
-      if (this.cancelledJobs.has(job.id)) break;
+      if (this.cancelledJobs.has(job.id)) return;
 
       const lockKey = `${job.id}:rev:${batch.batchIndex}`;
-      if (this.inFlightBatches.has(lockKey)) continue;
+      if (this.inFlightBatches.has(lockKey)) return;
       this.inFlightBatches.add(lockKey);
 
       try {
@@ -4014,8 +4038,24 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           this.employees.gemini_pro_reviewer.currentBatchIndex = batch.batchIndex;
           this.persistJobState(state);
 
-          const switchCheck = await this.switchAndVerifyModel('gemini_pro_reviewer', reviewerModel, exec);
+          // Model picker clicks share focus with submissions on the same Chrome
+          // port. Only the picker needs this lock, responses can run in parallel.
+          const verify = () => this.switchAndVerifyModel('gemini_pro_reviewer', reviewerModel, accountExec);
+          const port = this.browserService.getController?.(reviewerAccountId)?.debugPort;
+          const switchCheck = requireDetails && port ? await withChromePortLock(port, verify) : await verify();
+          if (this.cancelledJobs.has(job.id)) return;
           if (!switchCheck.ok) {
+            // A broken picker must not claim every queued batch while the
+            // other account is still generating. No prompt has been sent.
+            disabledAccounts.add(reviewerAccountId);
+            const alternate = accounts.find(id => !disabledAccounts.has(id));
+            if (alternate) {
+              batch.stage = 'translation_completed';
+              batch.geminiReview = undefined;
+              this.addWorkflowWarning(state, 'Reviewer unavailable. Reassigning unsent batch ' + (batch.batchIndex + 1));
+              this.persistJobState(state);
+              return 'unsent';
+            }
             const reason =
               switchCheck.error ||
               `Failed to switch and verify reviewer model "${reviewerModel}" — refusing to submit prompt.`;
@@ -4027,7 +4067,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               this.setStageState(state, 'chatgpt_reviewer', 'SKIPPED', 'Skipped due to Gemini Pro switch failure');
             }
             this.persistJobState(state);
-            continue;
+            return;
           }
 
           const batchPayload = slice.map((c: any, idx: number) => ({
@@ -4043,11 +4083,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           const reviewPrompt = (items: {id: number}[], hint = '') =>
             `You are a Senior Chinese-to-Khmer QA Manager.\n` +
             reviewContext +
-            `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
+            (requireDetails ? '' : `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n`) +
             `Verify any proposedEditForVerification against Chinese before adopting it in correctedKhmer. Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
             `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
             'For timing suggestions include proposedStartMs, proposedEndMs and timestampEvidence.\n' +
-            reviewFormat(semanticDimensions) +
+            (requireDetails ? compactReviewFormat : reviewFormat)(semanticDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
             (hint ? hint + '\n' : '') +
             `Batch:\n${JSON.stringify(items)}`;
@@ -4061,7 +4101,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             try {
               rawReview = await exec.enqueuePrompt(reviewPrompt(batchPayload), {
                 signal: this.reviewSignals.get(job.id)?.signal,
-                timeoutMs: 600000,
+                ...reviewDeadline(batchPayload.length),
                 model: reviewerModel,
                 accountId: reviewerAccountId,
                 newChat: true,
@@ -4076,7 +4116,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             } catch (revErr: any) {
               lastReviewErr = revErr;
               const errMsg = String(revErr?.message || '').toLowerCase();
-              const alreadySubmitted = Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out');
+              const alreadySubmitted = Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out') ||
+                errMsg.includes('gemini returned error response');
               const isBlockingOrDisconnect =
                 /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|login_required|sign-in|rate\s*limit|duplicate/i.test(
                   errMsg
@@ -4098,7 +4139,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               await new Promise((r) => setTimeout(r, 2000));
             }
           }
-          if (this.cancelledJobs.has(job.id)) break;
+          if (this.cancelledJobs.has(job.id)) return;
           if (lastReviewErr) throw lastReviewErr;
           assertCurrent();
 
@@ -4110,12 +4151,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             this.persistJobState(state);
             return exec.enqueuePrompt(reviewPrompt(group, hint), {
               signal: this.reviewSignals.get(job.id)?.signal,
-              timeoutMs: 600000,
+              ...reviewDeadline(group.length),
               model: reviewerModel, accountId: reviewerAccountId, newChat: true,
               idempotencyKey: proIdempotencyKey + ':repair:' + part,
               statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
             });
-          });
+          }, requireDetails ? semanticDimensions : undefined);
           if (!validation.ok) {
             // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
             const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;
@@ -4137,7 +4178,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               status: 'ERROR',
               message: errDetail
             });
-            continue;
+            return;
           }
           // Keep prior findings until a valid replacement arrives, even across interrupted retries.
           if (batch.pendingRecheck) {
@@ -4342,7 +4383,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           correctedTotal += bCorrected;
           tsIssuesTotal += bTsIssues;
 
-          const pct = Math.round(((rIdx + 1) / reviewableBatches.length) * 100);
+          const pct = Math.round(((++reviewed) / reviewableBatches.length) * 100);
           this.employees.gemini_pro_reviewer.progress = pct;
           this.employees.gemini_pro_reviewer.approvedLines = approvedTotal;
           this.employees.gemini_pro_reviewer.rejectedLines = rejectedTotal;
@@ -4397,10 +4438,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           const finalQaPrompt = (items: {id: number}[], hint = '') =>
             `You are the Final Khmer QA Editor (Pass 2 after Gemini Pro Review).\n` +
             reviewContext +
-            `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n` +
+            (requireDetails ? '' : `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n`) +
             `Act as a native Cambodian movie subtitle editor. Check naturalness, grammar, dialogue flow, personality, emotion, readability and speakability separately. Compare every suggestion to the Chinese and preserve its precise meaning.\n` +
             `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary context-specific terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
-            reviewFormat(languageDimensions) +
+            (requireDetails ? compactReviewFormat : reviewFormat)(languageDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
             (hint ? hint + '\n' : '') +
             `Batch:\n${JSON.stringify(items)}`;
@@ -4550,7 +4591,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   idempotencyKey: batchIdempotencyKey + ':repair:' + part,
                   statusLabel: 'ChatGPT Final QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
                 });
-              });
+              }, requireDetails ? languageDimensions : undefined);
               this.activeChatGptAccountId = null;
               if (!valFinal.ok) {
                 cgFailedBatches++;
@@ -4813,7 +4854,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           cgFailedBatches++;
           cgLastError = msg;
           this.persistJobState(state);
-          continue;
+          return;
         }
         batch.geminiReview = { status: 'failed', retries: batch.geminiReview?.retries || 0, error: msg };
         proLastError = msg;
@@ -4831,12 +4872,38 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       } finally {
         this.inFlightBatches.delete(lockKey);
       }
+    };
+    const unsent: number[] = [];
+    const runLane = async (accountId: string) => {
+      const accountExec = requireDetails ? this.getDefaultExecutor(accountId) : exec;
+      while (cursor < reviewableBatches.length && !this.cancelledJobs.has(job.id)) {
+        const index = cursor++;
+        if (await reviewBatch(accountId, accountExec, index) === 'unsent') {
+          unsent.push(index);
+          return;
+        }
+      }
+    };
+    // Drain both accounts and the serialized final pass before releasing the job.
+    const lanes = await Promise.allSettled(accounts.map(runLane));
+    for (const index of unsent) {
+      const next = accounts.find(id => !disabledAccounts.has(id));
+      if (next) {
+        await reviewBatch(next, requireDetails ? this.getDefaultExecutor(next) : exec, index);
+      } else {
+        const batch = reviewableBatches[index];
+        batch.stage = 'failed';
+        batch.lastError = 'No verified reviewer available for unsent batch';
+        batch.geminiReview = {status:'failed', retries:0, error:batch.lastError};
+        this.persistJobState(state);
+      }
     }
 
     if (pendingChatGptPass) {
       state.workflowStage = 'QA_CHECKING';
       await pendingChatGptPass;
     }
+    for (const lane of lanes) if (lane.status === 'rejected') throw lane.reason;
 
     if (!this.cancelledJobs.has(job.id)) {
       const failedProBatches = reviewableBatches.filter((b) => b.stage === 'failed').length;

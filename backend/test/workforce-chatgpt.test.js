@@ -2890,3 +2890,145 @@ test('Timing approval after restart checks the source duration before applying o
   await assert.rejects(svc.approveTimestampProposal(jobId,'legacy'),/exceeds media duration/);
   assert.equal(job.cues[0].endMs,1800);
 });
+
+test('V8 runs two distinct Gemini accounts and preserves exact subtitle coverage through final QA', async () => {
+  const workers = ['acc_primary','second','third'].map(id => ({
+    id, provider:'gemini', availableModels:['gemini-pro-live'], controller:{}
+  }));
+  workers.push({id:'acc_chatgpt_1', provider:'chatgpt', controller:{}});
+  const {svc, job, jobId, cleanup} = createWorkforceHarness({
+    cues: Array.from({length:40}, () => ({text:'快走',translatedText:'ឆាប់ទៅ!'})), chatgptWorkers:workers
+  });
+  try {
+    const active = new Set();
+    let peak = 0;
+    const {executor, calls} = createThreeStageExecutor({
+      proReply: async (prompt, opts) => {
+        assert.ok(!active.has(opts.accountId));
+        active.add(opts.accountId);
+        peak = Math.max(peak, active.size);
+        await new Promise(done => setTimeout(done, opts.accountId === 'second' ? 2 : 15));
+        active.delete(opts.accountId);
+        return approvals(reviewIds(prompt));
+      },
+      chatgptHandler: async prompt => approvals(reviewIds(prompt))
+    });
+    const options = {executorOverride:executor, skipTranslationIfPresent:true, enableChatGptQa:true};
+    const state = await svc.runWorkforcePipeline(jobId, options);
+    assert.equal(peak,2);
+    assert.ok(state.batches.every(b => b.reviewedByChatGpt && b.cueIds.length <= 15));
+    for (const cg of [true,false]) {
+      const ids = calls.filter(c => (c.opts.accountId === 'acc_chatgpt_1') === cg)
+        .flatMap(c => reviewIds(c.prompt)).sort((a,b) => a-b);
+      assert.deepEqual(ids, job.cues.map(c => c.index));
+    }
+    assert.ok(!calls.some(c => c.opts.accountId === 'third'));
+    const total = calls.length;
+    await svc.runWorkforcePipeline(jobId, options);
+    assert.equal(calls.length, total);
+    job.cues[0].translatedText = 'ទៅលឿន!';
+    await svc.runWorkforcePipeline(jobId, options);
+    assert.ok(calls.length > total);
+  } finally { cleanup(); }
+});
+
+test('V8 compact score conversion and targeted repair reject ambiguous IDs', async () => {
+  const {recoverCompactReview} = require('../src/workforce/review-recovery');
+  const {semanticDimensions} = require('../src/workforce/review-validator');
+  const items = [{id:3},{id:7},{id:9}];
+  const submit = async group => {
+    assert.deepEqual(group.map(i => i.id), [7,9]);
+    return approvals([7,9]);
+  };
+  const good = {id:3,approved:true,scores:[5,4,3,2,1]};
+  const run = rows => recoverCompactReview(JSON.stringify({reviews:rows}), items, true, () => {}, submit, semanticDimensions);
+  const result = await run([good,{id:7,approved:'yes'}]);
+  assert.ok(result.ok);
+  assert.equal(result.reviewsById.get(3).scores.characters,4);
+  assert.equal(result.reviewsById.size,3);
+  assert.equal((await run([good,good])).ok,false);
+  assert.equal((await run([good,{id:55, approved:true}])).ok,false);
+});
+
+test('V8 selects verified models on separate tabs and reduces batch size for longer dialogue', () => {
+  const {reviewAccounts,reviewSize} = require('../src/workforce/adaptive-review');
+  const tab = {};
+  const workers = [
+    {id:'acc_primary',availableModels:['fast']},
+    {id:'review1',availableModels:['pro'],controller:{page:tab}},
+    {id:'same-tab',availableModels:['pro'],controller:{page:tab}},
+    {id:'final',provider:'chatgpt',availableModels:['pro']},
+    {id:'closed',availableModels:['pro'],controller:{page:{isClosed:()=>true}}}
+  ];
+  assert.deepEqual(reviewAccounts(workers,'pro','acc_primary'), ['review1']);
+  assert.deepEqual(reviewAccounts([...workers,{id:'review2',availableModels:['pro']}],'pro','acc_primary'), ['review1','review2']);
+  assert.equal(reviewSize([{text:'你'}],25),15);
+  assert.equal(reviewSize([{text:'你'.repeat(60)}],25),12);
+  assert.equal(reviewSize([{text:'你'.repeat(91)}],25),10);
+  assert.equal(reviewSize([{text:'你'}],3),3);
+});
+
+test('V8 live executor verifies each picker and requests only missing IDs before ChatGPT', async () => {
+  const workers = ['acc_primary','second'].map(id => ({
+    id, provider:'gemini', availableModels:['gemini-pro-live'], controller:{debugPort:9223}
+  }));
+  workers.push({id:'acc_chatgpt_1',provider:'chatgpt',controller:{}});
+  const {svc, jobId, cleanup} = createWorkforceHarness({
+    cues:Array.from({length:16}, () => ({text:'快走',translatedText:'ឆាប់ទៅ!'})), chatgptWorkers:workers
+  });
+  try {
+    svc.verifyModels = async () => ({
+      translator:{available:true,model:'4-hydrogen'},reviewer:{available:true,model:'gemini-pro-live'}
+    });
+    const selected = new Map();
+    const requests = [];
+    Object.assign(svc.browserService, {
+      getController: id => workers.find(w => w.id === id)?.controller,
+      switchModel: async (model,id) => {
+        selected.set(id,model);
+        return {success:true,verified:true,model,observedModel:model};
+      },
+      getSelectedModel: async id => ({found:true,normalizedValue:selected.get(id),rawText:selected.get(id)}),
+      enqueuePrompt: async (prompt,opts) => {
+        const ids = reviewIds(prompt);
+        const final = opts.accountId === 'acc_chatgpt_1';
+        if (!final) assert.equal(selected.get(opts.accountId),'gemini-pro-live');
+        assert.match(prompt,/scores as an integer array/);
+        requests.push({ids,final});
+        const returned = !final && ids.length === 15 ? ids.slice(1) : ids;
+        return JSON.stringify({reviews:returned.map(id => ({id,approved:true,scores:Array(final ? 4 : 5).fill(5)}))});
+      }
+    });
+    const state = await svc.runWorkforcePipeline(jobId, {skipTranslationIfPresent:true});
+    assert.equal(state.approvalStatus,'approved');
+    assert.equal(selected.size,2);
+    assert.deepEqual(requests.filter(r => !r.final && r.ids[0] === 1).map(r => r.ids.length), [15,1]);
+    assert.equal(requests.filter(r => r.final).flatMap(r => r.ids).length,16);
+  } finally { cleanup(); }
+});
+
+test('V8 hands off an unsent batch when a second picker fails verification', async () => {
+  const workers = ['acc_primary','second'].map(id => ({id,availableModels:['gemini-pro-live']}));
+  const {svc, jobId, cleanup} = createWorkforceHarness({
+    cues:Array.from({length:32}, () => ({text:'快走',translatedText:'ឆាប់ទៅ!'})), chatgptWorkers:workers
+  });
+  try {
+    svc.verifyModels = async () => ({
+      translator:{available:true,model:'4-hydrogen'},reviewer:{available:true,model:'gemini-pro-live'}
+    });
+    const submitted = [];
+    Object.assign(svc.browserService, {
+      switchModel: async (model,id) => ({success:id==='acc_primary',verified:id==='acc_primary',model}),
+      getSelectedModel: async () => ({found:true,normalizedValue:'gemini-pro-live'}),
+      enqueuePrompt: async (prompt,opts) => {
+        assert.equal(opts.accountId,'acc_primary');
+        const ids = reviewIds(prompt);
+        submitted.push(...ids);
+        return approvals(ids);
+      }
+    });
+    const state = await svc.runWorkforcePipeline(jobId, {skipTranslationIfPresent:true,enableChatGptQa:false});
+    assert.ok(state.batches.every(b => b.geminiReview?.status === 'completed'));
+    assert.deepEqual(submitted.sort((a,b)=>a-b),Array.from({length:32},(_,i)=>i+1));
+  } finally { cleanup(); }
+});

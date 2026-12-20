@@ -1,4 +1,4 @@
-import { validateStructuredReviewOutput, ReviewValidationResult } from './review-validator';
+import { extractJsonPayload, validateStructuredReviewPayload, validateStructuredReviewOutput, ReviewValidationResult } from './review-validator';
 
 export function reviewFormat(dimensions: readonly string[]) {
   const scores = Object.fromEntries(dimensions.map(key => [key, 5]));
@@ -24,8 +24,10 @@ function repairHint(result: ReviewValidationResult): string | undefined {
 // twice, keeping valid sibling groups private until every expected ID passes.
 export async function recoverReview(
   raw: string, items: {id: number}[], requireDetails: boolean,
-  guard: () => void, submit: (items: {id: number}[], part: number, hint: string) => Promise<string>
+  guard: () => void, submit: (items: {id: number}[], part: number, hint: string) => Promise<string>,
+  dimensions?: readonly string[]
 ): Promise<ReviewValidationResult> {
+  if (dimensions) return recoverCompactReview(raw, items, requireDetails, guard, submit, dimensions);
   const initial = validateStructuredReviewOutput(raw, items.map(item => item.id), requireDetails);
   const hint = repairHint(initial);
   if (!hint || !items.length) return initial;
@@ -56,4 +58,82 @@ export async function recoverReview(
     for (const [id, review] of result.reviewsById) reviewsById.set(id, review);
   }
   return { ok: true, reviewsById, missingIds: [], duplicateIds: [], unknownIds: [], validationErrors: [] };
+}
+
+// V8 uses short score arrays on the wire. Expand them only with the rubric
+// from the current pass, then run the same strict validator as legacy JSON.
+export function compactReviewFormat(dimensions: readonly string[]) {
+  return 'Return only {"reviews":[...]} with one flat object per ID. ' +
+    'Use scores as an integer array (1–5) in this order: ' + dimensions.join(', ') +
+    '. Example approval: ' + JSON.stringify({id:1, approved:true, scores:dimensions.map(() => 5)}) +
+    '. For changes set approved:false and include correctedKhmer, reason, category, severity, confidence on that object. No nested corrections.\n';
+}
+
+function readCompact(raw: string, items: {id:number}[], details: boolean, dimensions: readonly string[]) {
+  const ids = items.map(i => i.id);
+  let parsed: any;
+  try { parsed = JSON.parse(extractJsonPayload(raw) || ''); }
+  catch { return validateStructuredReviewOutput(raw, ids, details); }
+  if (Array.isArray(parsed?.reviews)) {
+    for (const row of parsed.reviews) {
+      const scores = row?.scores;
+      if (Array.isArray(scores) && scores.length === dimensions.length)
+        row.scores = Object.fromEntries(dimensions.map((d, i) => [d, scores[i]]));
+    }
+  }
+  return validateStructuredReviewPayload(parsed, ids, details);
+}
+
+// Only salvage rows when the entire envelope and all identities are trustworthy.
+// Do not expose any sibling results until every requested correction validates.
+export async function recoverCompactReview(
+  raw: string, items: {id:number}[], details: boolean,
+  guard: () => void, submit: (items: {id:number}[], part:number, hint:string) => Promise<string>,
+  dimensions: readonly string[]
+): Promise<ReviewValidationResult> {
+  const result = readCompact(raw, items, details, dimensions);
+  if (result.ok && !result.missingIds.length) return result;
+  if (result.error === 'unknown_id' || result.error === 'duplicate_id') return result;
+
+  let rows: any[] = [];
+  if (result.ok || result.error === 'invalid_schema') {
+    const parsed = JSON.parse(extractJsonPayload(raw)!);
+    if (!Array.isArray(parsed?.reviews) || Object.keys(parsed).length !== 1) return result;
+    rows = parsed.reviews;
+    const expected = new Set(items.map(i => i.id));
+    if (rows.some(row => !expected.delete(row?.id))) return result;
+  }
+  const accepted = new Map(result.reviewsById);
+  if (!result.ok) {
+    for (const row of rows) {
+      const one = readCompact(JSON.stringify({reviews:[row]}), [row], details, dimensions);
+      if (one.ok && one.reviewsById.has(row.id)) accepted.set(row.id, one.reviewsById.get(row.id)!);
+    }
+  }
+  let pending = items.filter(i => !accepted.has(i.id));
+  let part = 0;
+  for (const limit of [10, 5, 1]) {
+    if (!pending.length || part >= 6) break;
+    const retry: typeof items = [];
+    for (let i = 0; i < pending.length; i += limit) {
+      if (part >= 6) break;
+      const group = pending.slice(i, i + limit);
+      guard();
+      const reply = await submit(group, ++part, 'Return valid JSON for exactly these IDs once each: ' + group.map(g => g.id).join(', '));
+      guard();
+      const next = readCompact(reply, group, details, dimensions);
+      if (!next.ok && next.error !== 'malformed_json' && next.error !== 'empty_response') return next;
+      for (const item of group) {
+        const valid = next.reviewsById.get(item.id);
+        if (valid) accepted.set(item.id, valid);
+        else retry.push(item);
+      }
+    }
+    pending = retry;
+  }
+  if (accepted.size !== items.length) return {
+    ...result, ok:false, error:'invalid_schema', errorDetail:'Incomplete review after bounded repair',
+    reviewsById:new Map(), missingIds:items.filter(i => !accepted.has(i.id)).map(i => i.id)
+  };
+  return {ok:true, reviewsById:accepted, missingIds:[], validationErrors:[], unknownIds:[], duplicateIds:[]};
 }

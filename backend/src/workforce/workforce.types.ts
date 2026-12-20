@@ -299,6 +299,8 @@ export interface MissingReviewSummary {
 }
 
 export interface JobWorkforceState {
+  adaptiveReview?: boolean;
+  reviewCacheKey?: string;
   resuming?: boolean;
   enableChatGptQa?: boolean;
   allowGeminiOnlyCompletion?: boolean;

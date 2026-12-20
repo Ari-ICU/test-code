@@ -1,7 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { apiRequest } from '../../services/apiClient';
 import { normalizeLabel } from './NameReader';
-import { pronunciation } from './pronunciation';
 
 type Term = { chinese: string; khmer: string };
 type Card = Term & { at: number; side?: string; note?: string };
@@ -53,76 +50,4 @@ export function introductions({ cast = [], glossary = '', cues = [] }: StudyData
     }
   }
   return cards.sort((a,b) => a.at - b.at);
-}
-
-export function StudyCards({ videoRef, source, data, enabled, namesOnly }: {
-  videoRef: React.RefObject<HTMLVideoElement | null>; source: string; data: StudyData; enabled: boolean; namesOnly?:boolean;
-}) {
-  const [titles, setTitles] = useState<Title[]>([]);
-  const [shown, show] = useState<Card | null>(null);
-  const cards = useMemo(() => introductions(data, titles, namesOnly), [data.cast, data.cues, data.glossary, titles, namesOnly]);
-  const latest = useRef(cards);
-  useEffect(() => { latest.current = cards; }, [cards]);
-
-  useEffect(() => {
-    if (!enabled) return;
-    // Preserve cards created with the former manual editor.
-    let saved: Title[] = [];
-    try {
-      const entries = JSON.parse(localStorage.getItem('studio.study.' + source) || '[]');
-      if (Array.isArray(entries)) saved = entries.filter(c => Number.isFinite(c?.at) &&
-        typeof c.chinese === 'string' && typeof c.khmer === 'string' && (!c.note || typeof c.note === 'string'));
-    } catch { /* Local storage is optional. */ }
-    setTitles(saved);
-    if (!source.endsWith('/video-stream')) return;
-    const request = new AbortController();
-    apiRequest<Title[]>(source.replace(/video-stream$/, 'study-cards'), {signal: request.signal})
-      .then(result => { if (!request.signal.aborted && Array.isArray(result)) setTitles([...saved, ...result]); })
-      .catch(error => { if (!request.signal.aborted) console.warn('Using subtitle introductions only', error); });
-    return () => request.abort();
-  }, [enabled, source]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !enabled) return;
-    let previous = video.currentTime * 1000 - 1;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    function clear() {
-      clearTimeout(timer);
-      show(null);
-    }
-    function seek() {
-      clear();
-      previous = video.currentTime * 1000 - 1;
-    }
-    function tick() {
-      if (video.paused || video.seeking || video.ended) return;
-      const now = video.currentTime * 1000;
-      const card = latest.current.find(c => c.at > previous && c.at <= now && now - c.at < 1200);
-      previous = now;
-      if (!card) return;
-      clearTimeout(timer);
-      show(card);
-      timer = setTimeout(() => show(null), 3000);
-    }
-    video.addEventListener('timeupdate', tick);
-    video.addEventListener('seeking', seek);
-    video.addEventListener('ended', clear);
-    return () => {
-      clear();
-      video.removeEventListener('timeupdate', tick);
-      video.removeEventListener('seeking', seek);
-      video.removeEventListener('ended', clear);
-    };
-  }, [videoRef, enabled, source, namesOnly]);
-
-  if (!shown || !enabled) return null;
-  return <div role="status" className="study-intro" data-side={shown.side || 'right'}>
-    <button type="button" aria-label="បិទ" onClick={() => show(null)}>
-      <span lang="zh">{shown.chinese}</span>
-      <span lang="zh-Latn-pinyin">{pronunciation(shown.chinese)}</span>
-      <span lang="km">{shown.khmer}</span>
-      {shown.note && <small lang="km">{shown.note}</small>}
-    </button>
-  </div>;
 }

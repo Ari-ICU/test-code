@@ -37,8 +37,8 @@ interface StudioSubtitleEditorProps {
   retranslatingIndex: number | null;
   subtitleSearch: string;
   showPinyin: boolean;
-  pinyinMode?: 'names'|'all'|'off';
-  onPinyinMode?: (mode:'names'|'all'|'off')=>void;
+  pinyinMode?: 'all'|'off';
+  onPinyinMode?: (mode:'all'|'off')=>void;
   onTogglePinyin: () => void;
   autoFollowCues: boolean;
   onSearchChange: (val: string) => void;
@@ -162,9 +162,8 @@ export function StudioSubtitleEditor({
         <button type="button" disabled={busy || !undo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(true)}>Undo</button>
         <button type="button" disabled={busy || !redo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(false)}>Redo</button>
         {onPinyinMode ? <select aria-label="Pinyin" title="Pinyin" value={pinyinMode}
-          onChange={e=>onPinyinMode(e.target.value as 'names'|'all'|'off')}
+          onChange={e=>onPinyinMode(e.target.value as 'all'|'off')}
           className="ml-auto max-w-32 bg-zinc-900 text-amber-200 text-[11px] py-1 border border-amber-400/30 rounded">
-          <option value="names">Pinyin · តួអង្គ</option>
           <option value="all">Pinyin · ទាំងអស់</option>
           <option value="off">Pinyin · បិទ</option>
         </select> : <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}

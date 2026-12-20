@@ -354,7 +354,7 @@ export default function DashboardPage() {
   const [activeCueIndex, setActiveCueIndex] = useState<number | null>(null);
   const [autoFollowCues, setAutoFollowCues] = useState(true);
   const [showBilingualOverlay, setShowBilingualOverlay] = useState(true);
-  const [pinyinMode,setPinyinMode] = useState<'names'|'all'|'off'>('names');
+  const [pinyinMode,setPinyinMode] = useState<'all'|'off'>('off');
   const showPinyin = pinyinMode !== 'off';
   useEffect(() => {
     try {
@@ -2673,7 +2673,6 @@ export default function DashboardPage() {
               currentTimeSec={currentTimeSec}
               durationSec={videoDurationSec}
               activeSubtitles={visible.map(i=>normalizedStudioCues[i]).filter(Boolean)}
-              namesOnly={pinyinMode === 'names'}
               study={{ cast, cues: currentJob?.cues, glossary: currentJob?.episodeGlossary }}
               showPinyin={showPinyin}
               showBilingualOverlay={showBilingualOverlay}

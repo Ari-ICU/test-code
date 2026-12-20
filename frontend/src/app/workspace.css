@@ -785,39 +785,3 @@
 @media (max-width: 380px) {
   .reel-drawer .reel-ratio { display: none; }
 }
-
-/* Keep the opposite side free for the original character lettering. */
-.study-intro {
-  position: absolute;
-  top: 13%;
-  z-index: 20;
-  max-width: 45%;
-  overflow: hidden;
-  border-radius: 12px;
-  color: #fff;
-  background: rgba(8, 14, 23, .92);
-  box-shadow: 0 8px 32px #0004, inset 0 0 0 1px #ffffff24;
-}
-.study-intro[data-side="right"] { right: 4%; }
-.study-intro[data-side="left"] { left: 4%; }
-.study-intro button {
-  display: grid;
-  justify-items: start;
-  padding: .75em 1.1em;
-  font-size: clamp(14px, 2.25cqw, 24px);
-  text-align: left;
-  line-height: 1.55;
-}
-.study-intro span:first-child { font-size: 1.38em; letter-spacing: .1em; }
-.study-intro [lang="zh-Latn-pinyin"] { color: #ffe08b; margin-bottom: .3em; }
-.study-intro small { color: #92e9de; margin-top: .25em; }
-.study-intro::after {
-  content: '';
-  display: block;
-  height: 2px;
-  background: #67e8d5;
-  transform-origin: left;
-  animation: study-hold 3s linear forwards;
-}
-@keyframes study-hold { to { transform: scaleX(0); } }
-@media (prefers-reduced-motion: reduce) { .study-intro::after { animation: none; } }

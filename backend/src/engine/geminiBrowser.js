@@ -3027,7 +3027,14 @@ class GeminiBrowserController extends EventEmitter {
         };
     }, initialCount);
 
-    while (Date.now() - startTime < timeoutMs) {
+    // Reviews with fresh output may finish past the estimate. Bound both a
+    // stalled stream and total time without replaying a submitted request.
+    const idleMs = Number(options.reviewIdleMs) || 0;
+    const deadline = startTime + timeoutMs;
+    const hardDeadline = deadline + (idleMs ? 90000 : 0);
+    const idleFor = () => Date.now() - startTime - lastChangeSec * 1000;
+    while (Date.now() < hardDeadline) {
+      if (idleMs && (firstTextSec === null ? Date.now() >= deadline : idleFor() >= idleMs)) break;
       if (options.signal?.aborted) {
         throw new Error('Operation cancelled by user');
       }
@@ -3093,7 +3100,7 @@ class GeminiBrowserController extends EventEmitter {
     // soon as the streamed text goes stable (unchanged, generation stopped,
     // balanced fences). Strict downstream JSON validation still guards against
     // applying anything malformed or truncated.
-    const graceDeadline = Date.now() + 90000;
+    const graceDeadline = Date.now() + (idleMs ? 0 : 90000);
     while (Date.now() < graceDeadline) {
       if (options.signal?.aborted) {
         throw new Error('Operation cancelled by user');

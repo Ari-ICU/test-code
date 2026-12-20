@@ -1,7 +1,7 @@
 'use client';
 
 import { NameReader } from './NameReader';
-import { StudyCards, StudyData } from './StudyCards';
+import type { StudyData } from './StudyCards';
 import { studyCue, pronunciation } from './pronunciation';
 import React, { useRef, useState } from 'react';
 import {
@@ -150,7 +150,6 @@ export function StudioVideoPlayer({
             />
 
             {selecting && <NameReader videoRef={videoRef} data={study || {}} close={closeReader}/>}
-            {study && <StudyCards videoRef={videoRef} source={src || ''} data={study} namesOnly={namesOnly} enabled={showPinyin && !selecting}/>}
             {/* Readable Khmer Subtitle Overlay */}
             {!selecting && activeSubtitles.length>0 && (
               <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">
