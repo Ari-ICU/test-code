@@ -33,7 +33,7 @@ Studio groups a translated episode into batches of up to 10, 12 or 15 lines acco
 
 Up to two available Gemini accounts can review different batches at once. Studio checks the model separately on each account and serializes Chrome controls on a shared port. If a model picker fails before submission, the other account can take over. A timeout after submission leaves that batch unresolved. ChatGPT final review runs in sequence while Gemini works on later batches.
 
-The first-response budget starts at 120 seconds plus 12 seconds per line, capped at 360 seconds. Once output appears, the browser allows 90 seconds without changes and up to 90 seconds beyond the initial budget. Status messages include the first text time and time since the last change. Check these separately when diagnosing a timeout.
+Gemini waits 120 seconds plus 12 seconds per line for the first review row, with a minimum of 180 seconds and a maximum of 360 seconds. Placeholder text and code fences do not start the inactivity timer. Once a review row starts, the browser allows 90 seconds without changes and up to 90 seconds beyond the initial budget. Status messages include the first text time and time since the last change. Check these separately when diagnosing a timeout.
 
 A readable response with missing or invalid rows triggers targeted repair. An unreadable response requires rechecking the affected group. Unknown and duplicate IDs invalidate the batch. A completed, approved review can be reused only for the same draft, context, model and final review policy.
 

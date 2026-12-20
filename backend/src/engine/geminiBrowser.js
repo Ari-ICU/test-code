@@ -2937,16 +2937,22 @@ class GeminiBrowserController extends EventEmitter {
     const reportProgress = (snapshot) => {
       const seconds = Math.floor((Date.now() - startTime) / 1000);
       const length = snapshot.extractedText?.length || 0;
-      if (length && snapshot.extractedText !== lastText) {
+      // A new turn can show static UI text or a code fence while Pro thinks.
+      // Only a review row starts the shorter inactivity timer. Completion and
+      // provider errors are still handled independently of this progress hint.
+      const waitingForReview = options.expectReviewJson && firstTextSec === null &&
+        !/"reviews"\s*:\s*\[\s*\{\s*"[^"]+"\s*:/.test(snapshot.extractedText || '');
+      if (!waitingForReview && length && snapshot.extractedText !== lastText) {
         firstTextSec ??= seconds;
         lastChangeSec = seconds;
       }
-      waitState = !length ? 'waiting for response text' :
+      waitState = waitingForReview ? 'waiting for first review row' :
+        !length ? 'waiting for response text' :
         snapshot.isStopVisible ? 'generating' : 'checking completion';
       if (seconds - lastReportedSec < 10) return;
       lastReportedSec = seconds;
-      const timing = firstTextSec === null ? '' :
-        `, first text ${firstTextSec}s, unchanged ${seconds - lastChangeSec}s`;
+      const timing = waitingForReview ? `, initial limit ${Math.round(timeoutMs / 1000)}s` :
+        firstTextSec === null ? '' : `, first text ${firstTextSec}s, unchanged ${seconds - lastChangeSec}s`;
       this.setStatus('busy', `${options.statusLabel || 'Gemini'} · ${waitState} · ${seconds}s, ${length} chars${timing}`);
     };
 
@@ -3045,7 +3051,8 @@ class GeminiBrowserController extends EventEmitter {
           // Strip new-UI code-block header bars (e.g. "Plaintext / download / copy") so language labels don't glue to line [1]
           clone.querySelectorAll('[data-testid="code-block"]').forEach((cb) => {
             Array.from(cb.children).forEach((child) => {
-              if (!child.querySelector('pre, code, [data-testid="code-content"]')) {
+              const content = 'pre, code, [data-testid="code-content"]';
+              if (!child.matches(content) && !child.querySelector(content)) {
                 child.remove();
               }
             });
@@ -3119,8 +3126,6 @@ class GeminiBrowserController extends EventEmitter {
         throw new Error('Operation cancelled by user');
       }
       const snapshot = await captureSnapshot();
-      reportProgress(snapshot);
-
       if (snapshot.error) {
         if (/rate[ _-]?limit|too many requests|quota exceeded|reached (?:your|the) (?:daily )?limit/i.test(snapshot.error))
           this.pauseProvider('rate_limited');
@@ -3137,6 +3142,7 @@ class GeminiBrowserController extends EventEmitter {
         sawNewResponse = true;
       }
 
+      reportProgress(sawNewResponse ? snapshot : {extractedText: ''});
       if (sawNewResponse && snapshot.extractedText) {
         if (onStreamUpdate && snapshot.extractedText !== lastText) {
           try {
@@ -3174,7 +3180,8 @@ class GeminiBrowserController extends EventEmitter {
     }
 
     const elapsed = Math.floor((Date.now() - startTime) / 1000);
-    throw new Error(`Timed out waiting for complete Gemini Web response (${waitState}, ${elapsed}s, ${lastText.length} chars, last change ${elapsed - lastChangeSec}s ago)`);
+    const activity = firstTextSec === null ? 'no response data yet' : `last change ${elapsed - lastChangeSec}s ago`;
+    throw new Error(`Timed out waiting for complete Gemini Web response (${waitState}, ${elapsed}s, ${lastText.length} chars, ${activity})`);
   }
 }
 

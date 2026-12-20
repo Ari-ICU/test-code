@@ -226,3 +226,50 @@ test('Glossary that grows at 179s can settle after 180s, with bounded overtime',
     await assert.rejects(ctrl._waitForResponseComplete(0,90000), /rate limit/i);
   } finally { Date.now = now; }
 });
+
+test('Gemini QA waits for review rows through a 9-character prelude on main and repair requests', async () => {
+  const {reviewDeadline} = require('../src/workforce/adaptive-review');
+  const ctrl = new GeminiBrowserController();
+  const now = Date.now;
+  let elapsed = 0;
+  const log: string[] = [];
+  ctrl.setStatus = (_: string, message: string) => log.push(message);
+  const prefix = '{"reviews":[{"id":1';
+  const reply = prefix + ',"approved":true}]}';
+  let mode = 'late';
+  ctrl.page = {
+    waitForTimeout: async (ms: number) => { elapsed += ms; },
+    evaluate: async () => {
+      if (mode === 'blocked') return {error:'Rate limit exceeded'};
+      if (mode === 'empty' || elapsed < 174000)
+        return {totalContainers:1, isStopVisible:true, extractedText:'123456789'};
+      if (mode === 'stalled' || elapsed < 182000)
+        return {totalContainers:1, isStopVisible:true, extractedText:prefix};
+      return {totalContainers:1, isStopVisible:false, turnSettled:true, extractedText:reply};
+    }
+  };
+  const run = (count: number) => {
+    elapsed = 0;
+    log.length = 0;
+    const options = reviewDeadline(count);
+    return ctrl._waitForResponseComplete(0,options.timeoutMs,null,options);
+  };
+  try {
+    Date.now = () => elapsed;
+    for (const count of [15,1]) {
+      assert.equal(await run(count),reply);
+      assert.ok(elapsed >= 182000 && elapsed < 186000);
+      assert.match(log[0], /waiting for first review row.*9 chars/);
+      assert.ok(!log[0].includes('first text'));
+    }
+    mode = 'stalled';
+    await assert.rejects(run(15), /Timed out.*generating/);
+    assert.ok(elapsed >= 264000 && elapsed < 266000);
+    mode = 'empty';
+    await assert.rejects(run(1), /Timed out.*waiting for first review row/);
+    assert.ok(elapsed >= 180000 && elapsed < 181000);
+    mode = 'blocked';
+    await assert.rejects(run(1), /rate limit/i);
+    assert.ok(elapsed < 2000);
+  } finally { Date.now = now; }
+});
