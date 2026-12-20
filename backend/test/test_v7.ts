@@ -532,3 +532,31 @@ test('Reuse an episode glossary only for matching standalone video settings', as
   assert.equal(result,glossary);
   assert.equal(calls,0);
 });
+
+test('Repair an old OCR group at local cue 14 without renumbering, moving or overwriting other cues', async () => {
+  const {ensureAllCuesTranslated} = require('../src/engine/videoPipeline');
+  const cues = Array.from({length:14}, (_,i) => ({
+    index:i+1, subtitleId:101+i, startMs:i*1000, endMs:i*1000+800, _anchorLocked:true,
+    text:i===13?'4KQQ群：1234567890 唐家参战资格':'我们走',
+    translatedText:i===13?'':'ពួកយើងទៅ'
+  }));
+  const before = structuredClone(cues);
+  let calls = 0;
+  const translation = 'សិទ្ធិចូលរួមប្រយុទ្ធរបស់ត្រកូលថាង';
+  await ensureAllCuesTranslated(cues, {enqueuePrompt: async (prompt:string) => {
+    calls++;
+    assert.match(prompt,/\[14\] SRC: 唐家参战资格/);
+    assert.doesNotMatch(prompt,/1234567890/);
+    if (calls < 3) return '[1] ខុស';
+    assert.match(prompt,/JSON array/);
+    return JSON.stringify([{id:14,translation}]);
+  }}, {targetLanguage:'km'});
+  assert.equal(calls,3);
+  assert.deepEqual(cues.slice(0,13),before.slice(0,13).map((c,i)=>({...c,
+    startTime:new Date(i*1000).toISOString().slice(11,23).replace('.',','),
+    endTime:new Date(i*1000+800).toISOString().slice(11,23).replace('.',',')})));
+  assert.equal(cues[13].subtitleId,114);
+  assert.equal(cues[13].startMs,13000);
+  assert.equal(cues[13].endMs,13800);
+  assert.equal(cues[13].translatedText,translation);
+});

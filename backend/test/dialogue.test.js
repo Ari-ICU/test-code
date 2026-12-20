@@ -29,3 +29,13 @@ test('English captions cannot stand in for a Khmer translation', () => {
     text: '是', translatedText: 'បាទ!', hasExplicitTranslation: true
   });
 });
+
+test('OCR removes a 4K group badge without deleting the dialogue or genuine numbers', () => {
+  const {isLikelyOcrNoiseSegment} = require('../src/engine/khmerUtils');
+  assert.equal(cleanHardsubOcrText('4KQQ群：1234567890 唐家参战资格'), '唐家参战资格');
+  assert.equal(cleanHardsubOcrText('4K00群：1234567890 我们走'), '我们走');
+  assert.equal(cleanHardsubOcrText('我们走\n4KQQ群: 1234567890'), '我们走');
+  assert.equal(isLikelyOcrNoiseSegment('4KQQ群：1234567890'), true);
+  assert.equal(cleanHardsubOcrText('请加入QQ群：1234567890'), '请加入QQ群：1234567890');
+  assert.equal(cleanHardsubOcrText('4KQQ群：1234567890 还有300人'), '还有300人');
+});

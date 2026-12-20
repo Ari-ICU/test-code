@@ -413,6 +413,10 @@ function detectTranslationIssues(sourceText, translatedText, targetLang = 'km', 
 // Match separate OCR fragments only, not "二维码" in legitimate dialogue.
 const QR_FRAGMENT = /(?:^|\s+)(?:[！!\/]+\s*)?(?:[\p{Script=Han}]{0,3}保存\s*二维(?:研|网|弱|吗|碼|码)?(?:[！!\s]|$)|从[相姐][预饭横册]?扫[有到羁二][^\s]{1,5}[码啊锅]|打开[楼微機机][售信]扫[-一1][组扫])[^\n]*$/u;
 
+// The video badge may be read as "4K00群". Require the resolution, group
+// label and long contact number together so ordinary QQ dialogue survives.
+const QQ_VIDEO_BADGE = /(?:^|\s)4\s*K\s*[Q0Ｏ〇O]\s*[Q0Ｏ〇O]\s*群\s*[:：]\s*[0-9０-９]{6,12}(?=\s|$|\p{Script=Han})/iu;
+
 const HARDSUB_AD_BANNER_RE =
   /(?:[^\s，。？！,!?]{0,3}保存\s*二维[码弱吗碼]|[打扫]开\s*[微楼機机][信售]\s*[扫日][一1日][扫日]|L?\s*免[费費]\s*[追进看][剧影劇][^\s]{0,14}|扫[码碼]\s*[关關]注[^\s]{0,12}|[微楼機机][信售]\s*[扫日][一1日][扫日]|首发[哲對对]|公众号[^\s]{0,12})/gu;
 
@@ -423,7 +427,7 @@ function hasHardsubAdWatermark(rawText) {
   const t = String(rawText || '');
   if (!t) return false;
   HARDSUB_AD_BANNER_RE.lastIndex = 0;
-  return QR_FRAGMENT.test(t) || HARDSUB_AD_BANNER_RE.test(t);
+  return QQ_VIDEO_BADGE.test(t) || QR_FRAGMENT.test(t) || HARDSUB_AD_BANNER_RE.test(t);
 }
 
 /**
@@ -436,6 +440,7 @@ function cleanHardsubOcrText(rawText) {
   // Strip embedded QR/WeChat/free-streaming promo banner clauses that sit beside subtitles
   if (hasHardsubAdWatermark(t)) {
     t = t
+      .replace(QQ_VIDEO_BADGE, ' ')
       .replace(QR_FRAGMENT, '')
       .replace(HARDSUB_AD_BANNER_RE, ' ')
       .replace(/\s+(?:L|打开|扫一扫|免费|首发|二维[码弱]?)\b/gu, ' ')

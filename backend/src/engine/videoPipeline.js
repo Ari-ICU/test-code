@@ -1157,6 +1157,11 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
       const cue = cues[i];
       if (cue.humanApproved || cue.locked) continue;
       cue.index ??= i + 1;
+      // Restored media groups can still contain a badge from an older OCR pass.
+      if (cue._anchorLocked && hasHardsubAdWatermark(cue.text)) {
+        const spoken = cleanHardsubOcrText(cue.text);
+        if (spoken) cue.text = spoken;
+      }
       cue.translatedText = cleanTranslatedSubtitleText(cue.translatedText || '', targetLang);
       const chk = detectTranslationIssues(cue.text, cue.translatedText, targetLang);
       if (!chk.ok && !isLikelyOcrNoiseSegment(cue.text)) {
@@ -1180,7 +1185,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
     const workers = selectTranslatorWorkers(geminiBrowser);
     const workerId = options.preferredWorker || workers[round % workers.length]?.id;
 
-    const repairSize = round===1 ? 10 : 5;
+    const repairSize = [10, 5, 1][round - 1];
     for (let off = 0; off < faultyIndices.length; off += repairSize) {
       if (options.signal?.aborted) break;
       const sliceIdx = faultyIndices.slice(off, off + repairSize);
@@ -1214,7 +1219,9 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
         `The lines below were either left untranslated, missed, or contained broken Unicode / foreign characters (e.g. Thai/Chinese leaked into Khmer).\n` +
         `Translate or repair EVERY [ID] cleanly into pure, natural, modern ${targetName} dialogue.\n\n` +
         `${styleGuide}\n${options.movieContext || ""}\n\n` +
-        `OUTPUT ONLY "[ID] clean translated text" lines inside a single code block. Keep every [ID] exact.\n\n` +
+        (round === 3
+          ? `Return only a JSON array with one object: [{"id":${batchCues[0].index},"translation":"<translated dialogue>"}]. Translate SRC only, never the neighboring lines.\n\n`
+          : `OUTPUT ONLY "[ID] clean translated text" lines inside a single code block. Keep every [ID] exact.\n\n`) +
         linesBlock;
 
       try {
