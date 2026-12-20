@@ -512,3 +512,23 @@ test('V7 scans beyond gap 40 and covers the end of long speech intervals', async
   assert.equal(result.scanned, 43);
   assert.deepEqual(ids.slice(-3), ['40000-40500', '42000-48050', '48050-54100']);
 });
+
+test('Reuse an episode glossary only for matching standalone video settings', async () => {
+  const {extractEpisodeGlossaryViaBrowser} = require('../src/engine/videoPipeline');
+  const service = new TranslationService({} as any, {broadcast() {}, addLog() {}} as any);
+  const job = {id:'next', inputType:'video', fileName:'171.mp4', filePath:'/media/171.mp4',
+    sourceVersion:'v1', model:'neon', targetLanguage:'km', movieContext:'original'};
+  const glossary = '王林 -> វ៉ាង លីន';
+  service.activeJobs.set('prior',{...job, id:'prior',status:'error',episodeGlossary:glossary});
+  const saved = (options: any) => (service as any).savedEpisodeGlossary(options);
+  assert.equal(saved(job),glossary);
+  for (const change of [{seriesId:'other'}, {movieContext:'other'}, {model:'auto'}, {filePath:'/other/171.mp4'},
+      {sourceVersion:'v2'}, {targetLanguage:'en'}]) {
+    assert.equal(saved({...job,...change}),undefined);
+  }
+  let calls = 0;
+  const result = await extractEpisodeGlossaryViaBrowser(['王林来了','快点走吧','我们回家'],
+    {enqueuePrompt:async () => { calls++; return ''; }}, {savedEpisodeGlossary:saved(job)});
+  assert.equal(result,glossary);
+  assert.equal(calls,0);
+});

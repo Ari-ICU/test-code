@@ -499,6 +499,20 @@ export class TranslationService {
     return [job.movieContext,contextFor(this.reviewSeries.get(job) || this.library.get(job.seriesId),job.episodeId,cues,job.id)].filter(Boolean).join('\n');
   }
 
+  private savedEpisodeGlossary(job: any): string | undefined {
+    // A new job has its own media directory. Only reuse a generated glossary
+    // for the same standalone source and settings, never across series.
+    if (job.seriesId || job.inputType !== 'video' || !job.sourceVersion || !job.filePath) return;
+    const keys = ['filePath', 'fileName', 'sourceVersion', 'targetLanguage', 'translationStyle',
+      'movieContext', 'model', 'videoMode', 'forceAudioMode'];
+    for (const prior of Array.from(this.activeJobs.values()).reverse()) {
+      if (prior.id === job.id || prior.archived || prior.seriesId || prior.contextChanged ||
+          prior.inputType !== 'video' || !['error', 'paused', 'completed'].includes(prior.status) ||
+          !keys.every(key => prior[key] === job[key])) continue;
+      if (prior.episodeGlossary?.includes(' -> ')) return prior.episodeGlossary;
+    }
+  }
+
   private translationOptions(job: any) {
     const series = job.seriesId ? this.library.get(job.seriesId) : null;
     return {
@@ -572,6 +586,7 @@ export class TranslationService {
             forceAudioMode: job.forceAudioMode,
             audioChunkDurationSec: job.audioChunkDurationSec,
             workDir: job.workDir,
+            savedEpisodeGlossary: this.savedEpisodeGlossary(job),
             resumeCues: job.cues,
             clearChunkCache: false,
             startFreshChat: true,

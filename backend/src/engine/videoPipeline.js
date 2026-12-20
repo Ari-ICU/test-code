@@ -1345,6 +1345,15 @@ async function extractEpisodeGlossaryViaBrowser(sourceLines, geminiBrowser, opti
     } catch (_) {}
   }
 
+  if (!options.clearChunkCache && options.savedEpisodeGlossary) {
+    const cached = options.savedEpisodeGlossary;
+    if (glossaryCacheFile) {
+      fs.mkdirSync(options.workDir, {recursive:true});
+      saveChunk(glossaryCacheFile, cached);
+    }
+    return cached;
+  }
+
   const userNotes = options.movieContext
     ? `\nExisting user notes (preserve these spellings):\n${options.movieContext}\n`
     : '';
@@ -1631,7 +1640,9 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
       onProgress({
         phase: 'analyzing_glossary',
         percent: 9,
-        message: `Analyzing episode character names & glossary (${sampleLines.length} lines) before translating...`
+        message: options.savedEpisodeGlossary && !options.clearChunkCache
+          ? 'Reusing saved glossary for matching episode and translation settings'
+          : `Analyzing episode character names & glossary (${sampleLines.length} lines) before translating...`
       });
       episodeGlossary = await extractEpisodeGlossaryViaBrowser(sampleLines, geminiBrowser, {
         ...options,

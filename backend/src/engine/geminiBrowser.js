@@ -3102,14 +3102,19 @@ class GeminiBrowserController extends EventEmitter {
       throw lostTurn();
     };
 
-    // Reviews with fresh output may finish past the estimate. Bound both a
-    // stalled stream and total time without replaying a submitted request.
+    // Keep polling with the same validation and cancellation rules during
+    // overtime. Only recent changes may extend a non-review deadline.
     const idleMs = Number(options.reviewIdleMs) || 0;
-    const deadline = startTime + timeoutMs;
-    const hardDeadline = deadline + (idleMs ? 90000 : 0);
+    const deadline = startTime + timeoutMs + (idleMs ? 0 : 90000);
+    const hardDeadline = deadline + 90000;
     const idleFor = () => Date.now() - startTime - lastChangeSec * 1000;
     while (Date.now() < hardDeadline) {
-      if (idleMs && (firstTextSec === null ? Date.now() >= deadline : idleFor() >= idleMs)) break;
+      if (idleMs) {
+        if (firstTextSec === null ? Date.now() >= deadline : idleFor() >= idleMs) break;
+      } else if (Date.now() >= deadline &&
+                 (!sawNewResponse || firstTextSec === null || idleFor() >= 30000)) {
+        break;
+      }
       if (options.signal?.aborted) {
         throw new Error('Operation cancelled by user');
       }
@@ -3166,40 +3171,6 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       await session.waitForTimeout(800);
-    }
-
-    // Deadline salvage: deep reviewer models frequently finish right around the
-    // timeout mark, and late UI re-renders (thoughts chips, code-block
-    // decorations) can keep resetting the stability ticks even after Gemini is
-    // done. Bounded overtime grace: poll for up to 90 extra seconds; accept as
-    // soon as the streamed text goes stable (unchanged, generation stopped,
-    // balanced fences). Strict downstream JSON validation still guards against
-    // applying anything malformed or truncated.
-    const graceDeadline = Date.now() + (idleMs ? 0 : 90000);
-    while (Date.now() < graceDeadline) {
-      if (options.signal?.aborted) {
-        throw new Error('Operation cancelled by user');
-      }
-      try {
-        const finalSnap = await captureSnapshot();
-        reportProgress(finalSnap);
-        if (
-          sawNewResponse &&
-          finalSnap.extractedText &&
-          finalSnap.extractedText === lastText &&
-          !finalSnap.isStopVisible &&
-          (finalSnap.extractedText.match(/```/g) || []).length % 2 === 0 &&
-          !/\bTRANSLATION\s*:?\s*$/i.test(finalSnap.extractedText)
-        ) {
-          return finalSnap.extractedText;
-        }
-        if (finalSnap.extractedText && finalSnap.extractedText !== lastText) {
-          lastText = finalSnap.extractedText;
-        }
-      } catch (error) {
-        if (error.promptSubmitted || options.signal?.aborted) throw error;
-      }
-      await session.waitForTimeout(1500);
     }
 
     const elapsed = Math.floor((Date.now() - startTime) / 1000);

@@ -193,3 +193,36 @@ test('CDP recovery reads the same Gemini turn only, without submitting or switch
     }
   } finally { CdpPageSession.prototype.connect = connect; }
 });
+
+test('Glossary that grows at 179s can settle after 180s, with bounded overtime', async () => {
+  const ctrl = new GeminiBrowserController();
+  const now = Date.now;
+  let elapsed = 0;
+  let mode = 'late';
+  const partial = 'a'.repeat(815);
+  const answer = partial + '\n王林 -> វ៉ាង លីន';
+  ctrl.page = {
+    waitForTimeout: async (ms: number) => { elapsed += ms; },
+    evaluate: async () => {
+      if (mode === 'stream') return {totalContainers:1, isStopVisible:true, extractedText:String(elapsed)};
+      if (mode === 'error' && elapsed > 180000) return {error:'Rate limit exceeded'};
+      return {
+        totalContainers:1, isStopVisible:elapsed < 179000 || mode === 'error',
+        extractedText:elapsed < 174000 ? 'x'.repeat(9) : elapsed < 179000 ? 'x'.repeat(71) :
+          elapsed < 181000 ? partial : answer
+      };
+    }
+  };
+  try {
+    Date.now = () => elapsed;
+    assert.equal(await ctrl._waitForResponseComplete(0,90000), answer);
+    assert.ok(elapsed > 181000 && elapsed < 186000);
+    elapsed = 0;
+    mode = 'stream';
+    await assert.rejects(ctrl._waitForResponseComplete(0,90000), /Timed out/);
+    assert.ok(elapsed >= 270000 && elapsed < 271000);
+    elapsed = 0;
+    mode = 'error';
+    await assert.rejects(ctrl._waitForResponseComplete(0,90000), /rate limit/i);
+  } finally { Date.now = now; }
+});
