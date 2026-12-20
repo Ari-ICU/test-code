@@ -3739,6 +3739,14 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       this.reviewSignals.delete(jobId);
       this.activeJobRuns.delete(jobId);
       release();
+      // Publish final QA after the review lock clears without starting another handoff.
+      if (job.status === 'completed' && this.translationService.activeJobs?.get(jobId) === job) {
+        try {
+          this.translationService.broadcastJob?.(job, false);
+        } catch (error) {
+          this.wsHub.addLog('system', 'error', 'Could not refresh final review metrics.');
+        }
+      }
     }
   }
 

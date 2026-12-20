@@ -302,7 +302,7 @@ export class TranslationController {
     const safeId = validateJobId(jobId);
     const job = this.translationService.getJob(safeId);
     if (!job) throw new NotFoundException('Job not found');
-    return sanitizeJobForClient(job);
+    return {...sanitizeJobForClient(job), liveQuality: this.translationService.getJobLiveQuality(job)};
   }
 
   @Post(':jobId/cancel')

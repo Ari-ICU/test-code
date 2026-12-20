@@ -397,6 +397,8 @@ export class TranslationService {
       percent: j.percent,
       message: j.message,
       cueCount: j.cues?.length || 0,
+      autoMode: Boolean(j.autoMode),
+      liveQuality: this.getJobLiveQuality(j),
       cues: j.cues || [],
       outputs: j.outputs,
       exportState: j.exportState
@@ -700,11 +702,11 @@ export class TranslationService {
     });
   }
 
-  broadcastJob(job: any) {
+  broadcastJob(job: any, notifyListeners = true) {
     if (job.archived) return;
-    if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
     const liveQuality = this.getJobLiveQuality(job);
     job.liveQuality = liveQuality;
+    if (job.phase !== 'streaming_batch') this.checkpoints.save(job);
     const safe = sanitizeJobForClient(job);
     this.wsHub.broadcast('job_update', {
       id: safe.id, seriesId:job.seriesId, episodeId:job.episodeId, glossaryVersion:job.glossaryVersion, seriesRevision:job.seriesRevision,
@@ -728,6 +730,7 @@ export class TranslationService {
       liveQuality,
       qualityReport: job.qualityReport || null
     });
+    if (!notifyListeners) return;
     for (const listener of this.onJobProgressListeners) {
       try {
         listener(job);

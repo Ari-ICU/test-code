@@ -479,3 +479,36 @@ test('V7 selectTranslatorWorkersForModel prefers Free workers for auto and falls
   // Unavailable model returns empty array
   assert.deepEqual(selectTranslatorWorkersForModel(router, 'nonexistent-model'), []);
 });
+
+test('V7 completed translation reflects failed review, current speech gaps and timing sample', () => {
+  const job = {
+    status: 'completed', cuesVersion: 10, qualityReport: {passed: true},
+    cues: [{index: 1, startMs: 0, endMs: 1000, text: '快走', translatedText: 'ឆាប់ទៅ!'}],
+    syncEvidence: {durationSec: 2, vad: [{startMs: 0, endMs: 2000}]},
+    autoTimestampSync: {matched: 33, within: 30, coverage: 100}
+  };
+  const workforceState = {workflowStage: 'FAILED', approvalStatus: 'failed', cuesVersion: 10};
+  const live = buildLiveQualityMetrics(job, {workforceState});
+  assert.equal(live.aiVerification, 'FAILED');
+  assert.equal(live.exportStatus, 'BLOCKED');
+  assert.equal(live.speechGaps, 1);
+  assert.equal(live.speechCoveragePct, 50);
+  assert.equal(live.matchedLines, 33);
+  assert.equal(live.withinLines, 30);
+  const stale = buildLiveQualityMetrics(job, {workforceState: {cuesVersion: 9, approvalStatus: 'approved'}});
+  assert.equal(stale.aiVerification, 'NEEDS_REVIEW');
+  assert.equal(stale.exportStatus, 'NEEDS_REVIEW');
+});
+
+test('V7 scans beyond gap 40 and covers the end of long speech intervals', async () => {
+  const vad = Array.from({length: 41}, (_, i) => ({startMs: i * 1000, endMs: i * 1000 + 500}));
+  vad.push({startMs: 42000, endMs: 54100});
+  const ids: string[] = [];
+  const result = await autoMissingDialogue({
+    job: {}, cues: [], vad, durationSec: 55, signal: new AbortController().signal,
+    scanGap: async gap => { ids.push(gap.id); return null; },
+    context: () => '', send: async () => '[]'
+  });
+  assert.equal(result.scanned, 43);
+  assert.deepEqual(ids.slice(-3), ['40000-40500', '42000-48050', '48050-54100']);
+});

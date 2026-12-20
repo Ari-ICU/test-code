@@ -11,6 +11,9 @@ export type LiveQualityMetrics = {
   unresolvedConflicts: number;
   translationCoveragePct: number;
   speechCoveragePct: number | null;
+  speechGaps?: number | null;
+  matchedLines?: number;
+  withinLines?: number;
   matchedWithin100msPct: number | null;
   averageTimingDriftMs: number | null;
   aiVerification: 'PENDING' | 'RUNNING' | 'PASSED' | 'NEEDS_REVIEW' | 'FAILED';
@@ -59,8 +62,11 @@ export function buildLiveQualityMetrics(
 
   let speechCoveragePct: number | null =
     typeof job?.autoTimestampSync?.coverage === 'number' ? job.autoTimestampSync.coverage : null;
-  if (speechCoveragePct === null && vad.length > 0 && durationSec > 0) {
-    speechCoveragePct = speechCoverage(cues, vad, durationSec).coverage;
+  let speechGaps: number | null = null;
+  if (vad.length > 0 && durationSec > 0) {
+    const current = speechCoverage(cues, vad, durationSec);
+    speechCoveragePct = current.coverage;
+    speechGaps = current.gaps.length;
   }
 
   const syncMatched = Number(job?.autoTimestampSync?.matched || 0);
@@ -71,7 +77,9 @@ export function buildLiveQualityMetrics(
   const averageTimingDriftMs =
     typeof job?.autoTimestampSync?.meanDrift === 'number' ? job.autoTimestampSync.meanDrift : null;
 
-  const wf = options.workforceState;
+  const state = options.workforceState;
+  const stale = state?.cuesVersion != null && job?.cuesVersion != null && state.cuesVersion !== job.cuesVersion;
+  const wf = stale ? null : state;
   const qualityReport = job?.qualityReport;
   const isRunning = job?.status === 'running' || Boolean(options.isReviewing);
 
@@ -81,16 +89,22 @@ export function buildLiveQualityMetrics(
   } else if (
     job?.status === 'error' ||
     wf?.status === 'failed' ||
+    wf?.workflowStage === 'FAILED' ||
+    wf?.approvalStatus === 'failed' ||
+    wf?.stageStates?.deterministic_qa?.status === 'FAILED' ||
     (qualityReport && qualityReport.errorCount > 0)
   ) {
     aiVerification = 'FAILED';
   } else if (
+    stale ||
+    (wf?.approvalStatus && wf.approvalStatus !== 'approved') ||
     wf?.status === 'waiting_for_approval' ||
     unresolvedConflicts > 0 ||
     missingIds > 0
   ) {
     aiVerification = 'NEEDS_REVIEW';
   } else if (
+    wf?.approvalStatus === 'approved' ||
     wf?.status === 'completed' ||
     (job?.status === 'completed' && qualityReport?.passed)
   ) {
@@ -104,15 +118,12 @@ export function buildLiveQualityMetrics(
   let exportStatus: LiveQualityMetrics['exportStatus'] = 'NEEDS_REVIEW';
   if (isRunning) {
     exportStatus = 'IN_PROGRESS';
+  } else if (options.exportGate?.allowed === false || aiVerification === 'FAILED' || missingIds || unresolvedConflicts) {
+    exportStatus = 'BLOCKED';
+  } else if (aiVerification === 'NEEDS_REVIEW') {
+    exportStatus = 'NEEDS_REVIEW';
   } else if (options.exportGate?.allowed) {
     exportStatus = 'READY';
-  } else if (
-    job?.status === 'error' ||
-    missingIds > 0 ||
-    unresolvedConflicts > 0 ||
-    (qualityReport && qualityReport.errorCount > 0)
-  ) {
-    exportStatus = 'BLOCKED';
   } else if (job?.status === 'completed' && !options.exportGate && qualityReport?.passed) {
     exportStatus = job?.autoMode ? 'READY' : 'NEEDS_REVIEW';
   }
@@ -126,6 +137,9 @@ export function buildLiveQualityMetrics(
     unresolvedConflicts,
     translationCoveragePct,
     speechCoveragePct,
+    speechGaps,
+    matchedLines: syncMatched,
+    withinLines: syncWithin,
     matchedWithin100msPct,
     averageTimingDriftMs,
     aiVerification,

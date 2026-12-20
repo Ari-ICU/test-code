@@ -204,7 +204,7 @@ export async function autoMissingDialogue(
   const {job, cues, vad, durationSec, signal} = options;
   const minGapMs = Number.isFinite(options.minGapMs) ? Math.max(100, Math.round(options.minGapMs!)) : 150;
   const maxGapMs = Number.isFinite(options.maxGapMs) ? Math.max(minGapMs, Math.round(options.maxGapMs!)) : 12000;
-  const maxGaps = Number.isFinite(options.maxGaps) ? Math.max(1, Math.round(options.maxGaps!)) : 40;
+  const maxGaps = Number.isFinite(options.maxGaps) ? Math.max(1, Math.round(options.maxGaps!)) : Infinity;
   const minConfidence = options.minConfidence ?? 0.85;
   const shortMinConfidence = options.shortMinConfidence ?? 0.9;
   const targetLang = job.targetLanguage || 'km';
@@ -224,15 +224,22 @@ export async function autoMissingDialogue(
 
   const reviewed = new Set<string>(Array.isArray(job.reviewedGaps) ? job.reviewedGaps : []);
   const {gaps} = speechCoverage(cues, vad, durationSec, {minGapMs});
-  const pendingGaps = gaps
-    .map((g) => ({
-      startMs: g.startMs,
-      endMs: Math.min(g.endMs, g.startMs + maxGapMs),
-      id: gapId(g),
-      isShort: g.endMs - g.startMs < 300
-    }))
-    .filter((g) => !reviewed.has(g.id) && g.endMs - g.startMs >= minGapMs)
-    .slice(0, maxGaps);
+  // Keep each media scan bounded without dropping the rest of a long interval.
+  const pendingGaps = [];
+  for (const gap of gaps) {
+    if (pendingGaps.length >= maxGaps) break;
+    if (reviewed.has(gapId(gap))) continue;
+    const duration = gap.endMs - gap.startMs;
+    const parts = Math.ceil(duration / maxGapMs);
+    for (let i = 0; i < parts && pendingGaps.length < maxGaps; i++) {
+      const startMs = gap.startMs + Math.floor(duration * i / parts);
+      const endMs = gap.startMs + Math.floor(duration * (i + 1) / parts);
+      const id = gapId({startMs, endMs});
+      if (!reviewed.has(id) && endMs - startMs >= minGapMs) {
+        pendingGaps.push({startMs, endMs, id, isShort: endMs - startMs < 300});
+      }
+    }
+  }
 
   if (pendingGaps.length === 0) return empty;
 
@@ -257,6 +264,7 @@ export async function autoMissingDialogue(
   });
 
   const candidates: CandidateGap[] = [];
+  let unavailable = false;
   let scanned = 0;
   let skipped = 0;
 
@@ -268,6 +276,7 @@ export async function autoMissingDialogue(
       evidence = await options.scanGap(gap);
     } catch (err: any) {
       if (signal.aborted || err?.name === 'AbortError') throw err;
+      unavailable = true;
       skipped++;
       continue;
     }
@@ -292,7 +301,7 @@ export async function autoMissingDialogue(
       const c = sortedExisting[k];
       if (c.endMs <= gap.startMs) {
         before.push(describe(c, k));
-      } else if (c.startMs >= gap.endMs && after.length < 2) {
+      } else if (c.startMs >= gap.endMs && after.length < 5) {
         after.push(describe(c, k));
       }
     }
@@ -306,13 +315,13 @@ export async function autoMissingDialogue(
       ocr,
       asr,
       words: evidence.words,
-      before: before.slice(-2),
+      before: before.slice(-5),
       after
     });
   }
 
   if (candidates.length === 0) {
-    return {cues, scanned, recovered: [], skipped, unavailable: false};
+    return {cues, scanned, recovered: [], skipped, unavailable};
   }
 
   const batches: CandidateGap[][] = [];
@@ -321,7 +330,6 @@ export async function autoMissingDialogue(
   }
 
   const verified: VerifiedInsert[] = [];
-  let unavailable = false;
 
   for (const [i, batch] of batches.entries()) {
     signal.throwIfAborted();

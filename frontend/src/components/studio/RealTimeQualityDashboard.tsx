@@ -9,6 +9,9 @@ export interface LiveQualityMetrics {
   unresolvedConflicts: number;
   translationCoveragePct: number;
   speechCoveragePct: number | null;
+  speechGaps?: number | null;
+  matchedLines?: number;
+  withinLines?: number;
   matchedWithin100msPct: number | null;
   averageTimingDriftMs: number | null;
   aiVerification: 'PENDING' | 'RUNNING' | 'PASSED' | 'NEEDS_REVIEW' | 'FAILED';
@@ -88,7 +91,12 @@ export function RealTimeQualityDashboard({metrics}: {metrics: LiveQualityMetrics
         />
         <MetricCell label="Translation Coverage" value={fmtPct(metrics.translationCoveragePct)} />
         <MetricCell label="Speech Coverage" value={fmtPct(metrics.speechCoveragePct)} />
-        <MetricCell label="Matched ±100ms" value={fmtPct(metrics.matchedWithin100msPct)} />
+        {metrics.speechGaps != null && (
+          <MetricCell label="Speech gaps ≥300ms" value={String(metrics.speechGaps)} />
+        )}
+        <MetricCell label="Matched ±100ms" value={metrics.matchedLines && metrics.withinLines != null
+          ? `${metrics.withinLines}/${metrics.matchedLines} (${fmtPct(metrics.matchedWithin100msPct)})`
+          : fmtPct(metrics.matchedWithin100msPct)} />
         <MetricCell label="Avg Timing Drift" value={fmtMs(metrics.averageTimingDriftMs)} />
       </div>
     </section>
