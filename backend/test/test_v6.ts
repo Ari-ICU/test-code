@@ -188,3 +188,96 @@ test('Duplicate comparison can repair the earlier draft across a long interval a
   assert.deepEqual(job.cues[2],partner);
   assert.deepEqual(captureTimeline(job.cues),job.masterTimeline);
 });
+
+import {autoDuplicates} from '../src/engine/autoDuplicates';
+
+const fixes=(overrides={})=>JSON.stringify([
+  {id:23,source:'快走',action:'keep'},
+  {id:24,source:'小心',action:'fix',translation:'ប្រយ័ត្ន!',confidence:0.99,...overrides}
+]);
+
+test('A completed SRT automatically contains the correction without any duplicate review endpoint',async()=>{
+  const dir=path.join(process.env.STUDIO_TEST_ROOT!,'data','uploads');
+  fs.mkdirSync(dir,{recursive:true});
+  const filePath=path.join(dir,'automatic.srt');
+  fs.writeFileSync(filePath,'23\n00:00:01,000 --> 00:00:02,000\n快走\n\n24\n00:00:02,500 --> 00:00:04,000\n小心\n');
+  const requests:string[]=[];
+  const router={enqueuePrompt:async(prompt:string,opts:any)=>{
+    requests.push(opts.idempotencyKey);
+    if (opts.idempotencyKey.startsWith('auto-duplicates:')) return fixes();
+    return '[23] ឆាប់ទៅ!\n[24] ឆាប់ទៅ!';
+  }};
+  const service=new TranslationService({getStatus:()=>({status:'ready'}),getPoolRouter:()=>router} as any,
+    {broadcast(){},addLog(){}} as any);
+  const job:any=service.createAndStartJob({fileName:'automatic.srt',filePath,targetLanguage:'km'});
+  for (let n=0;n<100 && job.status==='running';n++) await new Promise(r=>setTimeout(r,10));
+  assert.equal(job.status,'completed',job.message);
+  assert.equal(requests.length,2);
+  assert.deepEqual(job.duplicateCheck,{checked:2,fixed:[24],unavailable:false});
+  assert.deepEqual(job.cues.map(c=>c.translatedText),['ឆាប់ទៅ!','ប្រយ័ត្ន!']);
+  assert.equal(job.cues[1].originalTranslation,'ឆាប់ទៅ!');
+  assert.ok(!job.cues[1].humanApproved);
+  assert.match(fs.readFileSync(job.outputs.srtPath,'utf8'),/24\n00:00:02,500 --> 00:00:04,000\nប្រយ័ត្ន!/);
+});
+
+test('Automatic duplicate checks keep unsafe or uncertain answers and continue after a provider failure',async()=>{
+  const cues=sharedDraft();
+  const job={id:'auto',cues};
+  const options={job,cues,signal:new AbortController().signal,context:()=>''};
+  for (const answer of [fixes({id:23}),fixes({source:'快走'}),fixes({confidence:0.5}),
+    fixes({translation:'小心'}),fixes({translation:'ប្រយ័ត្ន ១២'}),'bad response']) {
+    const result=await autoDuplicates({...options,send:async()=>answer});
+    assert.equal(result.cues,cues);
+    assert.deepEqual(result.fixed,[]);
+  }
+  const failed=await autoDuplicates({...options,send:async()=>{throw new Error('unavailable')}});
+  assert.equal(failed.unavailable,true);
+  assert.equal(failed.cues,cues);
+  const controller=new AbortController();
+  await assert.rejects(autoDuplicates({...options,signal:controller.signal,send:async()=>{
+    controller.abort();
+    return fixes();
+  }}),/abort/i);
+});
+
+test('Auto correction respects locks, manual revisions, retry scope, and stale cue timing',async()=>{
+  for (const flag of [{locked:true},{humanApproved:true},{revisionHistory:[{agent:'human'}]}]) {
+    const cues=sharedDraft();
+    Object.assign(cues[2],flag);
+    const result=await autoDuplicates({job:{},cues,signal:new AbortController().signal,context:()=>'',send:async()=>fixes()});
+    assert.equal(result.cues,cues);
+  }
+  const cues=sharedDraft();
+  const options={job:{},cues,signal:new AbortController().signal,context:()=>''};
+  assert.equal((await autoDuplicates({...options,eligible:new Set([23]),send:async()=>fixes()})).cues,cues);
+  const stale=await autoDuplicates({...options,send:async()=>{cues[2].endMs++;return fixes()}});
+  assert.equal(stale.cues,cues);
+  assert.equal(stale.unavailable,true);
+});
+
+test('Auto-check never submits intentional repeated speech, including different speaker labels',async()=>{
+  const cues=sharedDraft();
+  cues[0].text='តួអង្គ1 快走';
+  cues[2].text='តួអង្គ2 快走';
+  let calls=0;
+  const result=await autoDuplicates({job:{},cues,signal:new AbortController().signal,context:()=>'',
+    send:async()=>{calls++;return '[]'}});
+  assert.equal(calls,0);
+  assert.equal(result.cues,cues);
+});
+
+test('Ambiguous duplicate IDs in one group cannot block correction of the next group',async()=>{
+  const cues=Array.from({length:11},(_,i)=>({index:i+1,text:'你好'+'天地玄黄宇宙洪荒日月星'[i],
+    translatedText:'សួស្តី',startMs:2000*i,endMs:2000*i+1600}));
+  let requests=0;
+  const result=await autoDuplicates({job:{},cues,signal:new AbortController().signal,context:()=>'',
+    send:async prompt=>{
+      const rows=JSON.parse(prompt.split('\n').at(-1)!).lines;
+      if (++requests===1) return 'malformed';
+      return JSON.stringify(rows.map(row=>({id:row.id,source:row.source,action:row.id===11?'fix':'keep',
+        translation:'ជម្រាបសួរ!',confidence:0.98})));
+    }});
+  assert.equal(result.unavailable,true);
+  assert.deepEqual(result.fixed,[11]);
+  assert.deepEqual(captureTimeline(result.cues),captureTimeline(cues));
+});

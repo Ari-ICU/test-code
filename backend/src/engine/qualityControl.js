@@ -506,8 +506,8 @@ function runFullQualityControl(cues, options = {}) {
     issues.push({
       category:'dialogue_integrity',severity:'warning',cueIndex:id,
       message:kind==='translation'
-        ? 'Different Chinese lines #'+firstId+' and #'+id+' share a Khmer translation. Compare both meanings.'
-        : 'Possible repeated dialogue #'+firstId+' and #'+id+'. Check the audio.'
+        ? 'Different Chinese lines #'+firstId+' and #'+id+' share a Khmer translation.'
+        : 'Possible repeated dialogue #'+firstId+' and #'+id+'.'
     });
   }
 

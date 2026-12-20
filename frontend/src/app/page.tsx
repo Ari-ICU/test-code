@@ -82,6 +82,7 @@ interface ExportCheck {
 }
 
 interface TranslationJob {
+  duplicateCheck?:{checked:number;fixed:number[];unavailable:boolean};
   qualityReport?:AutomatedReport;
   id: string;
   fileName: string;
@@ -2733,6 +2734,7 @@ export default function DashboardPage() {
             <StudioSubtitleEditor
               key={currentJob?.id || 'preview'}
               report={currentJob?.qualityReport}
+              duplicateCheck={currentJob?.duplicateCheck}
               reviewDuplicates={currentJob?.id && currentJob.targetLanguage==='km' ? async input=>{
                 const jobId=currentJob.id;
                 if (input.action==='apply') setEditingStructure(true);

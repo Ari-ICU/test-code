@@ -1,3 +1,4 @@
+import {autoDuplicates} from '../engine/autoDuplicates';
 import {duplicateTranslations,comparisonKey,speaker} from '../engine/duplicateTranslations';
 import {captureTimeline,timelineErrors,speechCoverage,gapId} from '../engine/masterTimeline';
 import {formatMsToSrtTime,parseBatchTranslationResponse} from '../engine/subtitleParser';
@@ -249,6 +250,7 @@ export class TranslationService {
       }));
       job.masterTimeline = captureTimeline(job.cues);
       job.reviewedGaps = [];
+      delete job.duplicateCheck;
       job.cuesVersion = (job.cuesVersion || 0) + 1;
       job.exportState = undefined;
       job.status = 'completed';
@@ -384,7 +386,7 @@ export class TranslationService {
   getAllJobs() {
     return Array.from(this.activeJobs.values()).reverse().map((j) => ({
       id: j.id, seriesId:j.seriesId, episodeId:j.episodeId, glossaryVersion:j.glossaryVersion, seriesRevision:j.seriesRevision,
-      qualityReport:j.qualityReport, cuesVersion:j.cuesVersion, lastClientRevision:j.lastClientRevision, episodeGlossary:j.episodeGlossary,
+      duplicateCheck:j.duplicateCheck, qualityReport:j.qualityReport, cuesVersion:j.cuesVersion, lastClientRevision:j.lastClientRevision, episodeGlossary:j.episodeGlossary,
       fileName: j.fileName,
       inputType: j.inputType,
       targetLanguage: j.targetLanguage,
@@ -636,6 +638,8 @@ export class TranslationService {
       }
 
       signal.throwIfAborted();
+      job.cues=await this.repairTranslatedDuplicates(job,job.cues,poolRouter,signal);
+      signal.throwIfAborted();
       job.masterTimeline = captureTimeline(job.cues);
       job.qualityReport = runFullQualityControl(job.cues, {
         vadSegments:job.syncEvidence?.vad,
@@ -689,6 +693,7 @@ export class TranslationService {
       fileName: safe.fileName,
       inputType: job.inputType,
       episodeGlossary: job.episodeGlossary || '',
+      duplicateCheck: job.duplicateCheck,
       qualityReport: job.qualityReport || null
     });
     for (const listener of this.onJobProgressListeners) {
@@ -1048,6 +1053,36 @@ export class TranslationService {
       const {srtPath, srtUrl} = job.outputs;
       job.outputs = {srtPath, srtUrl, srtStage:'draft'};
     }
+  }
+
+  async repairTranslatedDuplicates(job:any,cues:any[],router:any,signal:AbortSignal,model?:string,eligible?:Set<number>) {
+    const original=job.cues;
+    const version=job.cuesVersion;
+    const result=await autoDuplicates({
+      job,cues,signal,eligible,
+      context:rows=>[getTranslationStyleGuide('km',job.translationStyle || 'natural'),
+        this.localizationContext(job,rows)].join('\n'),
+      send:(prompt,key)=>router.enqueuePrompt(prompt,{
+        model:model || (job.model==='cached-srt' ? 'auto' : job.model),signal,newChat:true,
+        timeoutMs:90000,idempotencyKey:key,statusLabel:'Checking duplicate Khmer translations automatically'
+      }),
+      progress:(done,total)=>{
+        const message='Checking duplicate Khmer translations '+(done+1)+'/'+total;
+        this.wsHub.addLog('gemini','info',message);
+        if (job.status==='running') {
+          job.message=message;
+          this.broadcastJob(job);
+        }
+      }
+    });
+    signal.throwIfAborted();
+    if (job.archived || job.cues!==original || job.cuesVersion!==version || this.activeJobs.get(job.id)!==job)
+      throw new ConflictException('Draft changed during automatic duplicate check.');
+    job.duplicateCheck={checked:result.checked,fixed:result.fixed,unavailable:result.unavailable};
+    if (result.checked || result.unavailable) this.wsHub.addLog('gemini',result.unavailable?'warn':'info',
+      'Duplicate check · '+result.checked+' checked · '+result.fixed.length+' corrected'+
+      (result.unavailable?' · remaining drafts preserved':''));
+    return result.cues;
   }
 
   private readonly duplicateRequests = new WeakSet<object>();
@@ -1760,8 +1795,11 @@ export class TranslationService {
       });
 
       job.abortController.signal.throwIfAborted();
-      const finalCues = job.cues.map((c,i) => c.locked || c.humanApproved ? c
+      const polishedDraft = job.cues.map((c,i) => c.locked || c.humanApproved ? c
         : {...c,translatedText:polishedCues[i].translatedText});
+
+      const finalCues=await this.repairTranslatedDuplicates(job,polishedDraft,poolRouter,job.abortController.signal,model);
+      job.abortController.signal.throwIfAborted();
 
       // Sync chunk cache SRTs on disk if counts align so future cache restores keep the modernized Khmer
       try {

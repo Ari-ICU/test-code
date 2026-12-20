@@ -31,7 +31,7 @@ export function SyncDashboard({report, jobId, seek, onSaved}:{
       <span>Early starts {m.early} · Late starts {m.late}</span>
       <span>Mean absolute drift {m.meanDrift===null?'—':m.meanDrift+' ms'}</span>
       <span>Possible spoken repeats {m.duplicates}</span>
-      {!!m.duplicateTranslations && <span className="text-amber-200">Shared Khmer translations {m.duplicateTranslations} · Review in Subtitles → Duplicates</span>}
+      {!!m.duplicateTranslations && <span className="text-amber-200">Shared Khmer translations {m.duplicateTranslations} · Details in Subtitles → Duplicates</span>}
     </div>
     {!!m.missing.length && <p className="text-amber-300">Missing translations · {m.missing.join(', ')}</p>}
     {gap && <>

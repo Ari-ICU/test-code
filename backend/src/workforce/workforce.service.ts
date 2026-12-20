@@ -3321,6 +3321,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
         const translatorModel = verification.translator.model;
         let totalTranslated = 0;
         let totalNewlyTranslated = 0;
+        const freshlyTranslated=new Set<number>();
         let totalSkippedPreTranslated = 0;
         let totalFailedTrans = 0;
 
@@ -3530,6 +3531,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 for (let i=0;i<missing.length;i+=size) await translateRows(missing.slice(i,i+size),pass+1);
               };
               await translateRows(editable,0);
+              for (const row of editable) freshlyTranslated.add(row.id);
               const batchOk = slice.length;
               batch.translatedCount = batchOk;
               totalTranslated += batchOk;
@@ -3658,6 +3660,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           return state;
         }
 
+        if (freshlyTranslated.size && this.translationService.repairTranslatedDuplicates) {
+          const corrected=await this.translationService.repairTranslatedDuplicates(
+            job,job.cues,exec,controller.signal,translatorModel,freshlyTranslated);
+          controller.signal.throwIfAborted();
+          if (corrected!==job.cues) {
+            this.translationService.updateCues(jobId,corrected,{actor:'system'});
+            this.persistJobState(state);
+          }
+        }
         if (totalNewlyTranslated === 0 && totalSkippedPreTranslated > 0) {
           this.setStageState(
             state,

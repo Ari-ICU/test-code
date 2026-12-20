@@ -25,6 +25,7 @@ export type AutomatedReport = {
 };
 interface StudioSubtitleEditorProps {
   report?:AutomatedReport;
+  duplicateCheck?:{checked:number;fixed:number[];unavailable:boolean};
   reviewDuplicates?:React.ComponentProps<typeof DuplicateReview>['run'];
 
   cast: {id:string;chinese:string;khmer:string}[];
@@ -64,7 +65,7 @@ function getCueStatus(cue: StudioCue): { kind: 'ok' | 'missing' | 'warning'; lab
 }
 
 export function StudioSubtitleEditor({
-  cast, onReview, busy, cueListRef, report, reviewDuplicates,
+  cast, onReview, busy, cueListRef, report, reviewDuplicates, duplicateCheck,
   cues,
   activeCueIndex,
   retranslatingIndex,
@@ -199,6 +200,10 @@ export function StudioSubtitleEditor({
           })}
         </div> : <p className="mt-2">Run the timing and quality check for a detailed report.</p>}
       </details>
+      {duplicateCheck && !busy && cues.length>1 && <div className="px-3 pt-2 text-[11px] text-teal-200">
+        Auto-check · {duplicateCheck.checked} checked · {duplicateCheck.fixed.length} fixed
+        {duplicateCheck.unavailable && <span className="text-amber-200"> · Incomplete check, drafts kept</span>}
+      </div>}
       {reviewDuplicates && cues.length>1 && <DuplicateReview cues={cues} busy={busy}
         count={report?.checks?.dialogueIntegrity?.duplicateCount} run={reviewDuplicates} jump={onJumpToCue}/>}
       {/* Search & Filter Bar */}
