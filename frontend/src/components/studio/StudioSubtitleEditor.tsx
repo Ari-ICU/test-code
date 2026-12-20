@@ -168,7 +168,7 @@ export function StudioSubtitleEditor({
           <option value="all">Pinyin · ទាំងអស់</option>
           <option value="off">Pinyin · បិទ</option>
         </select> : <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
-          title="Show Pinyin and pause for 3 seconds on introductions"
+          title="Show Pinyin for subtitles without pausing playback"
           className={`ml-auto px-2 py-0.5 rounded border text-[11px] font-medium ${showPinyin
             ? 'bg-amber-500/10 text-amber-200 border-amber-400/35'
             : 'border-zinc-700 text-zinc-400 hover:text-zinc-100'}`}>

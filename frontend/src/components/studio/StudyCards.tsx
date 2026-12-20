@@ -101,29 +101,24 @@ export function StudyCards({ videoRef, source, data, enabled, namesOnly }: {
       const card = latest.current.find(c => c.at > previous && c.at <= now && now - c.at < 1200);
       previous = now;
       if (!card) return;
-      video.pause();
+      clearTimeout(timer);
       show(card);
-      timer = setTimeout(() => {
-        if (video.paused && !video.seeking && !video.ended && !document.hidden)
-          video.play().catch(clear);
-      }, 3000);
+      timer = setTimeout(() => show(null), 3000);
     }
     video.addEventListener('timeupdate', tick);
     video.addEventListener('seeking', seek);
-    video.addEventListener('play', clear);
     video.addEventListener('ended', clear);
     return () => {
       clear();
       video.removeEventListener('timeupdate', tick);
       video.removeEventListener('seeking', seek);
-      video.removeEventListener('play', clear);
       video.removeEventListener('ended', clear);
     };
   }, [videoRef, enabled, source, namesOnly]);
 
   if (!shown || !enabled) return null;
   return <div role="status" className="study-intro" data-side={shown.side || 'right'}>
-    <button type="button" aria-label="បន្តចាក់" onClick={() => videoRef.current?.play().catch(() => {})}>
+    <button type="button" aria-label="បិទ" onClick={() => show(null)}>
       <span lang="zh">{shown.chinese}</span>
       <span lang="zh-Latn-pinyin">{pronunciation(shown.chinese)}</span>
       <span lang="km">{shown.khmer}</span>
