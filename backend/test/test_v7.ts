@@ -7,7 +7,7 @@ import {autoFixTimestamps, audioEvidenceForCue} from '../src/engine/speechSync';
 import {autoDuplicates} from '../src/engine/autoDuplicates';
 import {buildLiveQualityMetrics} from '../src/engine/qualityDashboard';
 import {captureTimeline} from '../src/engine/masterTimeline';
-import {translateSubtitleCuesViaBrowser} from '../src/engine/videoPipeline';
+import {translateSubtitleCuesViaBrowser, selectTranslatorWorkersForModel} from '../src/engine/videoPipeline';
 import {TranslationService} from '../src/translation/translation.service';
 
 function baseCues() {
@@ -455,4 +455,27 @@ test('V7 Fully Automatic Mode allows release only when QC passes with zero unres
   assert.equal(autoBlocked.exportGate.allowed, false);
   assert.ok(autoBlocked.exportGate.blockingReasons.some((r) => r.includes('duplicate translation conflict')));
   assert.equal(service.getJobLiveQuality(job).exportStatus, 'BLOCKED');
+});
+
+test('V7 selectTranslatorWorkersForModel prefers Free workers for auto and falls back to acc_primary for Pro-only models', () => {
+  const router = {
+    getReadyWorkers: () => [
+      {id: 'acc_primary', provider: 'gemini', availableModels: ['Neon']},
+      {id: 'acc_free_1', provider: 'gemini', availableModels: ['Auto']},
+      {id: 'acc_free_2', provider: 'gemini', availableModels: ['Auto']},
+      {id: 'acc_chatgpt', provider: 'chatgpt', availableModels: ['Neon']}
+    ]
+  };
+  // Default / auto prefers Free Gemini translators and reserves acc_primary
+  assert.deepEqual(
+    selectTranslatorWorkersForModel(router, 'auto').map((w: any) => w.id),
+    ['acc_free_1', 'acc_free_2']
+  );
+  // Requesting a Pro-only model (case-insensitive) falls back to acc_primary and never routes ChatGPT
+  assert.deepEqual(
+    selectTranslatorWorkersForModel(router, 'neon').map((w: any) => w.id),
+    ['acc_primary']
+  );
+  // Unavailable model returns empty array
+  assert.deepEqual(selectTranslatorWorkersForModel(router, 'nonexistent-model'), []);
 });

@@ -431,7 +431,7 @@ export class TranslationService {
       targetLanguage: params.targetLanguage || 'km',
       translationStyle: params.translationStyle || 'modern',
       movieContext: params.movieContext || '',
-      model: params.model || 'gemini-2.5-flash',
+      model: params.model || 'auto',
       batchSize: Math.max(1, Math.min(100, Math.floor(Number(params.batchSize) || 25))),
       videoMode: params.videoMode || (params.forceAudioMode ? 'audio' : 'auto'),
       forceAudioMode: Boolean(params.forceAudioMode),

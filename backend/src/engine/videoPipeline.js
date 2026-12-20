@@ -907,6 +907,22 @@ function buildMediaChunkTranscribeAndTranslatePrompt(chunk, totalChunks, options
   );
 }
 
+function normalizeModelSlug(model) {
+  return String(model || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function workerSupportsModel(worker, model) {
+  const slug = normalizeModelSlug(model);
+  if (!slug || slug === 'default' || slug === 'auto') return true;
+  if (!Array.isArray(worker?.availableModels)) return true;
+  if (worker.availableModels.length === 0) return false;
+  return worker.availableModels.some((m) => normalizeModelSlug(m) === slug);
+}
+
 /**
  * Select ONLY Gemini Free Translator accounts (excluding ChatGPT and reserving acc_primary Pro for Stage 2 QA Review).
  * Falls back to all ready Gemini accounts only when no secondary Free translator accounts are available.
@@ -918,6 +934,21 @@ function selectTranslatorWorkers(geminiBrowser) {
   if (freeTranslators.length > 0) return freeTranslators;
   if (geminiOnly.length > 0) return geminiOnly;
   return [{ id: 'acc_primary' }];
+}
+
+/**
+ * Model-aware Gemini translator selection:
+ * 1. Prefer Free Gemini translator accounts that support the requested model.
+ * 2. Fall back to acc_primary (or any ready Gemini account) when only it supports the requested model (e.g. Neon/Pro).
+ * 3. Never route video/translation jobs to ChatGPT accounts.
+ */
+function selectTranslatorWorkersForModel(geminiBrowser, model) {
+  const all = typeof geminiBrowser?.getReadyWorkers === 'function' ? geminiBrowser.getReadyWorkers() : [];
+  const geminiOnly = all.filter((w) => w && w.provider !== 'chatgpt');
+  if (geminiOnly.length === 0) return [{ id: 'acc_primary' }];
+  const freeMatching = geminiOnly.filter((w) => w.id !== 'acc_primary' && workerSupportsModel(w, model));
+  if (freeMatching.length > 0) return freeMatching;
+  return geminiOnly.filter((w) => workerSupportsModel(w, model));
 }
 
 /**
@@ -951,9 +982,7 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
         newChat: attempt > 1 ? true : promptOptions.newChat
       };
       if (attempt > 1) {
-        const workers = selectTranslatorWorkers(geminiBrowser).filter(w =>
-          !promptOptions.model || ['auto','default'].includes(promptOptions.model) ||
-          !Array.isArray(w.availableModels) || w.availableModels.includes(promptOptions.model));
+        const workers = selectTranslatorWorkersForModel(geminiBrowser, promptOptions.model);
         const next = workers.find(w=>!tried.has(w.id)) || workers.find(w=>w.id===promptOptions.accountId) || workers[0];
         if (!next) throw new Error('No ready Gemini account for the selected model');
         currentOptions.accountId = next.id;
@@ -1756,9 +1785,15 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     } catch (_) {}
   }
 
-  const workerList = selectTranslatorWorkers(geminiBrowser).filter(w =>
-    !options.model || ['default','auto'].includes(options.model) ||
-    !Array.isArray(w.availableModels) || w.availableModels.includes(options.model));
+  let workerList = selectTranslatorWorkersForModel(geminiBrowser, options.model);
+  if (!workerList.length && process.env.NODE_ENV !== 'test') {
+    // Allow recently launched Gemini browser tabs a brief window to finish connecting.
+    const deadline = Date.now() + 8000;
+    while (!workerList.length && Date.now() < deadline && !options.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 300));
+      workerList = selectTranslatorWorkersForModel(geminiBrowser, options.model);
+    }
+  }
   if (!workerList.length) throw new Error('No ready Gemini translator for the requested model');
 
   const chunkResults = new Array(chunks.length);
@@ -1809,7 +1844,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
   // Do not send cleanup or fallback prompts to a tab held for manual inspection.
   const clipRouter = {
     getReadyWorkers: () => {
-      const ready = selectTranslatorWorkers(geminiBrowser).filter(w =>
+      const ready = selectTranslatorWorkersForModel(geminiBrowser, options.model).filter(w =>
         !retired.has(w.id) && workerList.some(original=>original.id===w.id));
       if (!ready.length) throw new Error('No ready translator for the remaining clips');
       return ready;
@@ -2431,6 +2466,7 @@ module.exports = {
   getLanguageName,
   getTranslationStyleGuide,
   selectTranslatorWorkers,
+  selectTranslatorWorkersForModel,
   probeVideoFile,
   extractEmbeddedSubtitle,
   splitVideoMediaIntoChunks,

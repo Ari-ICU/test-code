@@ -195,7 +195,7 @@ export class TranslationController {
       const videoMode = query.videoMode || (forceAudioMode ? 'audio' : 'auto');
       const audioChunkDurationSec = Number(query.audioChunkDurationSec) || 150;
       const movieContext = safeDecodeParam(query.movieContext, '');
-      const model = query.model || 'gemini-2.5-flash';
+      const model = query.model || 'auto';
 
       const file = await this.translationService.streamUpload(req, fileName);
       const job = this.translationService.createAndStartJob({
@@ -239,7 +239,7 @@ export class TranslationController {
       forceAudioMode = false,
       audioChunkDurationSec = 150,
       autoMode = false,
-      model = 'gemini-2.5-flash'
+      model = 'auto'
     } = body || {};
 
     const safeFilePath = assertSafePath(filePath, getApprovedMediaRoots(this.rootDir), {
@@ -345,7 +345,7 @@ export class TranslationController {
       forceAudioMode = false,
       audioChunkDurationSec = existing.audioChunkDurationSec || 150,
       autoMode = Boolean(existing.autoMode),
-      model = existing.model || 'gemini-2.5-flash'
+      model = existing.model || 'auto'
     } = body || {};
 
     const job = this.translationService.createAndStartJob({
