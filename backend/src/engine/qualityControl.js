@@ -451,7 +451,9 @@ function runFullQualityControl(cues, options = {}) {
       const src = String(c.text || '');
       const km = String(c.translatedText || '');
       for (const entry of glossaryEntries) {
-        if (src.includes(entry.src) && km && !km.includes(entry.dst)) {
+        const variants = entry.dst.split(/\s*[\/|]\s*/).map((s) => s.trim()).filter(Boolean);
+        const matched = variants.length > 0 ? variants.some((v) => km.includes(v)) : km.includes(entry.dst);
+        if (src.includes(entry.src) && km && !matched) {
           glossaryMismatchCount++;
           issues.push({
             category: 'glossary',

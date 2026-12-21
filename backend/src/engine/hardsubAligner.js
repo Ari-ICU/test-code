@@ -46,16 +46,93 @@ for (idx, filePath) in args.enumerated() {
         req.usesLanguageCorrection = true
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         try? handler.perform([req])
-        // In a subtitle strip, a QR card can contain several tiny side labels.
-        // Preserve centered lines and same-size dialogue split into multiple boxes.
+        // In a subtitle strip, a QR card or opening/ending credits can sit on the left/right edges.
+        // Preserve centered lines, horizontally adjacent same-row fragments, and drop separate-row
+        // English bilingual lines when a Chinese (Han) subtitle is present on the same frame.
         let boxes = req.results ?? []
-        let centerHeight = boxes.filter { abs($0.boundingBox.midX - 0.5) < 0.22 }
-            .map { $0.boundingBox.height }.max() ?? 0
-        let lines = boxes.filter {
-            let b = $0.boundingBox
-            if abs(b.midX - 0.5) < 0.22 { return true }
-            return b.height >= max(0.095, centerHeight * 0.7)
-        }.compactMap { $0.topCandidates(1).first?.string }
+        let countHan: (String) -> Int = { s in
+            s.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }.count
+        }
+        let countLatin: (String) -> Int = { s in
+            s.unicodeScalars.filter { (0x41...0x5A).contains($0.value) || (0x61...0x7A).contains($0.value) }.count
+        }
+        let hasHan: (String) -> Bool = { countHan($0) > 0 }
+        let hasLatin: (String) -> Bool = { countLatin($0) > 0 }
+        let isBilingualEnglishRow: (String) -> Bool = { s in
+            let l = countLatin(s)
+            let h = countHan(s)
+            return l > 0 && (h == 0 || l >= 8)
+        }
+        let isCentered: (CGRect) -> Bool = { b in
+            abs(b.midX - 0.5) < 0.22 || (b.minX < 0.55 && b.maxX > 0.45)
+        }
+        var centerIndices = boxes.enumerated().filter { isCentered($0.element.boundingBox) }.map { $0.offset }
+        let centerPureHanBoxes = centerIndices.map { boxes[$0] }.filter {
+            let s = $0.topCandidates(1).first?.string ?? ""
+            return hasHan(s) && !isBilingualEnglishRow(s)
+        }
+        if !centerPureHanBoxes.isEmpty {
+            // Drop separate-row English bilingual lines (even if a side credit glyph merged into the English box)
+            // BEFORE expanding to side boxes, so upper-row side credits are never pulled in.
+            centerIndices = centerIndices.filter { idx in
+                let obs = boxes[idx]
+                let s = obs.topCandidates(1).first?.string ?? ""
+                if !isBilingualEnglishRow(s) { return true }
+                let b = obs.boundingBox
+                let separateRow = centerPureHanBoxes.allSatisfy { hb in
+                    abs(b.midY - hb.boundingBox.midY) > min(b.height, hb.boundingBox.height) * 0.45
+                }
+                return !separateRow
+            }
+        }
+        let centerHeight = centerIndices.map { boxes[$0].boundingBox.height }.max() ?? 0
+        var keptIndices = Set<Int>(centerIndices)
+        if keptIndices.isEmpty {
+            for (i, obs) in boxes.enumerated() {
+                let b = obs.boundingBox
+                if b.width >= 0.35 && !(b.maxY >= 0.95 && b.midY > 0.60) {
+                    keptIndices.insert(i)
+                }
+            }
+        } else {
+            var changed = true
+            while changed {
+                changed = false
+                for (i, obs) in boxes.enumerated() where !keptIndices.contains(i) {
+                    let b = obs.boundingBox
+                    if b.height < max(0.095, centerHeight * 0.7) { continue }
+                    // Skip vertical credit blocks clipped by the top edge of the subtitle strip
+                    if b.maxY >= 0.95 && b.midY > 0.60 { continue }
+                    let adjacent = keptIndices.contains { ki in
+                        let c = boxes[ki].boundingBox
+                        let sameRow = abs(b.midY - c.midY) < max(b.height, c.height) * 0.55
+                        let horizClose = b.maxX >= c.minX - 0.08 && b.minX <= c.maxX + 0.08
+                        return sameRow && horizClose
+                    }
+                    if adjacent {
+                        keptIndices.insert(i)
+                        changed = true
+                    }
+                }
+            }
+        }
+        var kept = boxes.enumerated().filter { keptIndices.contains($0.offset) }.map { $0.element }
+        let pureHanBoxes = kept.filter {
+            let s = $0.topCandidates(1).first?.string ?? ""
+            return hasHan(s) && !isBilingualEnglishRow(s)
+        }
+        if !pureHanBoxes.isEmpty {
+            kept = kept.filter { obs in
+                let s = obs.topCandidates(1).first?.string ?? ""
+                if !isBilingualEnglishRow(s) { return true }
+                let b = obs.boundingBox
+                let separateRow = pureHanBoxes.allSatisfy { hb in
+                    abs(b.midY - hb.boundingBox.midY) > min(b.height, hb.boundingBox.height) * 0.45
+                }
+                return !separateRow
+            }
+        }
+        let lines = kept.compactMap { $0.topCandidates(1).first?.string }
         let text = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock()
         outputs[idx] = text
@@ -511,10 +588,17 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
         const prevNorm = prev ? normalizeCmp(prev.text) : '';
         const sim = prev ? (norm === prevNorm ? 1 : lcsSimilarity(prev.text, text)) : 0;
         const mergedDur = prev ? seg.endMs - prev.startMs : 0;
+        const isShortOverlapFlicker =
+          prev &&
+          seg.startMs - prev.endMs <= 125 &&
+          norm.length === 2 &&
+          prevNorm.length === 2 &&
+          sim >= 0.5 &&
+          mergedDur <= 2200;
         if (
           prev &&
           seg.startMs - prev.endMs <= 360 &&
-          (norm === prevNorm || (sim >= 0.55 && (mergedDur <= 5500 || sim >= 0.85)))
+          (norm === prevNorm || isShortOverlapFlicker || (sim >= 0.55 && (mergedDur <= 5500 || sim >= 0.85)))
         ) {
           prev.endMs = seg.endMs;
           if (text.length > prev.text.length) prev.text = text;
@@ -530,15 +614,23 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
       }
     }
 
+    const hanSegCount = ocrSegments.filter((s) => /\p{Script=Han}/u.test(s.text)).length;
+    const isPredominantlyHan = hanSegCount >= 3 && hanSegCount / Math.max(1, ocrSegments.length) >= 0.45;
+    const filteredSegments = isPredominantlyHan
+      ? ocrSegments.filter((s) => /\p{Script=Han}/u.test(s.text) || !/[A-Za-z]{2,}/.test(s.text))
+      : ocrSegments;
+
     console.log(
       `[HARDSUB] Scan + Vision OCR complete in ${((Date.now() - tStart) / 1000).toFixed(1)}s: ` +
-        `${rawSegments.length} visual plateaus -> ${ocrSegments.length} text-verified hardsubs`
+        `${rawSegments.length} visual plateaus -> ${filteredSegments.length} text-verified hardsubs` +
+        (filteredSegments.length < ocrSegments.length ? ` (dropped ${ocrSegments.length - filteredSegments.length} bilingual Latin-only fade frames)` : '')
     );
 
-    if (ocrSegments.length < (gapReview ? 1 : 12)) {
+    const minSegments = gapReview ? 1 : durationSec < 60 ? 4 : 12;
+    if (filteredSegments.length < minSegments) {
       return { hasHardsubs: false, segments: [] };
     }
-    return { hasHardsubs: true, segments: ocrSegments };
+    return { hasHardsubs: true, segments: filteredSegments };
   } finally {
     try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
   }

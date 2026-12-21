@@ -824,6 +824,43 @@ assert.ok(trimmedPcm.length >= loudMid.length, 'Should preserve interior speech'
   assert.strictEqual(qcFail.checks.timing.passed, false);
   assert.strictEqual(qcFail.checks.voiceIdentity.passed, false);
 
+  const qcAltGlossary = runFullQualityControl(
+    [{ index: 1, startMs: 1000, endMs: 2500, text: '是嘞少爷', translatedText: 'បាទ អ្នកប្រុស' }],
+    { targetLanguage: 'km', episodeGlossary: '少爷 -> អ្នកប្រុស / ចៅហ្វាយនាយ' }
+  );
+  assert.strictEqual(qcAltGlossary.checks.glossary.passed, true, 'Glossary slash alternatives should match any canonical variant');
+
+  const noPhantomWhisperAnchors = buildMasterChunkAnchors({
+    hardsubSegments: [
+      { startMs: 0, endMs: 400, text: '现在一想到' },
+      { startMs: 800, endMs: 2200, text: '就嘴馋得不行' },
+      { startMs: 4200, endMs: 5200, text: '每天做梦都想' },
+      { startMs: 9200, endMs: 9900, text: '老黄' },
+      { startMs: 11000, endMs: 11900, text: '再撑一会儿' },
+      { startMs: 12000, endMs: 14600, text: '马上就有酒有肉了' },
+      { startMs: 15500, endMs: 16000, text: '是嘞少爷' }
+    ],
+    whisperCues: [
+      {
+        startMs: 14280,
+        endMs: 16000,
+        text: '水灵',
+        confidence: 0.37,
+        hasVad: true,
+        words: [
+          { word: '水', startMs: 14280, endMs: 14710, probability: 0.335 },
+          { word: '灵', startMs: 14710, endMs: 16000, probability: 0.405 }
+        ]
+      }
+    ],
+    vadSegments: [{ startMs: 14240, endMs: 14780 }, { startMs: 15620, endMs: 16030 }]
+  }, 16000);
+  assert.strictEqual(
+    noPhantomWhisperAnchors.some((a) => a.text === '水灵'),
+    false,
+    'Low-confidence Whisper hallucination must not inject a phantom cue when hardsubs are authoritative'
+  );
+
   console.log('✅ Backend engine subtitle parser, Khmer Unicode, word-level ASR, speaker diarization, emotion prosody, forced alignment, QC gate & SFX tests passed!');
 })();
 

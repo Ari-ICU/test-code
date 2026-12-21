@@ -556,6 +556,12 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
     for (const w of whisperValid) {
       const dur = w.endMs - w.startMs;
       if (!w.hasVad || dur < 350) continue;
+      // When frame-locked hardsubs are authoritative, reject low-confidence Whisper hallucinations
+      // (e.g. breath/noise misheard as a phantom character name like "水灵" at 0.37 confidence).
+      if (hasAuthoritativeHardsubs && typeof w.confidence === 'number' && w.confidence < 0.55) {
+        const hasConfidentWord = Array.isArray(w.words) && w.words.some((word) => (word.probability || 0) >= 0.65);
+        if (!hasConfidentWord) continue;
+      }
       const overlapMs = calcOverlapMs(w.startMs, w.endMs, items);
       const covered = overlapMs >= Math.min(1200, Math.max(350, dur * 0.45));
       if (covered) continue;
