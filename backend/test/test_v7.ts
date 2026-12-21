@@ -591,3 +591,20 @@ test('Repair an old OCR group at local cue 14 without renumbering, moving or ove
   assert.equal(cues[13].endMs,13800);
   assert.equal(cues[13].translatedText,translation);
 });
+
+test('Confirmed submitted cleanup stalls split five rows without repeating successful repairs', async () => {
+  const {ensureAllCuesTranslated} = require('../src/engine/videoPipeline');
+  const cues = Array.from({length:5},(_,i)=>({index:i+1,text:'快走',translatedText:''}));
+  const requests:number[][] = [];
+  await ensureAllCuesTranslated(cues,{enqueuePrompt:async(prompt:string,opts:any)=>{
+    assert.ok(opts.newChat && opts.expectSubtitleRows && opts.stallTimeoutMs===45000);
+    const ids = Array.from(prompt.matchAll(/^\[(\d+)\] SRC:/gm),m=>Number(m[1]));
+    requests.push(ids);
+    if (requests.length===1) throw Object.assign(new Error('stalled'),{
+      promptSubmitted:true,stalled:true,stopConfirmed:true,retryable:true
+    });
+    return ids.map(id=>'['+id+'] ឆាប់ទៅ!').join('\n');
+  }});
+  assert.deepEqual(requests,[[1,2,3,4,5],[1,2],[3,4],[5]]);
+  assert.ok(cues.every(c=>c.translatedText==='ឆាប់ទៅ!'));
+});

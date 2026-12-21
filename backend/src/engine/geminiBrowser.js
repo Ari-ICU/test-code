@@ -2942,11 +2942,14 @@ class GeminiBrowserController extends EventEmitter {
       // provider errors are still handled independently of this progress hint.
       const waitingForReview = options.expectReviewJson && firstTextSec === null &&
         !/(?:"reviews"\s*:|^\s*(?:```(?:json)?\s*)?)\s*\[\s*\{\s*"[^"]+"\s*:/.test(snapshot.extractedText || '');
-      if (!waitingForReview && length && snapshot.extractedText !== lastText) {
+      const waitingForRows = options.expectSubtitleRows && firstTextSec === null &&
+        !/\[\d+\]\s*\S|"id"\s*:/.test(snapshot.extractedText || '');
+      if (!waitingForRows && !waitingForReview && length && snapshot.extractedText !== lastText) {
         firstTextSec ??= seconds;
         lastChangeSec = seconds;
       }
       waitState = waitingForReview ? 'waiting for first review row' :
+        waitingForRows ? 'waiting for first subtitle row' :
         !length ? 'waiting for response text' :
         snapshot.isStopVisible ? 'generating' : 'checking completion';
       if (seconds - lastReportedSec < 10) return;
@@ -3093,7 +3096,7 @@ class GeminiBrowserController extends EventEmitter {
     const captureSnapshot = async () => {
       if (this.page !== session) throw lostTurn();
       try {
-        const snap = await readSnapshot(session, reconnects > 0);
+        const snap = await readSnapshot(session, reconnects > 0 || repairTurnSeen);
         if (snap.differentTurn || this.page !== session) throw lostTurn();
         return snap;
       } catch (err) {
@@ -3148,7 +3151,6 @@ class GeminiBrowserController extends EventEmitter {
         throw new Error('Operation cancelled by user');
       }
       const snapshot = await captureSnapshot();
-      if (snapshot.differentTurn) throw lostTurn();
       if (shortStallMs && snapshot.totalContainers > initialCount) repairTurnSeen = true;
       if (snapshot.error) {
         if (/rate[ _-]?limit|too many requests|quota exceeded|reached (?:your|the) (?:daily )?limit/i.test(snapshot.error))
@@ -3184,7 +3186,13 @@ class GeminiBrowserController extends EventEmitter {
                  idleFor() >= (snapshot.extractedText.length < 40 ? shortStallMs : longStallMs)) {
         options.signal?.throwIfAborted();
         const result = await readSnapshot(session, true, snapshot.extractedText);
-        if (result.differentTurn) throw lostTurn();
+        if (result.differentTurn || this.page !== session) throw lostTurn();
+        if (result.error) throw Object.assign(new Error(result.error), {promptSubmitted:true});
+        if (!result.stopRequested && result.extractedText === snapshot.extractedText && result.isStopVisible) {
+          throw Object.assign(new Error('Gemini Web stream stalled, no verified Stop control'), {
+            stalled:true, retryable:false, promptSubmitted:true
+          });
+        }
         if (result.stopRequested) {
           stopRequestedAt = Date.now();
           stalledText = snapshot.extractedText;

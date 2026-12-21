@@ -289,3 +289,36 @@ test('Gemini reads a single JSON code block beside a status label in the current
   };
   assert.equal(await ctrl._waitForResponseComplete(0,3000,null,{expectReviewJson:true}),answer);
 });
+
+test('Only a confirmed Stop on the same subtitle turn allows automatic replay', async () => {
+  const now = Date.now;
+  try {
+    for (const mode of ['confirmed','unknown','completed','switched']) {
+      let elapsed = 0, clicks = 0;
+      Date.now = () => elapsed;
+      const ctrl = new GeminiBrowserController({googleAccountIndex:0});
+      const stop = {hasAttribute:()=>false, matches:()=>true, click:()=>clicks++,
+        getBoundingClientRect:()=>({width:20,height:20})};
+      const turn = {
+        getAttribute:()=> !clicks ? 'generating' : mode==='confirmed' ? 'cancelled' : 'complete',
+        cloneNode:()=>({innerText:clicks && mode==='completed' ? '[1] ឆាប់ទៅ!' : '123456789',querySelectorAll:()=>[]})
+      };
+      const document = {
+        querySelectorAll:()=>[mode==='switched' && elapsed>20000 ? {...turn, [Symbol.for('studio.pendingResponse')]:undefined} : turn],
+        querySelector:(s:string)=>s.startsWith('button') && !clicks ? stop : null
+      };
+      ctrl.page = {
+        waitForTimeout:async(ms:number)=>{elapsed+=ms;},
+        evaluate:async(fn:Function,...args:any[])=>runInNewContext('('+fn.toString()+')(...args)', {
+          document,args,location:{origin:'https://gemini.google.com',pathname:'/u/0/app'},
+          window:{getComputedStyle:()=>({opacity:'1'})}
+        })
+      };
+      const response = ctrl._waitForResponseComplete(0,90000,null,{stallTimeoutMs:45000,expectSubtitleRows:true});
+      if (mode==='completed') assert.equal(await response,'[1] ឆាប់ទៅ!');
+      else await assert.rejects(response,(e:any)=>e.promptSubmitted && !!e.retryable===(mode==='confirmed'));
+      assert.equal(clicks,mode==='switched'?0:1);
+      assert.ok(elapsed<53000);
+    }
+  } finally { Date.now = now; }
+});
