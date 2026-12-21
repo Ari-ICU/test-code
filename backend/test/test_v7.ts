@@ -608,3 +608,16 @@ test('Confirmed submitted cleanup stalls split five rows without repeating succe
   assert.deepEqual(requests,[[1,2,3,4,5],[1,2],[3,4],[5]]);
   assert.ok(cues.every(c=>c.translatedText==='ឆាប់ទៅ!'));
 });
+
+test('Only collapse the same visible and spoken line spanning a clip cut',()=>{
+  const {sameBoundaryUtterance} = require('../src/engine/videoPipeline');
+  const text = '在唐老前辈眼中';
+  const left = {text,subtitleId:72,startMs:149220,endMs:150625,_anchorLocked:true,translatedText:'ក្នុងក្រសែភ្នែករៀមច្បង ថាង'};
+  const right = {...left,subtitleId:1,startMs:150000,endMs:150910};
+  const source = {hardsubSegments:[{text,startMs:149190,endMs:150625}],cues:[{text,startMs:149250,endMs:150910}]};
+  assert.equal(sameBoundaryUtterance(left,right,150000,source),true);
+  assert.equal(sameBoundaryUtterance(left,{...right,locked:true},150000,source),false);
+  assert.equal(sameBoundaryUtterance(left,{...right,startMs:150626},150000,source),false);
+  assert.equal(sameBoundaryUtterance(left,right,150000,{...source,cues:[left,right]}),false);
+  assert.equal(sameBoundaryUtterance(left,right,150000,null),false);
+});

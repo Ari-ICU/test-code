@@ -3055,3 +3055,56 @@ test('Review arrays use strict ID validation and report repair causes without di
   assert.ok(logs.includes('missing IDs: 1'));
   assert.ok(logs.some(m=>m.startsWith('malformed_json')));
 });
+
+test('V8 pauses a reviewer after two empty timeouts and counts unsubmitted IDs as unreviewed', async () => {
+  const {svc,jobId,cleanup} = createWorkforceHarness({
+    cues:Array.from({length:46},()=>({text:'快走',translatedText:'ឆាប់ទៅ!'})),
+    chatgptWorkers:[{id:'acc_primary',availableModels:['gemini-pro-live']}]
+  });
+  try {
+    svc.verifyModels = async () => ({
+      translator:{available:true,model:'4-hydrogen'},reviewer:{available:true,model:'gemini-pro-live'}
+    });
+    let calls = 0;
+    Object.assign(svc.browserService,{
+      switchModel:async model=>({success:true,verified:true,model}),
+      getSelectedModel:async()=>({found:true,normalizedValue:'gemini-pro-live'}),
+      enqueuePrompt:async()=>{
+        calls++;
+        throw Object.assign(new Error('Timed out waiting for complete Gemini Web response (waiting for first review row, 300s, 9 chars, no response data yet)'),{promptSubmitted:true});
+      }
+    });
+    const state = await svc.runWorkforcePipeline(jobId,{skipTranslationIfPresent:true,enableChatGptQa:false});
+    assert.equal(calls,2);
+    assert.ok(state.batches.length>2);
+    assert.ok(state.batches.slice(2).every(b=>b.lastError.startsWith('Not submitted')));
+    assert.equal(state.missingReviewSummary.count,46);
+    assert.ok(state.batches.every(b=>b.missingReviewCount===b.cueIds.length));
+    assert.equal(state.stageStates.gemini_pro_reviewer.status,'FAILED');
+  } finally {cleanup();}
+});
+
+test('V8 a healthy reviewer drains remaining work without replaying timed out prompts',async()=>{
+  const workers = ['acc_primary','second'].map(id=>({id,provider:'gemini',availableModels:['gemini-pro-live'],controller:{}}));
+  const {svc,jobId,cleanup} = createWorkforceHarness({
+    cues:Array.from({length:80},()=>({text:'快走',translatedText:'ឆាប់ទៅ!'})),chatgptWorkers:workers
+  });
+  try {
+    const sent = [], timedOut = [];
+    const {executor} = createThreeStageExecutor({proReply:async(prompt,opts)=>{
+      const ids = reviewIds(prompt);
+      sent.push(...ids);
+      if (opts.accountId==='acc_primary') {
+        timedOut.push(ids);
+        throw Object.assign(new Error('Timed out waiting for complete Gemini Web response (waiting for first review row, 288s, 9 chars, no response data yet)'),{promptSubmitted:true});
+      }
+      await new Promise(resolve=>setTimeout(resolve,15));
+      return approvals(ids);
+    }});
+    const state = await svc.runWorkforcePipeline(jobId,{skipTranslationIfPresent:true,enableChatGptQa:false,executorOverride:executor});
+    assert.equal(timedOut.length,2);
+    assert.deepEqual(sent.sort((a,b)=>a-b),Array.from({length:80},(_,i)=>i+1));
+    assert.equal(state.stageStates.gemini_pro_reviewer.status,'PARTIAL');
+    assert.deepEqual(state.missingReviewSummary.subtitleIds,timedOut.flat());
+  } finally {cleanup();}
+});

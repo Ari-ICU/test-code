@@ -1482,6 +1482,21 @@ async function polishSubtitlesViaBrowser(cues, geminiBrowser, options = {}) {
   );
 }
 
+// Whisper and the visible caption can have midpoints on opposite sides of a
+// cut. Only collapse the clipped repeat when both identify one utterance.
+function sameBoundaryUtterance(left, right, cut, timeline) {
+  const text = left.text?.trim();
+  if (!text || text !== right.text?.trim() || !left.translatedText?.trim() ||
+      [left,right].some(c => !c._anchorLocked || c.locked || c.humanApproved) ||
+      right.startMs !== cut || left.startMs >= cut || left.endMs <= cut || right.endMs <= cut) return false;
+  const matches = segments => {
+    const hits = (segments || []).filter(s => s.startMs < Math.max(left.endMs, right.endMs) &&
+      s.endMs > left.startMs && s.text?.trim() === text);
+    return hits.length === 1 && hits[0].startMs < cut && hits[0].endMs > cut;
+  };
+  return matches(timeline?.hardsubSegments) && matches(timeline?.cues);
+}
+
 /**
  * Full pipeline for translating a video/movie file (.mp4, .mkv, .mov, .webm)
  * Modes:
@@ -1826,17 +1841,17 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
   function assembleCurrentCues() {
     const list = [];
     const stripPunct = (s) => String(s || '').replace(/[^\p{L}\p{N}]/gu, '');
-    const boundarySim = (a, b) => {
-      if (!a || !b) return 0;
-      if (a === b) return 1;
-      const setA = new Set([...a]);
-      let hit = 0;
-      for (const ch of b) if (setA.has(ch)) hit++;
-      return hit / Math.max(a.length, b.length);
-    };
     for (let c = 0; c < chunks.length; c++) {
       if (chunkResults[c]) {
         for (const cue of chunkResults[c]) {
+          const previous = list[list.length - 1];
+          if (previous && previous._chunkIdx === c - 1 &&
+              sameBoundaryUtterance(previous, cue, chunks[c].offsetMs, voiceTimeline)) {
+            // Work on the assembled copy, never mutate a cached chunk.
+            previous.endMs = Math.max(previous.endMs, cue.endMs);
+            previous.endTime = formatMsToSrtTime(previous.endMs);
+            continue;
+          }
           // Deduplicate exact boundary echoes across consecutive FFmpeg chunk cuts without dropping distinct short lines
           const curNorm = stripPunct(cue.text);
           const isBoundaryEcho =
@@ -1848,9 +1863,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               return dt <= 2500 && prevNorm === curNorm;
             });
           // Retain both detections for review. Repeated lines can be intentional.
-          if (isBoundaryEcho) cue.possibleBoundaryEcho = true;
-          const { _chunkIdx, ...cleanCue } = cue;
-          list.push({ ...cleanCue, _chunkIdx });
+          list.push(isBoundaryEcho ? { ...cue, possibleBoundaryEcho:true } : { ...cue });
         }
       }
     }
@@ -2489,6 +2502,7 @@ async function muxSubtitlesIntoVideo(videoPath, srtPath, outputVideoPath, langua
 }
 
 module.exports = {
+  sameBoundaryUtterance,
   LANGUAGE_LABELS,
   cleanVisibleSegments,
   TRANSLATION_STYLES,

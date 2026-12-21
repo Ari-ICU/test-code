@@ -3071,6 +3071,13 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           .map((f) => f.subtitleId ?? f.cueIndex + 1)
       )
     ];
+    // A failed batch yields no per-row findings. Its IDs are still unverified.
+    for (const batch of state.batches) {
+      for (const id of batch.cueIds || []) {
+        if (batch.geminiReview?.status === 'failed' && !proMissingIds.includes(id)) proMissingIds.push(id);
+        if (!state.allowGeminiOnlyCompletion && batch.chatgptReview?.status === 'failed' && !cgMissingIds.includes(id)) cgMissingIds.push(id);
+      }
+    }
     const allMissingIds = [...new Set([...proMissingIds, ...cgMissingIds])];
     state.missingReviewSummary = {
       count: allMissingIds.length,
@@ -3082,7 +3089,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     };
     for (const b of state.batches) {
       const bIds = new Set(b.cueIds || []);
-      const bMissing = [
+      const bMissing = b.geminiReview?.status === 'failed' || (!state.allowGeminiOnlyCompletion && b.chatgptReview?.status === 'failed')
+        ? [...bIds] : [
         ...new Set(
           unresolvedMissingFindings
             .filter((f) =>
@@ -4016,6 +4024,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     let cursor = 0;
     let reviewed = 0;
     const disabledAccounts = new Set<string>();
+    const emptyTimeouts = new Map<string, number>();
+    let pausedForTimeout = false;
     const reviewBatch = async (reviewerAccountId: string, accountExec: PromptExecutor, rIdx: number) => {
       const batch = reviewableBatches[rIdx];
       if (this.cancelledJobs.has(job.id)) return;
@@ -4158,6 +4168,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             });
           }, requireDetails ? semanticDimensions : undefined, reason =>
             this.logStructured('warn', `Gemini QA batch ${batch.batchIndex + 1}/${batch.totalBatches} · ${reason}`, 'gemini'));
+          emptyTimeouts.delete(reviewerAccountId);
           if (!validation.ok) {
             // Strict JSON policy: NEVER apply partial changes from invalid, malformed, duplicate-ID, or unknown-ID responses.
             const errDetail = `Strict JSON validation rejected Gemini Pro batch ${batch.batchIndex + 1} (${validation.error}: ${validation.errorDetail})`;
@@ -4857,6 +4868,19 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           this.persistJobState(state);
           return;
         }
+        // Stop assigning fresh work after repeated timeouts before the first
+        // structured row. Never replay a submitted prompt on another account.
+        if (/Timed out waiting for complete Gemini Web response .*waiting for first review row/i.test(msg)) {
+          const count = (emptyTimeouts.get(reviewerAccountId) || 0) + 1;
+          emptyTimeouts.set(reviewerAccountId, count);
+          if (count >= 2) {
+            disabledAccounts.add(reviewerAccountId);
+            pausedForTimeout = true;
+            const reason = 'Gemini QA paused on ' + reviewerAccountId + ' after two consecutive timeouts without a review row';
+            this.addWorkflowWarning(state, reason);
+            this.logStructured('warn', reason, 'gemini');
+          }
+        } else emptyTimeouts.delete(reviewerAccountId);
         batch.geminiReview = { status: 'failed', retries: batch.geminiReview?.retries || 0, error: msg };
         proLastError = msg;
         batch.stage = 'failed';
@@ -4877,7 +4901,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const unsent: number[] = [];
     const runLane = async (accountId: string) => {
       const accountExec = requireDetails ? this.getDefaultExecutor(accountId) : exec;
-      while (cursor < reviewableBatches.length && !this.cancelledJobs.has(job.id)) {
+      while (!disabledAccounts.has(accountId) && cursor < reviewableBatches.length && !this.cancelledJobs.has(job.id)) {
         const index = cursor++;
         if (await reviewBatch(accountId, accountExec, index) === 'unsent') {
           unsent.push(index);
@@ -4887,14 +4911,20 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     };
     // Drain both accounts and the serialized final pass before releasing the job.
     const lanes = await Promise.allSettled(accounts.map(runLane));
+    if (accounts.every(id => disabledAccounts.has(id)) && !this.cancelledJobs.has(job.id)) {
+      while (cursor < reviewableBatches.length) unsent.push(cursor++);
+    }
     for (const index of unsent) {
+      if (this.cancelledJobs.has(job.id)) break;
       const next = accounts.find(id => !disabledAccounts.has(id));
       if (next) {
         await reviewBatch(next, requireDetails ? this.getDefaultExecutor(next) : exec, index);
       } else {
         const batch = reviewableBatches[index];
         batch.stage = 'failed';
-        batch.lastError = 'No verified reviewer available for unsent batch';
+        batch.lastError = pausedForTimeout
+          ? 'Not submitted: Gemini QA paused after repeated timeouts. Retry when the reviewer is ready.'
+          : 'No verified reviewer available for unsent batch';
         batch.geminiReview = {status:'failed', retries:0, error:batch.lastError};
         this.persistJobState(state);
       }
@@ -4907,6 +4937,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     for (const lane of lanes) if (lane.status === 'rejected') throw lane.reason;
 
     if (!this.cancelledJobs.has(job.id)) {
+      for (const batch of reviewableBatches) {
+        if (batch.geminiReview?.status === 'failed') {
+          for (const id of batch.cueIds || []) if (!proMissingIds.includes(id)) proMissingIds.push(id);
+        }
+        if (batch.chatgptReview?.status === 'failed') {
+          for (const id of batch.cueIds || []) if (!cgMissingIds.includes(id)) cgMissingIds.push(id);
+        }
+      }
+      proMissingTotal = proMissingIds.length;
+      cgMissingTotal = cgMissingIds.length;
       const failedProBatches = reviewableBatches.filter((b) => b.stage === 'failed').length;
       const allProFailed = failedProBatches === reviewableBatches.length;
       const someProFailedOrMissing =
