@@ -966,6 +966,7 @@ function saveChunk(file, contents) {
 }
 
 function requiresManualRetry(error) {
+  if (error?.stalled && error.stopConfirmed && error.retryable && !error.checkpointFailed) return false;
   return !!error?.checkpointFailed || !!error?.promptSubmitted || /captcha|challenge|verification|sign[ -]?in|login|quota|cooldown|rate.?limit|too many requests|timed? ?out|session expired|duplicate (?:gemini )?(?:prompt|request)|submission uncertain|no ready|operation cancelled|aborted|disconnect|target closed|websocket|econnrefused|provider paused/i.test(error?.message);
 }
 
@@ -991,7 +992,8 @@ async function enqueuePromptWithRetry(geminiBrowser, prompt, promptOptions, maxA
       tried.add(currentOptions.accountId);
       return await geminiBrowser.enqueuePrompt(prompt, currentOptions);
     } catch (err) {
-      if (requiresManualRetry(err)) throw err;
+      // Cleanup owns its three passes. Retry only the remaining rows in smaller batches.
+      if (requiresManualRetry(err) || (promptOptions.expectSubtitleRows && err.stalled)) throw err;
       lastErr = err;
       if (promptOptions.signal?.aborted) {
         throw new Error('Translation job cancelled by user');
@@ -1185,7 +1187,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
     const workers = selectTranslatorWorkers(geminiBrowser);
     const workerId = options.preferredWorker || workers[round % workers.length]?.id;
 
-    const repairSize = [10, 5, 1][round - 1];
+    const repairSize = [10, Math.max(1, Math.min(5, Math.floor(faultyIndices.length / 2))), 1][round - 1];
     for (let off = 0; off < faultyIndices.length; off += repairSize) {
       if (options.signal?.aborted) break;
       const sliceIdx = faultyIndices.slice(off, off + repairSize);
@@ -1231,6 +1233,7 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
           statusLabel: `Cleaning & completing ${sliceIdx.length} subtitle line(s) in ${targetName}...`,
           timeoutMs: 90000,
           stallTimeoutMs: 45000,
+          expectSubtitleRows: true,
           newChat: true,
           signal: options.signal
         });
@@ -2027,13 +2030,19 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           }
           const incomplete = c=>!c.translatedText || !detectTranslationIssues(c.text,c.translatedText,targetLang).ok;
           if (rows.some(incomplete)) {
-            await ensureAllCuesTranslated(rows,clipRouter,{
-              ...options,targetLanguage:targetLang,preferredWorker:worker.id,
-              onProgress:p=>onProgress({...p,cues:assembleCurrentCues()})
-            });
-            options.signal?.throwIfAborted();
-            if (rows.some(incomplete)) throw new Error('Incomplete subtitle group at clip '+(i+1)+', line '+(start+1));
-            saveChunk(file,JSON.stringify({key,rows,digest:digest(rows)}));
+            const beforeRepair = digest(rows);
+            try {
+              await ensureAllCuesTranslated(rows,clipRouter,{
+                ...options,targetLanguage:targetLang,preferredWorker:worker.id,
+                onProgress:p=>onProgress({...p,cues:assembleCurrentCues()})
+              });
+              options.signal?.throwIfAborted();
+              if (rows.some(incomplete)) throw new Error('Incomplete subtitle group at clip '+(i+1)+', line '+(start+1));
+            } finally {
+              // Preserve successful sub-batches even if the next request disconnects.
+              const updated = digest(rows);
+              if (updated !== beforeRepair) saveChunk(file,JSON.stringify({key,rows,digest:updated}));
+            }
           }
           for (const row of rows) chunkCues.push({...row,index:chunkCues.length+1});
         }

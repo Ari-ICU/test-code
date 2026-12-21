@@ -2961,8 +2961,9 @@ class GeminiBrowserController extends EventEmitter {
 
     const marker = crypto.randomUUID();
     let reconnects = 0;
-    const readSnapshot = (page, reconnecting) =>
-      page.evaluate((prevCount, token, verifyTurn, accountIndex, expectReviewJson) => {
+    let repairTurnSeen = false;
+    const readSnapshot = (page, reconnecting, stopIfUnchanged = null) =>
+      page.evaluate((prevCount, token, verifyTurn, accountIndex, structured, stopText) => {
         const errSelectors = ['.error-message', 'error-message', '[data-test-id*="error"]', '.response-error', '.toast-message'];
         for (const sel of errSelectors) {
           const el = document.querySelector(sel);
@@ -3020,7 +3021,9 @@ class GeminiBrowserController extends EventEmitter {
 
         const turnStatus = (targetContainer?.getAttribute?.('data-turn-status') || '').toLowerCase();
         const turnSettled = turnStatus === 'settled' || turnStatus === 'complete';
-        if (turnStatus && !turnSettled) {
+        const stopVisible = isStopVisible;
+        const cancelled = /^(?:stopped|cancelled|canceled)$/.test(turnStatus);
+        if (turnStatus && !turnSettled && !cancelled) {
           isStopVisible = true;
         }
 
@@ -3028,7 +3031,7 @@ class GeminiBrowserController extends EventEmitter {
         if (targetContainer) {
           // In review mode a status label and the JSON code block can be
           // siblings. Inspect the whole current turn after removing thoughts.
-          const contentEl = expectReviewJson ? targetContainer :
+          const contentEl = structured ? targetContainer :
             targetContainer.querySelector('[data-model-response-turn-id]') ||
             targetContainer.querySelector('message-content') ||
             targetContainer.querySelector('.markdown') ||
@@ -3061,7 +3064,7 @@ class GeminiBrowserController extends EventEmitter {
           });
 
           extractedText = (clone.innerText || '').trim();
-          if (expectReviewJson) {
+          if (structured) {
             const blocks = Array.from(clone.querySelectorAll('pre, code, [data-testid="code-content"]'))
               .filter(el => !el.parentElement?.closest('pre, code, [data-testid="code-content"]'))
               .map(el => (el.textContent || '').trim()).filter(text => text.startsWith('{') || text.startsWith('['));
@@ -3069,13 +3072,20 @@ class GeminiBrowserController extends EventEmitter {
           }
         }
 
+        // Recheck the marked turn and its contents in the same DOM task as Stop.
+        if (stopText !== null && verifyTurn && stopVisible && !turnSettled && !cancelled &&
+            extractedText === stopText && stopBtn.matches('button.stop-button, button[aria-label="Stop response"], button[aria-label="Stop generating"], button[aria-label="Stop"]')) {
+          stopBtn.click();
+          return {stopRequested:true};
+        }
         return {
+          stopConfirmed: !stopVisible && (cancelled || /you stopped (?:this |the )?response/i.test(extractedText)),
           totalContainers: containers.length,
           isStopVisible,
           turnSettled,
           extractedText
         };
-    }, initialCount, marker, reconnecting, this.googleAccountIndex, Boolean(options.expectReviewJson));
+    }, initialCount, marker, reconnecting, this.googleAccountIndex, Boolean(options.expectReviewJson || options.expectSubtitleRows), stopIfUnchanged);
 
     const lostTurn = () => Object.assign(new Error(
       'Gemini disconnected. Could not verify the original response. Saved work retained.'
@@ -3120,23 +3130,13 @@ class GeminiBrowserController extends EventEmitter {
     // Keep polling with the same validation and cancellation rules during
     // overtime. Only recent changes may extend a non-review deadline.
     const idleMs = Number(options.reviewIdleMs) || 0;
-    const shortStallMs = idleMs || options.stallTimeoutMs === 0 ? 0 : (Number(options.stallTimeoutMs) || 60000);
+    const shortStallMs = idleMs ? 0 : Math.max(0, Number(options.stallTimeoutMs) || 0);
     const longStallMs = shortStallMs ? Math.max(shortStallMs, 90000) : 0;
     const deadline = startTime + timeoutMs + (idleMs ? 0 : 90000);
     const hardDeadline = deadline + 90000;
     const idleFor = () => Date.now() - startTime - lastChangeSec * 1000;
-    const tryStopGeneration = async () => {
-      try {
-        await session.evaluate(() => {
-          const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
-          const stop = btns.find((b) => {
-            const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '')).toLowerCase();
-            return (label.includes('stop') || b.querySelector('.stop-icon, mat-icon[fonticon="stop"]')) && b.offsetParent !== null;
-          });
-          if (stop) stop.click();
-        });
-      } catch (_) {}
-    };
+    let stopRequestedAt = null;
+    let stalledText = '';
     while (Date.now() < hardDeadline) {
       if (idleMs) {
         if (firstTextSec === null ? Date.now() >= deadline : idleFor() >= idleMs) break;
@@ -3148,6 +3148,8 @@ class GeminiBrowserController extends EventEmitter {
         throw new Error('Operation cancelled by user');
       }
       const snapshot = await captureSnapshot();
+      if (snapshot.differentTurn) throw lostTurn();
+      if (shortStallMs && snapshot.totalContainers > initialCount) repairTurnSeen = true;
       if (snapshot.error) {
         if (/rate[ _-]?limit|too many requests|quota exceeded|reached (?:your|the) (?:daily )?limit/i.test(snapshot.error))
           this.pauseProvider('rate_limited');
@@ -3165,23 +3167,31 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       reportProgress(sawNewResponse ? snapshot : {extractedText: ''});
-      if (
-        shortStallMs > 0 &&
-        sawNewResponse &&
-        firstTextSec !== null &&
-        snapshot.isStopVisible &&
-        !snapshot.turnSettled &&
-        idleFor() >= (lastText.length < 40 ? shortStallMs : longStallMs)
-      ) {
-        await tryStopGeneration();
-        const elapsed = Math.floor((Date.now() - startTime) / 1000);
-        const unchanged = Math.floor(idleFor() / 1000);
-        throw Object.assign(
-          new Error(`Gemini Web stream stalled (${waitState}, ${elapsed}s, ${lastText.length} chars, unchanged ${unchanged}s)`),
-          {stalled: true, retryable: true}
-        );
+      if (stopRequestedAt !== null) {
+        if (snapshot.stopConfirmed) {
+          throw Object.assign(new Error('Gemini Web stream stalled, cancellation confirmed'), {
+            stalled:true, stopConfirmed:true, retryable:true, promptSubmitted:true
+          });
+        }
+        // A completed reply can win the race with Stop. Validate it as usual.
+        if (Date.now() - stopRequestedAt >= 5000 &&
+            (snapshot.isStopVisible || !snapshot.extractedText || snapshot.extractedText === stalledText)) {
+          throw Object.assign(new Error('Gemini Web stream stalled, cancellation uncertain'), {
+            stalled:true, retryable:false, promptSubmitted:true
+          });
+        }
+      } else if (repairTurnSeen && snapshot.isStopVisible && !snapshot.turnSettled &&
+                 idleFor() >= (snapshot.extractedText.length < 40 ? shortStallMs : longStallMs)) {
+        options.signal?.throwIfAborted();
+        const result = await readSnapshot(session, true, snapshot.extractedText);
+        if (result.differentTurn) throw lostTurn();
+        if (result.stopRequested) {
+          stopRequestedAt = Date.now();
+          stalledText = snapshot.extractedText;
+          this.setStatus('busy', 'Subtitle repair stalled, waiting for Gemini to confirm Stop');
+        }
       }
-      if (sawNewResponse && snapshot.extractedText) {
+      if (sawNewResponse && snapshot.extractedText && !(stopRequestedAt !== null && snapshot.extractedText === stalledText)) {
         if (onStreamUpdate && snapshot.extractedText !== lastText) {
           try {
             onStreamUpdate(snapshot.extractedText);
