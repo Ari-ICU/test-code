@@ -266,7 +266,7 @@ test('Gemini QA waits for review rows through a 9-character prelude on main and 
     await assert.rejects(run(15), /Timed out.*generating/);
     assert.ok(elapsed >= 264000 && elapsed < 266000);
     mode = 'empty';
-    await assert.rejects(run(1), /Timed out.*waiting for first review row/);
+    await assert.rejects(run(11), /Timed out.*waiting for first review row/);
     assert.ok(elapsed >= 180000 && elapsed < 181000);
     mode = 'blocked';
     await assert.rejects(run(1), /rate limit/i);

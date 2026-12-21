@@ -2935,6 +2935,7 @@ class GeminiBrowserController extends EventEmitter {
     let lastChangeSec = 0;
     let waitState = 'waiting for response';
     const hasSubtitleRow = text => /\[\d+\]\s*\S|"id"\s*:/.test(text || '');
+    const firstRowBudget = Math.min(timeoutMs, Number(options.firstReviewRowTimeoutMs) || timeoutMs);
     const reportProgress = (snapshot) => {
       const seconds = Math.floor((Date.now() - startTime) / 1000);
       const length = snapshot.extractedText?.length || 0;
@@ -2955,7 +2956,7 @@ class GeminiBrowserController extends EventEmitter {
         snapshot.isStopVisible ? 'generating' : 'checking completion';
       if (seconds - lastReportedSec < 10) return;
       lastReportedSec = seconds;
-      const timing = waitingForReview ? `, initial limit ${Math.round(timeoutMs / 1000)}s` :
+      const timing = waitingForReview ? `, initial limit ${Math.round(firstRowBudget / 1000)}s` :
         firstTextSec === null ? '' : `, first text ${firstTextSec}s, unchanged ${seconds - lastChangeSec}s`;
       this.setStatus('busy', `${options.statusLabel || 'Gemini'} · ${waitState} · ${seconds}s, ${length} chars${timing}`);
     };
@@ -3143,7 +3144,7 @@ class GeminiBrowserController extends EventEmitter {
     let stalledText = '';
     while (Date.now() < hardDeadline) {
       if (idleMs) {
-        if (firstTextSec === null ? Date.now() >= deadline : idleFor() >= idleMs) break;
+        if (firstTextSec === null ? Date.now() >= startTime + firstRowBudget : idleFor() >= idleMs) break;
       } else if (Date.now() >= deadline &&
                  (!sawNewResponse || firstTextSec === null || idleFor() >= 30000)) {
         break;

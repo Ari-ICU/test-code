@@ -1326,6 +1326,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               parsed.workflowStage = 'PARTIAL';
               parsed.warnings = [...(parsed.warnings || []), 'Interrupted. Retry to resume incomplete reviews.'];
             }
+            this.refreshMissingReviewSummary(parsed);
             this.jobStates.set(parsed.jobId, parsed);
           }
         } catch (_) {}
@@ -3038,23 +3039,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private recomputeWorkflowOutcome(
-    state: JobWorkforceState,
-    options: { allowGeminiOnlyCompletion?: boolean; cancelled?: boolean; humanActed?: boolean } = {}
-  ) {
-    const allowGeminiOnly = (options.allowGeminiOnlyCompletion ?? state.allowGeminiOnlyCompletion) !== false;
-    if (!state.stageStates) {
-      state.stageStates = this.createInitialStageStates();
-    }
-
-    if (options.cancelled || state.approvalStatus === 'cancelled') {
-      state.approvalStatus = 'cancelled';
-      state.workflowStage = 'CANCELLED';
-      return;
-    }
-
-    const unresolvedFindings = state.translationFindings.filter((f) => isFindingPendingHumanApproval(f));
-    const unresolvedMissingFindings = state.translationFindings.filter(
+  private refreshMissingReviewSummary(state: JobWorkforceState) {
+    const unresolvedMissingFindings = (state.translationFindings || []).filter(
       (f) => f.category === 'missing_review' && !f.humanApproved && !f.reverted
     );
     const proMissingIds = [
@@ -3104,6 +3090,25 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       b.missingReviewIds = bMissing;
       b.missingReviewCount = bMissing.length;
     }
+  }
+
+  private recomputeWorkflowOutcome(
+    state: JobWorkforceState,
+    options: { allowGeminiOnlyCompletion?: boolean; cancelled?: boolean; humanActed?: boolean } = {}
+  ) {
+    const allowGeminiOnly = (options.allowGeminiOnlyCompletion ?? state.allowGeminiOnlyCompletion) !== false;
+    if (!state.stageStates) {
+      state.stageStates = this.createInitialStageStates();
+    }
+
+    if (options.cancelled || state.approvalStatus === 'cancelled') {
+      state.approvalStatus = 'cancelled';
+      state.workflowStage = 'CANCELLED';
+      return;
+    }
+
+    const unresolvedFindings = state.translationFindings.filter((f) => isFindingPendingHumanApproval(f));
+    this.refreshMissingReviewSummary(state);
 
     const pendingProposals = state.timestampProposals.filter((p) => p.status === 'proposed');
     const changesRequestedBatches = state.batches.filter((b) => b.stage === 'changes_requested');

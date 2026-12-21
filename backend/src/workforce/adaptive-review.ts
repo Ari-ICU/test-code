@@ -11,6 +11,7 @@ export function reviewSize(cues: any[], requested: number) {
 export function reviewDeadline(count: number) {
   return {
     timeoutMs: Math.max(180000, Math.min(360000, 120000 + 12000 * count)),
+    firstReviewRowTimeoutMs: 180000,
     expectReviewJson: true,
     reviewIdleMs: 90000
   };

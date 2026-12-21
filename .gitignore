@@ -23,3 +23,7 @@ backend/data/
 .DS_Store
 *.log
 npm-debug.log*
+
+# Local video and audio files
+*.[mM][pP]4
+*.[mM][pP]3
