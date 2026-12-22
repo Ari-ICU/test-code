@@ -305,6 +305,7 @@ export interface WorkforceSnapshotData {
       jobId: string;
       fileName: string;
       approvalStatus: string;
+      cuesVersion?:number;
       workflowStage?:string;
       resuming?:boolean;
       warnings?:string[];
@@ -313,6 +314,8 @@ export interface WorkforceSnapshotData {
       updatedAt?:string;
       stageStates?:Record<string,{status:string}>;
       batches: Array<{
+        cueIds?:number[];
+        missingReviewIds?:number[];
         pendingRecheck?: boolean;
         batchIndex: number;
         totalBatches: number;

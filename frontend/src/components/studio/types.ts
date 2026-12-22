@@ -1,4 +1,5 @@
 export interface StudioCue {
+  subtitleId?: number;
   index: number;
   startTime: string;
   endTime: string;

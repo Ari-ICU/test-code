@@ -1,4 +1,5 @@
 'use client';
+import type {WorkforceSnapshotData} from './StudioWorkforcePanel';
 import {DuplicateReview} from './DuplicateReview';
 import {ChangedText} from './ReviewChanges';
 
@@ -24,6 +25,8 @@ export type AutomatedReport = {
   issues?:Array<{category:string;message:string;cueIndex:number|null}>;
 };
 interface StudioSubtitleEditorProps {
+  review?: WorkforceSnapshotData['jobs'][string];
+  cuesVersion?: number;
   report?:AutomatedReport;
   duplicateCheck?:{checked:number;fixed:number[];unavailable:boolean};
   reviewDuplicates?:React.ComponentProps<typeof DuplicateReview>['run'];
@@ -65,7 +68,7 @@ function getCueStatus(cue: StudioCue): { kind: 'ok' | 'missing' | 'warning'; lab
 }
 
 export function StudioSubtitleEditor({
-  cast, onReview, busy, cueListRef, report, reviewDuplicates, duplicateCheck,
+  cast, onReview, busy, cueListRef, review, cuesVersion, report, reviewDuplicates, duplicateCheck,
   cues,
   activeCueIndex,
   retranslatingIndex,
@@ -116,16 +119,50 @@ export function StudioSubtitleEditor({
     onCueTextChange(index,back ? entry.before : entry.after);
   };
 
+  const reviewById = useMemo(() => {
+    const lines = new Map<number, {batch:number; label:string; details:string[]; issue:boolean}>();
+    if (!review || review.cuesVersion !== cuesVersion) return lines;
+    for (const batch of review.batches) {
+      const result = batch.geminiReview;
+      const error = result?.error || batch.lastError || '';
+      const ids = batch.cueIds || (cuesVersion != null
+        ? cues.slice(batch.startCueIndex, batch.endCueIndex + 1).map(c => c.subtitleId ?? c.index) : []);
+      for (const id of ids) {
+        const missing = batch.missingReviewIds?.includes(id);
+        let label = 'រង់ចាំការពិនិត្យ';
+        if (result?.status === 'failed') {
+          label = error.startsWith('Not submitted') ? 'មិនទាន់ផ្ញើទៅ Gemini' :
+            /timed out/i.test(error) ? 'Gemini ផុតពេលរង់ចាំ' : 'ការពិនិត្យ Gemini បរាជ័យ';
+        } else if (missing) label = 'ខ្វះលទ្ធផលពិនិត្យ';
+        else if (result?.status === 'completed') label = 'Gemini បានពិនិត្យ';
+        else if (result?.status === 'running') label = 'Gemini កំពុងពិនិត្យ';
+        lines.set(id, {batch:batch.batchIndex + 1, label,
+          details:error ? [error] : [], issue:result?.status === 'failed' || !!missing});
+      }
+    }
+    for (const finding of review.translationFindings || []) {
+      if (finding.humanApproved || finding.reverted) continue;
+      const cue = cues[finding.cueIndex];
+      const id = finding.subtitleId ?? (cuesVersion != null && cue ? cue.subtitleId ?? cue.index : undefined);
+      const line = id == null ? undefined : lines.get(id);
+      if (!line) continue;
+      line.issue = true;
+      if (finding.message) line.details.push(finding.message);
+      if (finding.suggestedKhmer) line.details.push('សំណើកែ · ' + finding.suggestedKhmer);
+    }
+    return lines;
+  }, [review, cuesVersion, cues]);
+
   const counts = useMemo(() => {
     let untranslated = 0;
     let issues = 0;
     for (const c of cues) {
       const st = getCueStatus(c);
       if (st.kind === 'missing') untranslated++;
-      if (st.kind !== 'ok') issues++;
+      if (st.kind !== 'ok' || reviewById.get(c.subtitleId ?? c.index)?.issue) issues++;
     }
     return { all: cues.length, untranslated, issues, approved:cues.filter(c=>c.humanApproved).length };
-  }, [cues]);
+  }, [cues, reviewById]);
 
   const visibleItems = useMemo(() => {
     const q = subtitleSearch.trim().toLowerCase();
@@ -136,7 +173,7 @@ export function StudioSubtitleEditor({
       .filter(({ cue, status, reading }) => {
         if (filterMode === 'pending' && cue.humanApproved) return false;
         if (filterMode === 'untranslated' && status.kind !== 'missing') return false;
-        if (filterMode === 'issues' && status.kind === 'ok') return false;
+        if (filterMode === 'issues' && status.kind === 'ok' && !reviewById.get(cue.subtitleId ?? cue.index)?.issue) return false;
         if (!q) return true;
         return (
           (cue.translatedText || '').toLowerCase().includes(q) ||
@@ -145,7 +182,7 @@ export function StudioSubtitleEditor({
           String(cue.index || '').includes(q)
         );
       });
-  }, [cues, filterMode, subtitleSearch, showPinyin]);
+  }, [cues, filterMode, subtitleSearch, showPinyin, reviewById]);
 
   return (
     <aside className="cue-rail w-full lg:w-[370px] xl:w-[420px] flex-shrink-0 bg-[#181a1f] border-t lg:border-t-0 lg:border-l border-[#2a2e37] flex flex-col overflow-hidden">
@@ -257,6 +294,7 @@ export function StudioSubtitleEditor({
       <div ref={cueListRef} className="cue-stack flex-1 overflow-y-auto">
         {visibleItems.length > 0 ? (
           visibleItems.map(({ cue, idx, status, reading }) => {
+            const lineReview = reviewById.get(cue.subtitleId ?? cue.index);
             const protectedLine = busy || cue.humanApproved || cue.locked;
             const active = activeCueIndex === idx;
             const isRetranslating = retranslatingIndex === idx;
@@ -389,6 +427,12 @@ export function StudioSubtitleEditor({
                 />
 
                 </label>
+                {lineReview && (lineReview.details.length ? (
+                  <details className="text-xs text-amber-300">
+                    <summary className="cursor-pointer">ក្រុម {lineReview.batch} · {lineReview.label} · ព័ត៌មានលម្អិត</summary>
+                    <ul className="mt-1 list-disc pl-5">{lineReview.details.map((detail,i)=><li key={i}>{detail}</li>)}</ul>
+                  </details>
+                ) : <p className="text-xs text-zinc-400">ក្រុម {lineReview.batch} · {lineReview.label}</p>)}
                 <div className="cue-actions">
                   <button disabled={protectedLine} className="disabled:text-slate-400" onClick={()=>onReview(cue,'approve')}><Check size={13}/>{cue.humanApproved?'Approved':'Approve'}</button>
                   <button disabled={busy} onClick={()=>onReview(cue,cue.locked?'unlock':'lock')}>{cue.locked?<Unlock size={12}/>:<Lock size={12}/>}{cue.locked?'Unlock':'Lock'}</button>

@@ -2738,6 +2738,8 @@ export default function DashboardPage() {
           ) : !showReelPanel ? (
             <StudioSubtitleEditor
               key={currentJob?.id || 'preview'}
+              review={currentJob ? workforceSnapshot?.jobs[currentJob.id] : undefined}
+              cuesVersion={currentJob?.cuesVersion}
               report={currentJob?.qualityReport}
               duplicateCheck={currentJob?.duplicateCheck}
               reviewDuplicates={currentJob?.id && currentJob.targetLanguage==='km' ? async input=>{

@@ -11,13 +11,22 @@ assert.equal(pronunciation('ពិភពអមតៈ'), '');
 const cue = Object.freeze({index: 1, text: 'Immortal realm\n仙界', translatedText: 'ពិភពអមតៈ\nImmortal realm',
   startMs: 0, endMs: 2000, startTime: '00:00:00,000', endTime: '00:00:02,000'});
 const noop = () => {};
-const editor = (query: string, show = true) => renderToStaticMarkup(
-  <StudioSubtitleEditor cast={[]} onReview={noop} busy={false} cueListRef={{current:null}} cues={[cue]}
+const editor = (query: string, show = true, review?: React.ComponentProps<typeof StudioSubtitleEditor>['review']) => renderToStaticMarkup(
+  <StudioSubtitleEditor cuesVersion={3} review={review} cast={[]} onReview={noop} busy={false} cueListRef={{current:null}} cues={[cue]}
     activeCueIndex={0} retranslatingIndex={null} subtitleSearch={query} showPinyin={show}
     onTogglePinyin={noop} autoFollowCues={false} onSearchChange={noop} onToggleAutoFollow={noop}
     onJumpToCue={noop} onCueTextChange={noop} onOriginalTextChange={noop} onCueTimestampChange={noop}
     onRetranslateCue={noop} onDeleteCue={noop} />
 );
+const pausedReview = {jobId:'test', fileName:'test', approvalStatus:'pending', cuesVersion:3,
+  translationFindings:[],timestampIssues:[],timestampProposals:[],batches:[{
+    batchIndex:4,totalBatches:5,startCueIndex:0,endCueIndex:0,stage:'failed',cueIds:[1],
+    translatedCount:1,approvedCount:0,rejectedCount:0,correctedCount:0,timestampIssuesCount:0,
+    lastError:'Not submitted: Gemini QA paused',geminiReview:{status:'failed' as const,retries:0}
+  }]};
+assert.match(editor('',true,pausedReview),/មិនទាន់ផ្ញើទៅ Gemini/);
+assert.match(editor('',true,pausedReview),/Issues \(1\)/);
+assert.doesNotMatch(editor('',true,{...pausedReview,cuesVersion:2}),/មិនទាន់ផ្ញើទៅ Gemini/);
 for (const query of ['xian jie', 'XIANJIE', 'xiān jiè', '仙界', 'ពិភព']) {
   assert.match(editor(query), /仙界.*xiān jiè.*ពិភពអមតៈ/);
 }

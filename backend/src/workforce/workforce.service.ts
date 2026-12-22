@@ -4955,6 +4955,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       proMissingTotal = proMissingIds.length;
       cgMissingTotal = cgMissingIds.length;
       const failedProBatches = reviewableBatches.filter((b) => b.stage === 'failed').length;
+      const unsentCount = reviewableBatches.filter(b => b.stage === 'failed' &&
+        (b.lastError?.startsWith('Not submitted:') || b.lastError === 'No verified reviewer available for unsent batch')).length;
+      const failureSummary = unsentCount
+        ? `${failedProBatches - unsentCount} failed, ${unsentCount} not submitted`
+        : `${failedProBatches} failed`;
       const allProFailed = failedProBatches === reviewableBatches.length;
       const someProFailedOrMissing =
         (failedProBatches > 0 && failedProBatches < reviewableBatches.length) ||
@@ -4962,9 +4967,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
       if (!resumeChatGpt) {
         const proStageReason = allProFailed
-          ? proLastError || 'Gemini Pro review failed on all batches'
+          ? [proLastError || 'Gemini Pro review failed on all batches', unsentCount ? failureSummary : ''].filter(Boolean).join(' · ')
           : someProFailedOrMissing
-          ? `Gemini Pro review partial: ${reviewableBatches.length - failedProBatches}/${reviewableBatches.length} batch(es) completed, ${failedProBatches} failed, ${proMissingTotal} missing cue(s)`
+          ? `Gemini Pro review partial: ${reviewableBatches.length - failedProBatches}/${reviewableBatches.length} batch(es) completed, ${failureSummary}, ${proMissingTotal} missing cue(s)`
           : `Reviewed ${reviewableBatches.length} batch(es): ${approvedTotal} approved, ${correctedTotal} corrected, ${rejectedTotal} rejected`;
 
         this.setStageState(
