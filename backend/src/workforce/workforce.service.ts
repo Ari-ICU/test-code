@@ -4108,7 +4108,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             `Batch:\n${JSON.stringify(items)}`;
 
           // Stage 2: Gemini Pro Reviewer (QA Pass 1)
-          // Safe retry: ONLY retry pre-submission transient errors; NEVER duplicate an already-submitted prompt.
+          // Safe retry: ONLY retry pre-submission transient errors or confirmed-Stop stalls; NEVER duplicate an uncancelled prompt.
           let rawReview = '';
           let lastReviewErr: any = null;
           const proIdempotencyKey = `${job.id}:${reviewRunId}:gemini_pro:batch:${batch.batchIndex}`;
@@ -4120,7 +4120,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 model: reviewerModel,
                 accountId: reviewerAccountId,
                 newChat: true,
-                idempotencyKey: proIdempotencyKey,
+                idempotencyKey: attempt > 1 ? `${proIdempotencyKey}:retry:${attempt}` : proIdempotencyKey,
                 statusLabel:
                   attempt > 1
                     ? `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
@@ -4131,13 +4131,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             } catch (revErr: any) {
               lastReviewErr = revErr;
               const errMsg = String(revErr?.message || '').toLowerCase();
-              const alreadySubmitted = Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out') ||
-                errMsg.includes('gemini returned error response');
+              const confirmedStallRetry = Boolean(revErr?.stalled && revErr?.stopConfirmed && revErr?.retryable);
+              const alreadySubmitted = !confirmedStallRetry && (Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out') ||
+                errMsg.includes('gemini returned error response'));
               const isBlockingOrDisconnect =
                 /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|login_required|sign-in|rate\s*limit|duplicate/i.test(
                   errMsg
                 );
               const isPreSubmissionTransient =
+                confirmedStallRetry ||
                 errMsg.includes('encountered an error') ||
                 errMsg.includes('encountering an error') ||
                 errMsg.includes('try again') ||

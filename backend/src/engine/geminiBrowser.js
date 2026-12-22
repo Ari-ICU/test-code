@@ -3178,11 +3178,16 @@ class GeminiBrowserController extends EventEmitter {
     const idleFor = () => Date.now() - startTime - lastChangeSec * 1000;
     let stopRequestedAt = null;
     let stalledText = '';
+    let lastSnapshot = null;
+    let reviewTimedOutAtBudget = false;
     while (Date.now() < hardDeadline) {
       if (idleMs) {
         const activelyThinking = lastThoughtsLength > 0 && (Date.now() - lastThoughtsChangeMs) < idleMs;
         const effectiveFirstRowBudget = activelyThinking ? timeoutMs : firstRowBudget;
-        if (firstTextSec === null ? Date.now() >= startTime + effectiveFirstRowBudget : idleFor() >= idleMs) break;
+        if (firstTextSec === null ? Date.now() >= startTime + effectiveFirstRowBudget : idleFor() >= idleMs) {
+          reviewTimedOutAtBudget = firstTextSec === null;
+          break;
+        }
       } else if (Date.now() >= deadline &&
                  (!sawNewResponse || firstTextSec === null || idleFor() >= 30000)) {
         break;
@@ -3191,6 +3196,7 @@ class GeminiBrowserController extends EventEmitter {
         throw new Error('Operation cancelled by user');
       }
       const snapshot = await captureSnapshot();
+      lastSnapshot = snapshot;
       if (shortStallMs && snapshot.totalContainers > initialCount) {
         repairStartedAt ??= Date.now();
       }
@@ -3287,6 +3293,40 @@ class GeminiBrowserController extends EventEmitter {
       }
 
       await session.waitForTimeout(800);
+    }
+
+    // If a Gemini Pro review turn hung with zero review rows until budget expired and Stop is
+    // still visible on the exact same turn, click Stop and confirm cancellation so the caller
+    // can safely retry once in a fresh chat instead of leaving a dead stream running.
+    if (
+      reviewTimedOutAtBudget &&
+      options.expectReviewJson &&
+      lastSnapshot &&
+      lastSnapshot.isStopVisible &&
+      !lastSnapshot.turnSettled &&
+      !options.signal?.aborted
+    ) {
+      try {
+        const stopRes = await readSnapshot(session, true, lastSnapshot.extractedText);
+        if (stopRes && stopRes.stopRequested) {
+          const stopWaitStart = Date.now();
+          this.setStatus('busy', `${options.statusLabel || 'Gemini'} · stalled before first review row, confirming Stop`);
+          while (Date.now() - stopWaitStart < 5000) {
+            await session.waitForTimeout(400);
+            const confirmSnap = await captureSnapshot();
+            if (confirmSnap.stopConfirmed) {
+              throw Object.assign(new Error('Gemini Web stream stalled, cancellation confirmed'), {
+                stalled: true,
+                stopConfirmed: true,
+                retryable: true,
+                promptSubmitted: true
+              });
+            }
+          }
+        }
+      } catch (stopErr) {
+        if (stopErr?.stalled && stopErr?.stopConfirmed) throw stopErr;
+      }
     }
 
     const elapsed = Math.floor((Date.now() - startTime) / 1000);
