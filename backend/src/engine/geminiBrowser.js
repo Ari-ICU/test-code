@@ -2933,31 +2933,57 @@ class GeminiBrowserController extends EventEmitter {
     let lastReportedSec = 0;
     let firstTextSec = null;
     let lastChangeSec = 0;
+    let lastThoughtsLength = 0;
+    let lastThoughtsChangeMs = 0;
     let waitState = 'waiting for response';
     const hasSubtitleRow = text => /\[\d+\]\s*\S|"id"\s*:/.test(text || '');
+    const isCompleteReviewJson = (text) => {
+      if (!text) return false;
+      let body = String(text).trim();
+      const fence = body.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+      if (fence) body = fence[1].trim();
+      if (!body.startsWith('{') && !body.startsWith('[')) return false;
+      try {
+        const parsed = JSON.parse(body);
+        if (Array.isArray(parsed)) return parsed.length > 0 && parsed.every((r) => r && typeof r === 'object');
+        return Boolean(parsed && Array.isArray(parsed.reviews) && parsed.reviews.length > 0);
+      } catch (_) {
+        return false;
+      }
+    };
     const firstRowBudget = Math.min(timeoutMs, Number(options.firstReviewRowTimeoutMs) || timeoutMs);
     const reportProgress = (snapshot) => {
       const seconds = Math.floor((Date.now() - startTime) / 1000);
       const length = snapshot.extractedText?.length || 0;
+      const thoughtsLen = Number(snapshot.thoughtsLength) || 0;
+      if (thoughtsLen > lastThoughtsLength) {
+        lastThoughtsLength = thoughtsLen;
+        lastThoughtsChangeMs = Date.now();
+      }
       // A new turn can show static UI text or a code fence while Pro thinks.
       // Only a review row starts the shorter inactivity timer. Completion and
       // provider errors are still handled independently of this progress hint.
       const waitingForReview = options.expectReviewJson && firstTextSec === null &&
-        !/(?:"reviews"\s*:|^\s*(?:```(?:json)?\s*)?)\s*\[\s*\{\s*"[^"]+"\s*:/.test(snapshot.extractedText || '');
+        !/(?:"reviews"\s*:|(?:^|```(?:json)?\s*)\s*)\s*\[\s*\{\s*"[^"]+"\s*:/.test(snapshot.extractedText || '');
       const waitingForRows = options.expectSubtitleRows && firstTextSec === null &&
         !hasSubtitleRow(snapshot.extractedText);
       if (!waitingForRows && !waitingForReview && length && snapshot.extractedText !== lastText) {
         firstTextSec ??= seconds;
         lastChangeSec = seconds;
       }
-      waitState = waitingForReview ? 'waiting for first review row' :
+      const isThinking = waitingForReview && lastThoughtsLength > 0 &&
+        (Date.now() - lastThoughtsChangeMs) < (Number(options.reviewIdleMs) || 90000);
+      waitState = isThinking ? 'thinking before first review row' :
+        waitingForReview ? 'waiting for first review row' :
         waitingForRows ? 'waiting for first subtitle row' :
         !length ? 'waiting for response text' :
         snapshot.isStopVisible ? 'generating' : 'checking completion';
       if (seconds - lastReportedSec < 10) return;
       lastReportedSec = seconds;
-      const timing = waitingForReview ? `, initial limit ${Math.round(firstRowBudget / 1000)}s` :
-        firstTextSec === null ? '' : `, first text ${firstTextSec}s, unchanged ${seconds - lastChangeSec}s`;
+      const budgetSec = Math.round((isThinking ? timeoutMs : firstRowBudget) / 1000);
+      const timing = waitingForReview
+        ? `, ${isThinking ? `${lastThoughtsLength} thought chars, ` : ''}initial limit ${budgetSec}s`
+        : firstTextSec === null ? '' : `, first text ${firstTextSec}s, unchanged ${seconds - lastChangeSec}s`;
       this.setStatus('busy', `${options.statusLabel || 'Gemini'} · ${waitState} · ${seconds}s, ${length} chars${timing}`);
     };
 
@@ -3033,6 +3059,7 @@ class GeminiBrowserController extends EventEmitter {
         }
 
         let extractedText = '';
+        let thoughtsLength = 0;
         if (targetContainer) {
           // A status label and a structured response code block can be
           // siblings. Inspect the whole current turn after removing thoughts.
@@ -3044,16 +3071,24 @@ class GeminiBrowserController extends EventEmitter {
             targetContainer;
 
           const clone = contentEl.cloneNode(true);
+          const thoughtSelectors = [
+            'model-thoughts',
+            '.thoughts-container',
+            '[data-testid="thinking-block"]',
+            '[data-test-id="thoughts"]'
+          ];
+          for (const sel of thoughtSelectors) {
+            clone.querySelectorAll(sel).forEach((n) => {
+              thoughtsLength += (n.innerText || n.textContent || '').trim().length;
+              n.remove();
+            });
+          }
           const junkSelectors = [
             'button',
             'mat-icon',
             '.code-block-decoration',
             '.header-formatted-code',
-            'source-footnote',
-            'model-thoughts',
-            '.thoughts-container',
-            '[data-testid="thinking-block"]',
-            '[data-test-id="thoughts"]'
+            'source-footnote'
           ];
           for (const sel of junkSelectors) {
             clone.querySelectorAll(sel).forEach((n) => n.remove());
@@ -3088,6 +3123,7 @@ class GeminiBrowserController extends EventEmitter {
           totalContainers: containers.length,
           isStopVisible,
           turnSettled,
+          thoughtsLength,
           extractedText
         };
     }, initialCount, marker, reconnecting, this.googleAccountIndex, Boolean(options.expectReviewJson || options.expectSubtitleRows), stopIfUnchanged);
@@ -3144,7 +3180,9 @@ class GeminiBrowserController extends EventEmitter {
     let stalledText = '';
     while (Date.now() < hardDeadline) {
       if (idleMs) {
-        if (firstTextSec === null ? Date.now() >= startTime + firstRowBudget : idleFor() >= idleMs) break;
+        const activelyThinking = lastThoughtsLength > 0 && (Date.now() - lastThoughtsChangeMs) < idleMs;
+        const effectiveFirstRowBudget = activelyThinking ? timeoutMs : firstRowBudget;
+        if (firstTextSec === null ? Date.now() >= startTime + effectiveFirstRowBudget : idleFor() >= idleMs) break;
       } else if (Date.now() >= deadline &&
                  (!sawNewResponse || firstTextSec === null || idleFor() >= 30000)) {
         break;
@@ -3217,9 +3255,16 @@ class GeminiBrowserController extends EventEmitter {
 
         const incomplete = /\bTRANSLATION\s*:?\s*$/i.test(snapshot.extractedText) ||
           (snapshot.extractedText.match(/```/g) || []).length % 2 === 1;
-        if (snapshot.extractedText === lastText && !snapshot.isStopVisible && !incomplete) {
+        const stuckStopCompleteReview =
+          Boolean(options.expectReviewJson) &&
+          firstTextSec !== null &&
+          snapshot.extractedText === lastText &&
+          !incomplete &&
+          idleFor() >= 15000 &&
+          isCompleteReviewJson(snapshot.extractedText);
+        if (snapshot.extractedText === lastText && (!snapshot.isStopVisible || stuckStopCompleteReview) && !incomplete) {
           stableTicks++;
-          if (stableTicks >= (snapshot.turnSettled ? 2 : 3)) {
+          if (stuckStopCompleteReview || stableTicks >= (snapshot.turnSettled ? 2 : 3)) {
             const lower = snapshot.extractedText.toLowerCase();
             if (
               lower.includes('i encountered an error') ||

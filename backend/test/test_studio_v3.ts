@@ -274,6 +274,39 @@ test('Gemini QA waits for review rows through a 9-character prelude on main and 
   } finally { Date.now = now; }
 });
 
+test('Gemini Pro active thinking extends past 180s and stuck Stop still returns complete JSON', async () => {
+  const {reviewDeadline} = require('../src/workforce/adaptive-review');
+  const ctrl = new GeminiBrowserController();
+  const now = Date.now;
+  let elapsed = 0;
+  const reply = '{"reviews":[{"id":1,"approved":true}]}';
+  let mode = 'thinking';
+  ctrl.page = {
+    waitForTimeout: async (ms: number) => { elapsed += ms; },
+    evaluate: async () => {
+      if (mode === 'thinking') {
+        if (elapsed < 210000) {
+          return {totalContainers:1, isStopVisible:true, thoughtsLength: Math.floor(elapsed / 100), extractedText:''};
+        }
+        return {totalContainers:1, isStopVisible:false, turnSettled:true, thoughtsLength: 2100, extractedText:reply};
+      }
+      // Complete valid JSON with Stop button stuck visible in Gemini Web DOM
+      return {totalContainers:1, isStopVisible:true, turnSettled:false, extractedText:reply};
+    }
+  };
+  try {
+    Date.now = () => elapsed;
+    const options = reviewDeadline(15);
+    assert.equal(await ctrl._waitForResponseComplete(0, options.timeoutMs, null, options), reply);
+    assert.ok(elapsed >= 210000 && elapsed < 215000);
+
+    elapsed = 0;
+    mode = 'stuck_stop';
+    assert.equal(await ctrl._waitForResponseComplete(0, options.timeoutMs, null, options), reply);
+    assert.ok(elapsed >= 15000 && elapsed < 20000);
+  } finally { Date.now = now; }
+});
+
 test('Gemini reads a single JSON code block beside a status label in the current turn', async () => {
   const ctrl = new GeminiBrowserController();
   const answer = '[{"id":7,"approved":true}]';
