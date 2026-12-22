@@ -255,8 +255,10 @@ function writeGrayBmp(filePath, width, height, srcBuf, srcOffset, boostWhite = f
  */
 function analyzeSubtitleStripFrame(buf, offset, w, h) {
   let edges = 0;
-  const sigW = 45;
-  const sigH = 13;
+  // 180x26 fine spatial glyph signature distinguishes zero-gap switches between
+  // equal-length lines (0.68-0.75 diff) while staying <0.05 on stationary text.
+  const sigW = 180;
+  const sigH = 26;
   const sig = new Uint8Array(sigW * sigH);
   // Sample the centered subtitle zone (excluding the bottom-right QR/watermark area)
   const xStart = Math.max(20, Math.floor(w * 0.08));
@@ -459,7 +461,13 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
         const peak = active.peakEdges;
         if (durFrames >= 2 || peak >= 45) {
           const bmpPath = path.join(tempDir, `seg_${String(segId++).padStart(4, '0')}.bmp`);
-          const midSlice = Buffer.from(buf.subarray(active.midOffset, active.midOffset + frameSize));
+          // Pick the temporal midpoint frame of the plateau so fade-in/fade-out edge frames
+          // or transient bright background objects never cause partial 1-char OCR reads.
+          const midFrameOffset =
+            active.startOffset !== undefined
+              ? active.startOffset + Math.floor(durFrames / 2) * frameSize
+              : active.midOffset;
+          const midSlice = Buffer.from(buf.subarray(midFrameOffset, midFrameOffset + frameSize));
           writeGrayBmp(bmpPath, stripW, stripH, midSlice, 0, false);
           rawSegments.push({
             startMs: active.startMs,
@@ -485,6 +493,7 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
               endMs: tMs,
               frames: 1,
               peakEdges: edges,
+              startOffset: off,
               midOffset: off,
               refSig: sig
             };
@@ -496,12 +505,14 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
               pendingSplitCount++;
               if (pendingSplitCount >= 2) {
                 active.endMs = Math.max(active.startMs, tMs - 2 * stepMs);
+                active.frames = Math.max(1, active.frames - 1);
                 flushActive();
                 active = {
                   startMs: Math.max(0, tMs - stepMs),
                   endMs: tMs,
                   frames: 2,
                   peakEdges: edges,
+                  startOffset: Math.max(0, off - frameSize),
                   midOffset: off,
                   refSig: sig
                 };

@@ -1,3 +1,4 @@
+
 const { dialogue } = require('./dialogue');
 /**
  * Khmer Unicode Normalization, Sanitization & Translation Completeness Utilities
@@ -454,7 +455,7 @@ function cleanHardsubOcrText(rawText) {
     t = t
       .replace(/^(?:[\u3040-\u30FF]{1,2}[A-Za-z0-9]?\s+|[\d]+[円]\s*|[A-Za-z]\s+|[一二三四五六七八九十][）)]\s*)/u, '')
       .replace(/\s*-[A-Za-z0-9]$/u, '')
-      .replace(/[\s=+\-*•·→←↑↓|\\/]+$/u, '');
+      .replace(/[\s=+\-*•·→←↑↓|\\/_]+$/u, '');
   }
   return t.trim();
 }
