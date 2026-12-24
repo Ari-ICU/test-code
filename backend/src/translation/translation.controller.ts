@@ -191,7 +191,7 @@ export class TranslationController {
       const translationStyle = query.translationStyle || 'modern';
       const batchSize = Number(query.batchSize) || 25;
       const forceAudioMode = query.forceAudioMode === 'true';
-      const autoMode = query.autoMode === 'true';
+      const autoMode = query.autoMode === undefined ? targetLanguage === 'km' : query.autoMode === 'true';
       const videoMode = query.videoMode || (forceAudioMode ? 'audio' : 'auto');
       const audioChunkDurationSec = Number(query.audioChunkDurationSec) || 150;
       const movieContext = safeDecodeParam(query.movieContext, '');
@@ -238,7 +238,7 @@ export class TranslationController {
       videoMode,
       forceAudioMode = false,
       audioChunkDurationSec = 150,
-      autoMode = false,
+      autoMode = targetLanguage === 'km',
       model = 'auto'
     } = body || {};
 

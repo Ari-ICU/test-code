@@ -1758,13 +1758,15 @@ export default function DashboardPage() {
     if(!currentJob) return;
     try {
       await autosaveRef.current?.flush();
-      const url = '/api/jobs/'+currentJob.id+(format==='srt'?'/export-srt?mode=final':'/release/'+format);
+      const draft = format === 'draft-srt';
+      const route = draft ? '/export-srt?mode=draft' : format === 'srt' ? '/export-srt?mode=final' : '/release/'+format;
+      const url = '/api/jobs/'+currentJob.id+route;
       const response = await fetch(url);
       if(!response.ok) throw new Error((await response.json()).message);
       const href=URL.createObjectURL(await response.blob());
       const anchor=document.createElement('a');
       anchor.href=href;
-      anchor.download=currentJob.fileName+'.km.'+format;
+      anchor.download=currentJob.fileName+'.'+(currentJob.targetLanguage || 'km')+'.'+(draft ? 'draft.srt' : format);
       anchor.click();
       setTimeout(()=>URL.revokeObjectURL(href),1000);
     } catch(e:any){reportResult('Export blocked',e.message,'error')}
@@ -2137,9 +2139,9 @@ export default function DashboardPage() {
           {jobRunning && <button className="text-xs text-amber-300" onClick={()=>controlJob('pause')}>Pause</button>}
           {currentJob && ['paused','error','cancelled'].includes(currentJob.status) &&
             <button className="text-xs text-amber-300" onClick={()=>controlJob('resume')}>{currentJob.status==='error'?'Retry':'Resume'}</button>}
-          {currentJob?.status==='completed' && <select aria-label="Export reviewed subtitles" className="text-xs bg-zinc-800 rounded p-1" value="" onChange={e=>downloadRelease(e.target.value)}>
+          {currentJob?.status==='completed' && <select aria-label="Export subtitles" className="text-xs bg-zinc-800 rounded p-1" value="" onChange={e=>downloadRelease(e.target.value)}>
             <option disabled value="">Export</option>
-            <option value="srt">SRT</option><option value="vtt">VTT</option><option value="ass">ASS</option><option value="json">Dubbing JSON</option>
+            <option value="draft-srt">Automatic SRT (draft)</option><option value="srt">Reviewed SRT</option><option value="vtt">VTT</option><option value="ass">ASS</option><option value="json">Dubbing JSON</option>
           </select>}
           {/* Gemini Connection Indicator */}
           <div

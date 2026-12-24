@@ -1492,7 +1492,10 @@ async function polishSubtitlesViaBrowser(cues, geminiBrowser, options = {}) {
 // cut. Only collapse the clipped repeat when both identify one utterance.
 function sameBoundaryUtterance(left, right, cut, timeline) {
   const text = left.text?.trim();
-  if (!text || text !== right.text?.trim() || !left.translatedText?.trim() ||
+  const fullText = right.text?.trim();
+  const partial = fullText !== text;
+  if (!text || !fullText || !left.translatedText?.trim() ||
+      (partial && (text.length < 3 || !fullText.startsWith(text) || !right.translatedText?.trim())) ||
       [left,right].some(c => !c._anchorLocked || c.locked || c.humanApproved) ||
       right.startMs !== cut || left.startMs >= cut || left.endMs <= cut || right.endMs <= cut) return false;
   const matches = segments => {
@@ -1500,7 +1503,14 @@ function sameBoundaryUtterance(left, right, cut, timeline) {
       s.endMs > left.startMs && s.text?.trim() === text);
     return hits.length === 1 && hits[0].startMs < cut && hits[0].endMs > cut;
   };
-  return matches(timeline?.hardsubSegments) && matches(timeline?.cues);
+  if (!partial) return matches(timeline?.hardsubSegments) && matches(timeline?.cues);
+  const spans = segments => (segments || []).filter(s => s.startMs < cut && s.endMs > cut);
+  const visible = spans(timeline?.hardsubSegments);
+  const spoken = spans(timeline?.cues);
+  return visible.length === 1 && visible[0].text?.trim() === fullText &&
+    spoken.length === 1 && spoken[0].text?.includes(fullText) &&
+    Math.abs(visible[0].startMs - left.startMs) <= 100 &&
+    Math.abs(visible[0].endMs - right.endMs) <= 100;
 }
 
 /**
@@ -1854,6 +1864,10 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           if (previous && previous._chunkIdx === c - 1 &&
               sameBoundaryUtterance(previous, cue, chunks[c].offsetMs, voiceTimeline)) {
             // Work on the assembled copy, never mutate a cached chunk.
+            if (previous.text.trim() !== cue.text.trim()) {
+              previous.text = cue.text;
+              previous.translatedText = cue.translatedText;
+            }
             previous.endMs = Math.max(previous.endMs, cue.endMs);
             previous.endTime = formatMsToSrtTime(previous.endMs);
             continue;

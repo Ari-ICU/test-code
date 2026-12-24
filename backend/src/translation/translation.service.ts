@@ -1508,14 +1508,7 @@ export class TranslationService {
         `Resolve ${unresolvedDupCount} duplicate translation conflict(s) before automatic release`
       );
     }
-    const autoModeReady = Boolean(
-      job.autoMode &&
-      job.status === 'completed' &&
-      report.passed &&
-      unresolvedDupCount === 0 &&
-      !exportGate.blockingReasons.length
-    );
-    if (!autoModeReady && (job.seriesId || (job.sourceVersion && job.targetLanguage==='km')) && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
+    if (!job.autoMode && (job.seriesId || (job.sourceVersion && job.targetLanguage==='km')) && job.cues.some(c=>!c.humanApproved && !isSoundEffectCue(c.text)))
       exportGate.blockingReasons.push('Approve every spoken subtitle before release');
     if (job.seriesId && report.checks.glossary.mismatchCount)
       exportGate.blockingReasons.push('Resolve approved glossary mismatches');
