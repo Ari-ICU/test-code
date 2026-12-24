@@ -3068,6 +3068,23 @@ class GeminiBrowserController extends EventEmitter {
         let extractedText = '';
         let thoughtsLength = 0;
         if (targetContainer) {
+          // Gemini Web renders ```json blocks in an interactive "Tree | Code" viewer by default,
+          // leaving <pre>/<code> empty and exposing "Copy path" / "[ … ] 5 items" in innerText.
+          // Switch any JSON Tree viewer inside the current turn to its "Code" view so raw JSON is readable.
+          if (structured && typeof targetContainer.querySelectorAll === 'function') {
+            const toggles = Array.from(targetContainer.querySelectorAll('button, [role="tab"], [role="button"], mat-button-toggle button'));
+            const hasTreeTab = toggles.some((el) => /^tree$/i.test((el.innerText || el.textContent || '').trim()));
+            if (hasTreeTab) {
+              for (const el of toggles) {
+                const label = (el.innerText || el.textContent || '').trim();
+                const active = el.getAttribute?.('aria-selected') === 'true' || el.getAttribute?.('aria-pressed') === 'true';
+                if (/^code$/i.test(label) && !active && typeof el.click === 'function') {
+                  try { el.click(); } catch (_) {}
+                }
+              }
+            }
+          }
+
           // A status label and a structured response code block can be
           // siblings. Inspect the whole current turn after removing thoughts.
           const contentEl = structured ? targetContainer :

@@ -64,7 +64,7 @@ export async function recoverReview(
 // V8 uses short score arrays on the wire. Expand them only with the rubric
 // from the current pass, then run the same strict validator as legacy JSON.
 export function compactReviewFormat(dimensions: readonly string[]) {
-  return 'Return only {"reviews":[...]} with one flat object per ID. ' +
+  return 'Return ONLY raw JSON {"reviews":[...]} with NO markdown code fences and one flat object per ID. ' +
     'Use scores as an integer array (1–5) in this order: ' + dimensions.join(', ') +
     '. Example approval: ' + JSON.stringify({id:1, approved:true, scores:dimensions.map(() => 5)}) +
     '. For changes set approved:false and include correctedKhmer, reason, category, severity, confidence on that object. No nested corrections.\n';

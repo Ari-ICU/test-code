@@ -435,5 +435,32 @@ test('Gemini Pro collapsed thinking textContent extends past 180s and stalled pr
       (err: any) => err.stalled && err.stopConfirmed && err.retryable
     );
     assert.equal(stopClicks, 1);
+
+    // 3. Gemini Web JSON Tree viewer ("Tree | Code") automatically clicks "Code" to expose raw JSON
+    let codeTabActive = false;
+    const rawJson = '{"reviews":[{"id":116,"approved":true,"scores":[5,5,5,5,5]}]}';
+    const treeBtn = { innerText: 'Tree', getAttribute: () => codeTabActive ? 'false' : 'true', click: () => {} };
+    const codeBtn = {
+      innerText: 'Code',
+      getAttribute: () => codeTabActive ? 'true' : 'false',
+      click: () => { codeTabActive = true; }
+    };
+    const turn3 = {
+      getAttribute: () => 'settled',
+      querySelectorAll: () => [treeBtn, codeBtn],
+      cloneNode: () => ({
+        innerText: codeTabActive ? rawJson : 'JSON\nTree\nCode\nreviews\n:\n[\n0 : { id : 116 }',
+        querySelectorAll: (s: string) => s.startsWith('pre, code') ? [{ textContent: codeTabActive ? rawJson : '' }] : []
+      })
+    };
+    const doc3 = { querySelectorAll: () => [turn3], querySelector: () => null };
+    const ctrl3 = new GeminiBrowserController({ googleAccountIndex: 0 });
+    ctrl3.page = {
+      waitForTimeout: async () => {},
+      evaluate: async (fn: Function, ...args: any[]) =>
+        runInNewContext('(' + fn.toString() + ')(...args)', { document: doc3, args })
+    };
+    assert.equal(await ctrl3._waitForResponseComplete(0, 5000, null, { expectReviewJson: true }), rawJson);
+    assert.equal(codeTabActive, true);
   } finally { Date.now = now; }
 });
