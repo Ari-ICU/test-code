@@ -613,9 +613,15 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
   items.sort((a, b) => a.startMs - b.startMs);
 
   // Tighten speech onset and cap runaway spans using Silero VAD, keeping strict non-overlap
+  const boundaryStart = Number.isFinite(chunkVoiceAnchors?.prevAnchorEndMs)
+    ? Math.max(0, Math.min(chunkVoiceAnchors.prevAnchorEndMs + 25, items[0].startMs))
+    : 0;
+  const boundaryEnd = Number.isFinite(chunkVoiceAnchors?.nextAnchorStartMs)
+    ? Math.min(chunkDurationMs + 1500, chunkVoiceAnchors.nextAnchorStartMs - 25)
+    : chunkDurationMs + 1500;
   for (let i = 0; i < items.length; i++) {
-    const prevEnd = i > 0 ? items[i - 1].endMs + 25 : 0;
-    const nextStart = i + 1 < items.length ? items[i + 1].startMs - 25 : chunkDurationMs + 1500;
+    const prevEnd = i > 0 ? items[i - 1].endMs + 25 : boundaryStart;
+    const nextStart = i + 1 < items.length ? items[i + 1].startMs - 25 : boundaryEnd;
     let s = Math.max(prevEnd, items[i].startMs);
     let e = Math.max(s + 350, items[i].endMs);
 

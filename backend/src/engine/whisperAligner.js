@@ -582,11 +582,35 @@ function getChunkVoiceAnchors(voiceTimeline, offsetMs, durationMs) {
     Object.defineProperty(whisperCues, '_durationMs', { value: durationMs, enumerable: false });
   }
 
+  const nextPool = (voiceTimeline.hasHardsubs && Array.isArray(voiceTimeline.hardsubSegments))
+    ? voiceTimeline.hardsubSegments
+    : (voiceTimeline.cues || []);
+  let prevAnchorEndMs;
+  let nextAnchorStartMs;
+  for (const seg of nextPool) {
+    if (!seg || !Number.isFinite(seg.startMs) || !Number.isFinite(seg.endMs)) continue;
+    const mid = (seg.startMs + seg.endMs) / 2;
+    if (mid < offsetMs && seg.endMs > offsetMs - 1500) {
+      const relEnd = seg.endMs - offsetMs;
+      if (prevAnchorEndMs === undefined || relEnd > prevAnchorEndMs) {
+        prevAnchorEndMs = relEnd;
+      }
+    }
+    if (mid >= endMs && seg.startMs < endMs + 1500) {
+      const relStart = seg.startMs - offsetMs;
+      if (nextAnchorStartMs === undefined || relStart < nextAnchorStartMs) {
+        nextAnchorStartMs = relStart;
+      }
+    }
+  }
+
   return {
     whisperCues,
     vadSegments,
     hasHardsubs: Boolean(voiceTimeline.hasHardsubs && hardsubSegments.length > 0),
-    hardsubSegments
+    hardsubSegments,
+    ...(Number.isFinite(prevAnchorEndMs) ? { prevAnchorEndMs } : {}),
+    ...(Number.isFinite(nextAnchorStartMs) ? { nextAnchorStartMs } : {})
   };
 }
 

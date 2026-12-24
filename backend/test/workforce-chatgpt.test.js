@@ -3178,3 +3178,78 @@ test('Gemini Pro retries transient error responses and repair sub-calls cleanly,
     assert.equal(state.stageStates.gemini_translator.status, 'COMPLETED');
   } finally { h2.cleanup(); }
 });
+
+test('Compact review normalizes safe model quirks, sends actionable repair hints, and reports failure cause', async () => {
+  const {recoverCompactReview, compactReviewFormat} = require('../src/workforce/review-recovery');
+  const {semanticDimensions} = require('../src/workforce/review-validator');
+
+  const promptFmt = compactReviewFormat(semanticDimensions);
+  assert.match(promptFmt, /severity must be "error" or "warning"/);
+  assert.match(promptFmt, /confidence must be a number 0\.0 to 1\.0/);
+
+  // 1. Safe normalization: severity synonyms, percentage confidence, float scores, empty optionals on approved rows, correction alias
+  const quirkyRaw = JSON.stringify({
+    reviews: [
+      { id: 1, approved: true, severity: '', category: '', reason: '', scores: [5, 4.6, 4, 5, 5] },
+      { id: 2, approved: false, correction: 'ឆាប់ទៅ!', reason: 'More natural', category: 'naturalness', severity: 'minor', confidence: 90, scores: [4, 5, 5, 5, 4] },
+      { id: 3, approved: false, correctedKhmer: 'កុំខ្លាច!', reason: 'Fix meaning', category: 'meaning', severity: 'CRITICAL', confidence: 0.95, scores: [2, 5, 5, 5, 5] }
+    ]
+  });
+  let repairCalls = 0;
+  const res = await recoverCompactReview(
+    quirkyRaw, [{ id: 1 }, { id: 2 }, { id: 3 }], true, () => {},
+    async () => { repairCalls++; return ''; },
+    semanticDimensions
+  );
+  assert.equal(res.ok, true);
+  assert.equal(repairCalls, 0);
+  assert.equal(res.reviewsById.get(1).scores.characters, 5);
+  assert.equal(res.reviewsById.get(2).severity, 'warning');
+  assert.equal(res.reviewsById.get(2).confidence, 0.9);
+  assert.equal(res.reviewsById.get(2).correctedKhmer, 'ឆាប់ទៅ!');
+  assert.equal(res.reviewsById.get(3).severity, 'error');
+
+  // 2. Actionable repair hint includes the exact validation error and final errorDetail preserves last cause
+  const seenHints = [];
+  const badRow = JSON.stringify({
+    reviews: [{ id: 10, approved: false, correctedKhmer: 'សាកល្បង', reason: '', category: '', severity: 'bogus', confidence: 200, scores: [5, 5, 5, 5, 5] }]
+  });
+  const failed = await recoverCompactReview(
+    badRow, [{ id: 10 }], true, () => {},
+    async (_group, _part, hint) => { seenHints.push(hint); return badRow; },
+    semanticDimensions
+  );
+  assert.equal(failed.ok, false);
+  assert.ok(seenHints.length > 0);
+  assert.match(seenHints[0], /Previous reply failed validation/);
+  assert.match(failed.errorDetail, /Incomplete review after bounded repair \(1\/1 missing; last error:/);
+});
+
+test('Chunk boundary hardsub anchors clamp endMs before next chunk first anchor to prevent overlaps', () => {
+  const {getChunkVoiceAnchors} = require('../src/engine/whisperAligner');
+  const {buildMasterChunkAnchors} = require('../src/engine/videoPipeline');
+
+  const voiceTimeline = {
+    hasHardsubs: true,
+    hardsubSegments: [
+      { startMs: 897815, endMs: 898875, text: '我谋事' },
+      { startMs: 898815, endMs: 900250, text: '你领兵' },
+      { startMs: 900190, endMs: 903750, text: '一文一武替他打下这江山' }
+    ],
+    cues: [],
+    vadSegments: [
+      { startMs: 897300, endMs: 903700 }
+    ]
+  };
+
+  const chunk6 = getChunkVoiceAnchors(voiceTimeline, 750000, 150000);
+  const chunk7 = getChunkVoiceAnchors(voiceTimeline, 900000, 150000);
+  const anchors6 = buildMasterChunkAnchors(chunk6, 150000).map(a => ({ ...a, startMs: a.startMs + 750000, endMs: a.endMs + 750000 }));
+  const anchors7 = buildMasterChunkAnchors(chunk7, 150000).map(a => ({ ...a, startMs: a.startMs + 900000, endMs: a.endMs + 900000 }));
+
+  const lastChunk6 = anchors6[anchors6.length - 1];
+  const firstChunk7 = anchors7[0];
+  assert.equal(lastChunk6.text, '你领兵');
+  assert.equal(firstChunk7.text, '一文一武替他打下这江山');
+  assert.ok(lastChunk6.endMs < firstChunk7.startMs, `Expected no cross-chunk overlap, got ${lastChunk6.endMs} >= ${firstChunk7.startMs}`);
+});

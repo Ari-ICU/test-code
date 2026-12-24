@@ -64,10 +64,57 @@ export async function recoverReview(
 // V8 uses short score arrays on the wire. Expand them only with the rubric
 // from the current pass, then run the same strict validator as legacy JSON.
 export function compactReviewFormat(dimensions: readonly string[]) {
+  const ones = dimensions.map(() => 5);
+  const low = dimensions.map((_, i) => (i === 0 ? 2 : 4));
   return 'Return ONLY raw JSON {"reviews":[...]} with NO markdown code fences and one flat object per ID. ' +
-    'Use scores as an integer array (1–5) in this order: ' + dimensions.join(', ') +
-    '. Example approval: ' + JSON.stringify({id:1, approved:true, scores:dimensions.map(() => 5)}) +
-    '. For changes set approved:false and include correctedKhmer, reason, category, severity, confidence on that object. No nested corrections.\n';
+    'Use scores as an integer array (1–5) in this order: ' + dimensions.join(', ') + '. ' +
+    'Example approval (omit optional fields, no nulls): ' + JSON.stringify({ id: 1, approved: true, scores: ones }) + '. ' +
+    'Example change: ' + JSON.stringify({
+      id: 2, approved: false, correctedKhmer: '<Khmer text>', reason: '<short reason>',
+      category: 'meaning', severity: 'error', confidence: 0.9, scores: low
+    }) + '. ' +
+    'Rules: severity must be "error" or "warning"; confidence must be a number 0.0 to 1.0; never use correction/corrections or extra keys.\n';
+}
+
+const SEVERITY_SYNONYMS: Record<string, 'error' | 'warning'> = {
+  error: 'error',
+  critical: 'error',
+  major: 'error',
+  high: 'error',
+  severe: 'error',
+  warning: 'warning',
+  warn: 'warning',
+  minor: 'warning',
+  medium: 'warning',
+  low: 'warning',
+  info: 'warning',
+  suggestion: 'warning',
+  style: 'warning'
+};
+
+function describeValidationFailure(result: ReviewValidationResult): string {
+  if (!result.ok) {
+    const msgs = result.validationErrors
+      .slice(0, 3)
+      .map((e) => (e.subtitleId ? `#${e.subtitleId} ${e.message}` : e.message))
+      .filter(Boolean);
+    if (msgs.length) return msgs.join('; ');
+    return result.errorDetail || result.error || 'invalid_schema';
+  }
+  if (result.missingIds.length) {
+    return `Missing IDs: ${result.missingIds.join(', ')}`;
+  }
+  return 'Unknown validation failure';
+}
+
+function buildCompactRepairHint(lastResult: ReviewValidationResult, groupIds: number[]): string {
+  const details = describeValidationFailure(lastResult);
+  return (
+    `Previous reply failed validation (${details}). ` +
+    'Return ONLY raw JSON {"reviews":[...]} with NO markdown fences, NO extra keys, severity strictly "error" or "warning", ' +
+    'confidence as a number 0.0–1.0, and integer scores 1–5. ' +
+    'Review exactly these IDs once each: ' + groupIds.join(', ')
+  );
 }
 
 // Some replies contain the requested records as a bare JSON array or wrap
@@ -118,18 +165,43 @@ function readCompact(raw: string, items: {id:number}[], details: boolean, dimens
       'correctedKhmer', 'reason', 'category', 'severity', 'confidence',
       'timestampEvidence', 'proposedStartMs', 'proposedEndMs'
     ];
+    const optionalStringFields = ['correctedKhmer', 'reason', 'category', 'severity', 'timestampEvidence'];
     for (const row of parsed.reviews) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      // Normalize string `correction` alias to `correctedKhmer` when `correctedKhmer` is absent.
+      if (typeof row.correction === 'string' && !('correctedKhmer' in row)) {
+        row.correctedKhmer = row.correction;
+        delete row.correction;
+      }
       // Gemini Pro frequently emits null for omitted optional fields (e.g. correctedKhmer: null on approved rows).
       for (const field of optionalNullableFields) {
         if (row[field] === null) delete row[field];
       }
-      if (row.approved === true && typeof row.correctedKhmer === 'string' && !row.correctedKhmer.trim()) {
-        delete row.correctedKhmer;
+      if (row.approved === true) {
+        for (const field of optionalStringFields) {
+          if (typeof row[field] === 'string' && !row[field].trim()) delete row[field];
+        }
+      }
+      if (typeof row.severity === 'string') {
+        const mapped = SEVERITY_SYNONYMS[row.severity.trim().toLowerCase()];
+        if (mapped) row.severity = mapped;
+      }
+      if (typeof row.confidence === 'number' && Number.isFinite(row.confidence) && row.confidence > 1 && row.confidence <= 100) {
+        row.confidence = Math.round(row.confidence) / 100;
       }
       const scores = row?.scores;
-      if (Array.isArray(scores) && scores.length === dimensions.length)
-        row.scores = Object.fromEntries(dimensions.map((d, i) => [d, scores[i]]));
+      if (Array.isArray(scores) && scores.length === dimensions.length) {
+        const allValidNums = scores.every((v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 5);
+        row.scores = Object.fromEntries(
+          dimensions.map((d, i) => [d, allValidNums ? Math.min(5, Math.max(1, Math.round(scores[i]))) : scores[i]])
+        );
+      } else if (scores && typeof scores === 'object' && !Array.isArray(scores)) {
+        for (const [k, v] of Object.entries(scores)) {
+          if (dimensions.includes(k) && typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 5 && !Number.isInteger(v)) {
+            scores[k] = Math.min(5, Math.max(1, Math.round(v)));
+          }
+        }
+      }
     }
   }
   return validateStructuredReviewPayload(parsed, ids, details);
@@ -151,11 +223,14 @@ export async function recoverCompactReview(
 
   let rows: any[] = [];
   if (result.ok || result.error === 'invalid_schema') {
-    const parsed = compactPayload(raw);
-    if (!Array.isArray(parsed?.reviews) || Object.keys(parsed).length !== 1) return result;
-    rows = parsed.reviews;
-    const expected = new Set(items.map(i => i.id));
-    if (rows.some(row => !expected.delete(row?.id))) return result;
+    try {
+      const parsed = compactPayload(raw);
+      if (Array.isArray(parsed?.reviews)) {
+        const expected = new Set(items.map(i => i.id));
+        if (parsed.reviews.some((row: any) => !expected.delete(row?.id))) return result;
+        rows = parsed.reviews;
+      }
+    } catch {}
   }
   const accepted = new Map(result.reviewsById);
   if (!result.ok) {
@@ -166,17 +241,21 @@ export async function recoverCompactReview(
   }
   let pending = items.filter(i => !accepted.has(i.id));
   let part = 0;
+  let lastResult = result;
+  const maxRepairCalls = items.length > 10 ? 8 : 6;
   for (const limit of [10, 5, 1]) {
-    if (!pending.length || part >= 6) break;
+    if (!pending.length || part >= maxRepairCalls) break;
     const retry: typeof items = [];
     for (let i = 0; i < pending.length; i += limit) {
-      if (part >= 6) break;
+      if (part >= maxRepairCalls) break;
       const group = pending.slice(i, i + limit);
+      const groupIds = group.map(g => g.id);
       guard();
-      const reply = await submit(group, ++part, 'Return valid JSON for exactly these IDs once each: ' + group.map(g => g.id).join(', '));
+      const reply = await submit(group, ++part, buildCompactRepairHint(lastResult, groupIds));
       guard();
       const next = readCompact(reply, group, details, dimensions);
       if (!next.ok || next.missingIds.length) {
+        lastResult = next;
         report?.('repair ' + part + ': ' + (next.error || 'missing IDs: ' + next.missingIds.length));
       }
       if (!next.ok && (next.error === 'unknown_id' || next.error === 'duplicate_id')) return next;
@@ -184,8 +263,8 @@ export async function recoverCompactReview(
       if (!next.ok && next.error === 'invalid_schema') {
         try {
           const parsedNext = compactPayload(reply);
-          if (Array.isArray(parsedNext?.reviews) && Object.keys(parsedNext).length === 1) {
-            const expectedGroup = new Set(group.map(g => g.id));
+          if (Array.isArray(parsedNext?.reviews)) {
+            const expectedGroup = new Set(groupIds);
             if (!parsedNext.reviews.some((r: any) => !expectedGroup.delete(r?.id))) {
               for (const row of parsedNext.reviews) {
                 const one = readCompact(JSON.stringify({reviews:[row]}), [row], details, dimensions);
@@ -203,9 +282,17 @@ export async function recoverCompactReview(
     }
     pending = retry;
   }
-  if (accepted.size !== items.length) return {
-    ...result, ok:false, error:'invalid_schema', errorDetail:'Incomplete review after bounded repair',
-    reviewsById:new Map(), missingIds:items.filter(i => !accepted.has(i.id)).map(i => i.id)
-  };
+  if (accepted.size !== items.length) {
+    const missing = items.filter(i => !accepted.has(i.id)).map(i => i.id);
+    const reason = describeValidationFailure(lastResult);
+    return {
+      ...lastResult,
+      ok: false,
+      error: 'invalid_schema',
+      errorDetail: `Incomplete review after bounded repair (${missing.length}/${items.length} missing; last error: ${reason})`,
+      reviewsById: new Map(),
+      missingIds: missing
+    };
+  }
   return {ok:true, reviewsById:accepted, missingIds:[], validationErrors:[], unknownIds:[], duplicateIds:[]};
 }
