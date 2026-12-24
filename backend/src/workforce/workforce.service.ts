@@ -3445,7 +3445,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
               const editable = slice.flatMap((cue,i)=>cue.humanApproved || cue.locked || (retryIndices && cue.translatedText?.trim()) ? [] :
                 [{cue,id:getStableCueId(cue,batch.startCueIndex+i+1),i}]);
               if (!editable.length) throw new Error('Protected subtitles need human attention');
-              const translateRows = async (rows:typeof editable, pass:number):Promise<void> => {
+              const translationQaOptions = this.buildDeterministicQaOptions(job);
+              const translateRows = async (rows:typeof editable, pass:number, qualityHint = ''):Promise<void> => {
                 const assertCurrent = this.batchGuard(job,batch);
                 const ids = rows.map(entry=>entry.id);
                 const numberedLines = rows.map(({cue,id}) => `[${id}] ${cue.text || ''}`).join('\n');
@@ -3454,9 +3455,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   `You are a professional Chinese-to-Khmer translator.\n` +
                   JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
                   (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
-                  `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms.\n` +
+                  `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms. Do NOT leave untranslated Chinese/Thai/Lao characters or copy the source.\n` +
                   (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
                   sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
+                  (qualityHint ? `${qualityHint}\n` : '') +
                   `Lines to translate:\n${numberedLines}\n` +
                   `Return ONLY numbered lines ${ids.map(id=>'['+id+']').join(', ')} in clean Khmer Unicode.`;
 
@@ -3486,14 +3488,15 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 let rawReply = '';
                 let lastPromptErr: any = null;
                 let failoverAccountId: string | null = null;
-                for (let attempt = 1; attempt <= 2; attempt++) {
+                for (let attempt = 1; attempt <= 3; attempt++) {
                   try {
                     rawReply = await exec.enqueuePrompt(prompt, attempt === 1 ? promptOptions : {
                       ...promptOptions,
                       newChat: true,
+                      forceReload: true,
                       allowRetry: true,
                       ...(failoverAccountId ? { accountId: failoverAccountId } : {}),
-                      statusLabel: `${promptOptions.statusLabel} (Safe retry)`
+                      statusLabel: `${promptOptions.statusLabel} (Safe retry ${attempt - 1})`
                     });
                     lastPromptErr = null;
                     break;
@@ -3501,20 +3504,34 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     lastPromptErr = promptErr;
                     if (controller.signal.aborted || this.cancelledJobs.has(jobId)) throw promptErr;
                     const errMsg = String(promptErr?.message || '').toLowerCase();
+                    const confirmedStallRetry = Boolean(promptErr?.stalled && promptErr?.stopConfirmed && promptErr?.retryable);
+                    const isTransientGeminiError =
+                      errMsg.includes('gemini returned error response') &&
+                      (errMsg.includes('encountered an error') ||
+                        errMsg.includes('encountering an error') ||
+                        errMsg.includes('something went wrong') ||
+                        errMsg.includes('try again') ||
+                        errMsg.includes('try something else') ||
+                        errMsg.includes('stopped this response') ||
+                        errMsg.includes('you stopped'));
                     const alreadySubmitted =
-                      Boolean(promptErr?.promptSubmitted) || errMsg.includes('timed out') || errMsg.includes('duplicate');
+                      !confirmedStallRetry &&
+                      !isTransientGeminiError &&
+                      (Boolean(promptErr?.promptSubmitted) || errMsg.includes('timed out') || errMsg.includes('duplicate'));
                     const requiresManual =
                       /disconnect|closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|captcha|login_required|sign-in|sign in|rate\s*limit|quota/i.test(
                         errMsg
                       );
                     const preSubmissionTransient =
+                      confirmedStallRetry ||
+                      isTransientGeminiError ||
                       errMsg.includes('encountered an error') ||
                       errMsg.includes('encountering an error') ||
                       errMsg.includes('try again') ||
                       errMsg.includes('remained unsent') ||
                       errMsg.includes('no ready') ||
                       errMsg.includes('unavailable or in cooldown');
-                    if (!preSubmissionTransient || alreadySubmitted || requiresManual || attempt >= 2) throw promptErr;
+                    if (!preSubmissionTransient || alreadySubmitted || requiresManual || attempt >= 3) throw promptErr;
                     // Fail over to another ready Gemini account before resubmitting.
                     if (!options.executorOverride && typeof this.browserService.getReadyWorkers === 'function') {
                       const readyAlternate = this.browserService.getReadyWorkers().find(w =>
@@ -3527,7 +3544,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                     this.addWorkflowWarning(state,
                       `Batch ${batch.batchIndex + 1} retried after a safe pre-submission error` +
                       (failoverAccountId ? ` on account ${failoverAccountId}` : ''));
-                    await new Promise((r) => setTimeout(r, 1500));
+                    await new Promise((r) => setTimeout(r, 1500 * attempt));
                   }
                 }
                 if (lastPromptErr) throw lastPromptErr;
@@ -3536,6 +3553,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                 const parsedMap = parseBatchTranslationResponse(rawReply, rows.map(e=>e.cue), {strict:true,allowGaps:true});
                 if (!Object.keys(parsedMap).length) throw new Error('Incomplete or duplicate Room 101 subtitle IDs');
                 const missing:typeof editable = [];
+                const defectReasons: string[] = [];
                 const accepted = [];
                 for (const row of rows) {
                   if (!parsedMap[row.id]) {
@@ -3544,17 +3562,29 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   }
                   const text = provisionalTerm(row.cue.text,
                     cleanTranslatedSubtitleText(parsedMap[row.id], 'km'), 'km', job.episodeGlossary);
-                  if (!text) throw new Error('Incomplete Khmer translation');
-                  if (conflictsWithSource(row.cue.text,text))
-                    throw new Error('Khmer conflicts with Chinese at subtitle ' + row.id + '. Retry this batch.');
+                  const hasConflict = Boolean(text && conflictsWithSource(row.cue.text, text));
+                  const detQa = text ? detectTranslationIssues(row.cue.text, text, 'km', translationQaOptions) : { ok: false, reasons: ['empty_translation'] };
+                  if (!text || hasConflict || !detQa.ok) {
+                    if (pass < 2) {
+                      missing.push(row);
+                      if (detQa.reasons.length) defectReasons.push(`#${row.id}: ${detQa.reasons.join(', ')}`);
+                      continue;
+                    }
+                    if (!text) throw new Error('Incomplete Khmer translation');
+                    if (hasConflict)
+                      throw new Error('Khmer conflicts with Chinese at subtitle ' + row.id + '. Retry this batch.');
+                  }
                   accepted.push({i:row.i,text});
                 }
                 for (const {i,text} of accepted) job.cues[batch.startCueIndex+i].translatedText = text;
                 if (!missing.length) return;
                 this.translationService.updateCues(jobId,job.cues,{actor:'system'});
                 if (pass>=2) throw new Error('Unresolved translation IDs '+missing.map(r=>r.id).join(', '));
+                const nextHint = defectReasons.length
+                  ? `Fix these translation quality issues cleanly in natural pure Khmer: ${defectReasons.slice(0, 6).join('; ')}.`
+                  : '';
                 const size = pass===0 ? 10 : 5;
-                for (let i=0;i<missing.length;i+=size) await translateRows(missing.slice(i,i+size),pass+1);
+                for (let i=0;i<missing.length;i+=size) await translateRows(missing.slice(i,i+size),pass+1,nextHint);
               };
               await translateRows(editable,0);
               for (const row of editable) freshlyTranslated.add(row.id);
@@ -4108,56 +4138,86 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             `Batch:\n${JSON.stringify(items)}`;
 
           // Stage 2: Gemini Pro Reviewer (QA Pass 1)
-          // Safe retry: ONLY retry pre-submission transient errors or confirmed-Stop stalls; NEVER duplicate an uncancelled prompt.
-          let rawReview = '';
-          let lastReviewErr: any = null;
+          // Safe retry: ONLY retry pre-submission transient errors, completed transient Gemini error
+          // responses, or confirmed-Stop stalls; NEVER duplicate an uncancelled in-flight prompt.
           const proIdempotencyKey = `${job.id}:${reviewRunId}:gemini_pro:batch:${batch.batchIndex}`;
-          for (let attempt = 1; attempt <= 2; attempt++) {
-            try {
-              rawReview = await exec.enqueuePrompt(reviewPrompt(batchPayload), {
-                signal: this.reviewSignals.get(job.id)?.signal,
-                ...reviewDeadline(batchPayload.length),
-                model: reviewerModel,
-                accountId: reviewerAccountId,
-                newChat: true,
-                idempotencyKey: attempt > 1 ? `${proIdempotencyKey}:retry:${attempt}` : proIdempotencyKey,
-                statusLabel:
-                  attempt > 1
-                    ? `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches} (Retry)`
-                    : `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
-              });
-              lastReviewErr = null;
-              break;
-            } catch (revErr: any) {
-              lastReviewErr = revErr;
-              const errMsg = String(revErr?.message || '').toLowerCase();
-              const confirmedStallRetry = Boolean(revErr?.stalled && revErr?.stopConfirmed && revErr?.retryable);
-              const alreadySubmitted = !confirmedStallRetry && (Boolean(revErr?.promptSubmitted) || errMsg.includes('timed out') ||
-                errMsg.includes('gemini returned error response'));
-              const isBlockingOrDisconnect =
-                /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|login_required|sign-in|rate\s*limit|duplicate/i.test(
-                  errMsg
-                );
-              const isPreSubmissionTransient =
-                confirmedStallRetry ||
-                errMsg.includes('encountered an error') ||
-                errMsg.includes('encountering an error') ||
-                errMsg.includes('try again') ||
-                errMsg.includes('remained unsent');
-              if (
-                !isPreSubmissionTransient ||
-                alreadySubmitted ||
-                isBlockingOrDisconnect ||
-                attempt >= 2 ||
-                this.cancelledJobs.has(job.id)
-              ) {
-                throw revErr;
+          const runGeminiReviewPrompt = async (
+            promptText: string,
+            itemCount: number,
+            baseKey: string,
+            baseLabel: string
+          ): Promise<string> => {
+            let reply = '';
+            let lastErr: any = null;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                reply = await accountExec.enqueuePrompt(promptText, {
+                  signal: this.reviewSignals.get(job.id)?.signal,
+                  ...reviewDeadline(itemCount),
+                  model: reviewerModel,
+                  accountId: reviewerAccountId,
+                  newChat: true,
+                  forceReload: attempt > 1,
+                  idempotencyKey: attempt > 1 ? `${baseKey}:retry:${attempt}` : baseKey,
+                  statusLabel: attempt > 1 ? `${baseLabel} (Retry ${attempt - 1})` : baseLabel
+                });
+                lastErr = null;
+                break;
+              } catch (revErr: any) {
+                lastErr = revErr;
+                const errMsg = String(revErr?.message || '').toLowerCase();
+                const confirmedStallRetry = Boolean(revErr?.stalled && revErr?.stopConfirmed && revErr?.retryable);
+                const isTransientGeminiError =
+                  errMsg.includes('gemini returned error response') &&
+                  (errMsg.includes('encountered an error') ||
+                    errMsg.includes('encountering an error') ||
+                    errMsg.includes('something went wrong') ||
+                    errMsg.includes('try again') ||
+                    errMsg.includes('try something else') ||
+                    errMsg.includes('stopped this response') ||
+                    errMsg.includes('you stopped'));
+                const alreadySubmitted =
+                  !confirmedStallRetry &&
+                  !isTransientGeminiError &&
+                  (Boolean(revErr?.promptSubmitted) ||
+                    errMsg.includes('timed out') ||
+                    errMsg.includes('gemini returned error response'));
+                const isBlockingOrDisconnect =
+                  /disconnect|closed|target closed|websocket|econnrefused|not running|cdp|cloudflare|human verification|challenge|login_required|sign-in|rate\s*limit|duplicate/i.test(
+                    errMsg
+                  );
+                const isSafeTransient =
+                  confirmedStallRetry ||
+                  isTransientGeminiError ||
+                  errMsg.includes('encountered an error') ||
+                  errMsg.includes('encountering an error') ||
+                  errMsg.includes('try again') ||
+                  errMsg.includes('remained unsent');
+                if (
+                  !isSafeTransient ||
+                  alreadySubmitted ||
+                  isBlockingOrDisconnect ||
+                  attempt >= 3 ||
+                  this.cancelledJobs.has(job.id)
+                ) {
+                  throw revErr;
+                }
+                batch.geminiReview!.retries++;
+                this.persistJobState(state);
+                await new Promise((r) => setTimeout(r, 3000 * attempt));
               }
-              await new Promise((r) => setTimeout(r, 2000));
             }
-          }
+            if (lastErr) throw lastErr;
+            return reply;
+          };
+
+          const rawReview = await runGeminiReviewPrompt(
+            reviewPrompt(batchPayload),
+            batchPayload.length,
+            proIdempotencyKey,
+            `Gemini Pro QA Batch ${batch.batchIndex + 1}/${batch.totalBatches}`
+          );
           if (this.cancelledJobs.has(job.id)) return;
-          if (lastReviewErr) throw lastReviewErr;
           assertCurrent();
 
           const validation = await recoverReview(rawReview, batchPayload, requireDetails, () => {
@@ -4166,13 +4226,12 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
           }, (group, part, hint) => {
             batch.geminiReview!.retries++;
             this.persistJobState(state);
-            return exec.enqueuePrompt(reviewPrompt(group, hint), {
-              signal: this.reviewSignals.get(job.id)?.signal,
-              ...reviewDeadline(group.length),
-              model: reviewerModel, accountId: reviewerAccountId, newChat: true,
-              idempotencyKey: proIdempotencyKey + ':repair:' + part,
-              statusLabel: 'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
-            });
+            return runGeminiReviewPrompt(
+              reviewPrompt(group, hint),
+              group.length,
+              proIdempotencyKey + ':repair:' + part,
+              'Gemini Pro QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Repair ' + part + ')'
+            );
           }, requireDetails ? semanticDimensions : undefined, reason =>
             this.logStructured('warn', `Gemini QA batch ${batch.batchIndex + 1}/${batch.totalBatches} · ${reason}`, 'gemini'));
           emptyTimeouts.delete(reviewerAccountId);

@@ -355,3 +355,85 @@ test('Only a confirmed Stop on the same subtitle turn allows automatic replay', 
     }
   } finally { Date.now = now; }
 });
+
+test('Gemini Pro collapsed thinking textContent extends past 180s and stalled preamble still clicks Stop', async () => {
+  const {reviewDeadline} = require('../src/workforce/adaptive-review');
+  const now = Date.now;
+  try {
+    // 1. Collapsed thought accordion: innerText stays "Show thinking" while textContent grows
+    let elapsed = 0;
+    Date.now = () => elapsed;
+    const reply = '{"reviews":[{"id":1,"approved":true}]}';
+    const ctrl1 = new GeminiBrowserController({googleAccountIndex: 0});
+    ctrl1.page = {
+      waitForTimeout: async (ms: number) => { elapsed += ms; },
+      evaluate: async (fn: Function, ...args: any[]) => {
+        const thoughtNode = {
+          innerText: 'Show thinking',
+          textContent: 't'.repeat(Math.floor(elapsed / 50)),
+          remove: () => {}
+        };
+        const clone = {
+          innerText: elapsed < 205000 ? '' : reply,
+          querySelectorAll: (sel: string) => sel === 'model-thoughts' ? [thoughtNode] : []
+        };
+        const turn = {
+          getAttribute: () => elapsed < 205000 ? 'generating' : 'complete',
+          cloneNode: () => clone
+        };
+        const stop = {
+          disabled: false, hasAttribute: () => false, matches: () => true, click: () => {},
+          getBoundingClientRect: () => ({width: 20, height: 20})
+        };
+        const document = {
+          querySelectorAll: () => [turn],
+          querySelector: (s: string) => s.startsWith('button') && elapsed < 205000 ? stop : null
+        };
+        return runInNewContext('(' + fn.toString() + ')(...args)', {
+          document, args, location: {origin: 'https://gemini.google.com', pathname: '/u/0/app'},
+          window: {getComputedStyle: () => ({display: 'block', visibility: 'visible', opacity: '1'})}
+        });
+      }
+    };
+    const opts = reviewDeadline(15);
+    assert.equal(await ctrl1._waitForResponseComplete(0, opts.timeoutMs, null, opts), reply);
+    assert.ok(elapsed >= 205000 && elapsed < 210000);
+
+    // 2. Stalled review with changing non-JSON preamble (47-429 chars) clicks Stop and confirms cancellation
+    elapsed = 0;
+    let stopClicks = 0;
+    let preambleTick = 0;
+    const turn2 = {
+      getAttribute: () => stopClicks ? 'cancelled' : 'generating',
+      cloneNode: () => ({
+        innerText: stopClicks ? 'You stopped this response' : 'Analyzing batch ' + '.'.repeat(preambleTick % 20),
+        querySelectorAll: () => []
+      })
+    };
+    const stop2 = {
+      disabled: false, hasAttribute: () => false, matches: () => true,
+      click: () => { stopClicks++; },
+      getBoundingClientRect: () => ({width: 20, height: 20})
+    };
+    const document2 = {
+      querySelectorAll: () => [turn2],
+      querySelector: (s: string) => s.startsWith('button') && !stopClicks ? stop2 : null
+    };
+    const ctrl2 = new GeminiBrowserController({googleAccountIndex: 0});
+    ctrl2.page = {
+      waitForTimeout: async (ms: number) => { elapsed += ms; },
+      evaluate: async (fn: Function, ...args: any[]) => {
+        preambleTick++;
+        return runInNewContext('(' + fn.toString() + ')(...args)', {
+          document: document2, args, location: {origin: 'https://gemini.google.com', pathname: '/u/0/app'},
+          window: {getComputedStyle: () => ({display: 'block', visibility: 'visible', opacity: '1'})}
+        });
+      }
+    };
+    await assert.rejects(
+      ctrl2._waitForResponseComplete(0, opts.timeoutMs, null, opts),
+      (err: any) => err.stalled && err.stopConfirmed && err.retryable
+    );
+    assert.equal(stopClicks, 1);
+  } finally { Date.now = now; }
+});

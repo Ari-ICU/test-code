@@ -3108,3 +3108,73 @@ test('V8 a healthy reviewer drains remaining work without replaying timed out pr
     assert.deepEqual(state.missingReviewSummary.subtitleIds,timedOut.flat());
   } finally {cleanup();}
 });
+
+test('Gemini Pro retries transient error responses and repair sub-calls cleanly, and compact recovery strips null optionals', async () => {
+  const {recoverCompactReview} = require('../src/workforce/review-recovery');
+  const {semanticDimensions} = require('../src/workforce/review-validator');
+
+  // 1. Compact review strips null optional fields from Gemini Pro without triggering repairs
+  const nullOptionalRaw = JSON.stringify({
+    reviews: [
+      { id: 1, approved: true, correctedKhmer: null, reason: null, category: null, severity: null, confidence: null, scores: [5, 5, 5, 5, 5] },
+      { id: 2, approved: true, correctedKhmer: '', scores: [5, 5, 5, 5, 5] }
+    ]
+  });
+  let repairCalls = 0;
+  const compactRes = await recoverCompactReview(
+    nullOptionalRaw, [{ id: 1 }, { id: 2 }], true, () => {},
+    async () => { repairCalls++; return ''; },
+    semanticDimensions
+  );
+  assert.equal(compactRes.ok, true);
+  assert.equal(compactRes.reviewsById.size, 2);
+  assert.equal(repairCalls, 0);
+
+  // 2. Workforce retries completed transient Gemini error responses with forceReload: true
+  const {svc, jobId, cleanup} = createWorkforceHarness({
+    cues: [{ text: '快走', translatedText: 'ឆាប់ទៅ!' }, { text: '别怕', translatedText: 'កុំខ្លាច!' }]
+  });
+  try {
+    let proAttempts = 0;
+    let sawForceReload = false;
+    const {executor} = createThreeStageExecutor({
+      proReply: async (prompt, opts) => {
+        proAttempts++;
+        if (opts.forceReload) sawForceReload = true;
+        if (proAttempts === 1) {
+          throw new Error('Gemini returned error response: "I seem to be encountering an error. Can I try something else for you?"');
+        }
+        return approvals(reviewIds(prompt));
+      }
+    });
+    const state = await svc.runWorkforcePipeline(jobId, { skipTranslationIfPresent: true, enableChatGptQa: false, executorOverride: executor });
+    assert.equal(proAttempts, 2);
+    assert.equal(sawForceReload, true);
+    assert.equal(state.stageStates.gemini_pro_reviewer.status, 'COMPLETED');
+    assert.equal(state.approvalStatus, 'approved');
+  } finally { cleanup(); }
+
+  // 3. Translator auto-repairs a line with a CJK script leak instead of saving defective Khmer
+  const h2 = createWorkforceHarness({
+    cues: [{ text: '快走', translatedText: '' }, { text: '别怕', translatedText: '' }]
+  });
+  try {
+    let transCalls = 0;
+    const {executor} = createThreeStageExecutor({
+      translatorReply: async (prompt) => {
+        transCalls++;
+        if (transCalls === 1) {
+          return '[1] ឆាប់ទៅ!\n[2] 别怕 កុំខ្លាច!';
+        }
+        return '[2] កុំខ្លាច!';
+      },
+      proReply: async (prompt) => approvals(reviewIds(prompt))
+    });
+    const state = await h2.svc.runWorkforcePipeline(h2.jobId, { enableChatGptQa: false, executorOverride: executor });
+    assert.equal(transCalls, 2);
+    const job = h2.svc.translationService.getJob(h2.jobId);
+    assert.equal(job.cues[0].translatedText, 'ឆាប់ទៅ!');
+    assert.equal(job.cues[1].translatedText, 'កុំខ្លាច!');
+    assert.equal(state.stageStates.gemini_translator.status, 'COMPLETED');
+  } finally { h2.cleanup(); }
+});

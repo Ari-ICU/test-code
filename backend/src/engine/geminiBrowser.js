@@ -1187,46 +1187,50 @@ class GeminiBrowserController extends EventEmitter {
     }
   }
 
-  async startNewChat() {
+  async startNewChat(options = {}) {
     if (!this.page || this.page.isClosed()) {
       await this.launchBrowser();
     }
 
-    this.setStatus('busy', 'Starting a new Gemini chat session...');
+    const forceReload = Boolean(options && options.forceReload);
+    this.setStatus('busy', forceReload ? 'Reloading clean Gemini chat session...' : 'Starting a new Gemini chat session...');
     try {
       await this.pressEscape();
       await this.page.waitForTimeout(200);
 
-      const newChatPos = await this.page.evaluate(() => {
-        const selectors = [
-          'a[aria-label*="New chat"]',
-          'button[aria-label*="New chat"]',
-          '[data-test-id="new-chat-button"]',
-          'expandable-button[aria-label*="New chat"]'
-        ];
-        for (const sel of selectors) {
-          const el = document.querySelector(sel);
-          if (el && el.offsetParent !== null) {
-            el.click();
-            const r = el.getBoundingClientRect();
+      let newChatPos = null;
+      if (!forceReload) {
+        newChatPos = await this.page.evaluate(() => {
+          const selectors = [
+            'a[aria-label*="New chat"]',
+            'button[aria-label*="New chat"]',
+            '[data-test-id="new-chat-button"]',
+            'expandable-button[aria-label*="New chat"]'
+          ];
+          for (const sel of selectors) {
+            const el = document.querySelector(sel);
+            if (el && el.offsetParent !== null) {
+              el.click();
+              const r = el.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+              }
+            }
+          }
+          const candidates = Array.from(document.querySelectorAll('a, button, span'));
+          const target = candidates.find(
+            (c) => (c.innerText || '').trim().toLowerCase() === 'new chat' && c.offsetParent !== null
+          );
+          if (target) {
+            target.click();
+            const r = target.getBoundingClientRect();
             if (r.width > 0 && r.height > 0) {
               return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
             }
           }
-        }
-        const candidates = Array.from(document.querySelectorAll('a, button, span'));
-        const target = candidates.find(
-          (c) => (c.innerText || '').trim().toLowerCase() === 'new chat' && c.offsetParent !== null
-        );
-        if (target) {
-          target.click();
-          const r = target.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-          }
-        }
-        return null;
-      });
+          return null;
+        });
+      }
 
       if (newChatPos) {
         await this.page.clickAt(newChatPos.x, newChatPos.y);
@@ -1260,19 +1264,22 @@ class GeminiBrowserController extends EventEmitter {
           const hasLeftoverAttachment = inputArea
             ? Boolean(inputArea.querySelector('file-card, uploader-file-card, attachment-card, .file-preview, .audio-preview, [data-test-id*="attachment"], .gem-attachment-close-button'))
             : false;
-          return isBaseApp && mrCount === 0 && !hasLeftoverAttachment && Boolean(editor && plusBtn);
+          return document.readyState === 'complete' && isBaseApp && mrCount === 0 && !hasLeftoverAttachment && Boolean(editor && plusBtn);
         });
 
-      let cleanReady = await isCleanNewChat();
-      if (!cleanReady) {
+      let cleanReady = forceReload ? false : await isCleanNewChat();
+      if (!forceReload && !cleanReady) {
         await this.page.waitForTimeout(800);
         cleanReady = await isCleanNewChat();
       }
       if (!cleanReady) {
         await this.page.send('Page.navigate', { url: this.geminiUrl });
+        // Give the navigation time to unload the previous SPA document before polling readiness.
+        await this.page.waitForTimeout(1200);
         for (let w = 0; w < 25; w++) {
-          await this.page.waitForTimeout(350);
+          await this.page.waitForTimeout(400);
           if (await isCleanNewChat()) {
+            await this.page.waitForTimeout(400);
             cleanReady = true;
             break;
           }
@@ -2693,7 +2700,7 @@ class GeminiBrowserController extends EventEmitter {
         options.newChat ||
         (this.messageCountInCurrentChat >= this.maxMessagesPerChat && !options.keepChat)
       ) {
-        await this.startNewChat();
+        await this.startNewChat({ forceReload: Boolean(options.forceReload) });
       } else {
         // If a stuck "Stop response" button is sitting in the input bar, reset cleanly before typing
         const hasStuckStop = await this.page.evaluate(() => {
@@ -2993,8 +3000,8 @@ class GeminiBrowserController extends EventEmitter {
     const marker = crypto.randomUUID();
     let reconnects = 0;
     let repairStartedAt = null;
-    const readSnapshot = (page, reconnecting, stopIfUnchanged = null) =>
-      page.evaluate((prevCount, token, verifyTurn, accountIndex, structured, stopText) => {
+    const readSnapshot = (page, reconnecting, stopIfUnchanged = null, stopIfNoReviewRow = false) =>
+      page.evaluate((prevCount, token, verifyTurn, accountIndex, structured, stopText, stopWithoutReviewRow) => {
         const errSelectors = ['.error-message', 'error-message', '[data-test-id*="error"]', '.response-error', '.toast-message'];
         for (const sel of errSelectors) {
           const el = document.querySelector(sel);
@@ -3075,11 +3082,17 @@ class GeminiBrowserController extends EventEmitter {
             'model-thoughts',
             '.thoughts-container',
             '[data-testid="thinking-block"]',
-            '[data-test-id="thoughts"]'
+            '[data-test-id="thoughts"]',
+            '[data-test-id*="thought"]',
+            '[data-testid*="thought"]'
           ];
           for (const sel of thoughtSelectors) {
             clone.querySelectorAll(sel).forEach((n) => {
-              thoughtsLength += (n.innerText || n.textContent || '').trim().length;
+              // Collapsed thought accordions show constant innerText ("Show thinking")
+              // while textContent grows as Gemini Pro thinks — measure the larger of the two.
+              const innerLen = (n.innerText || '').trim().length;
+              const contentLen = (n.textContent || '').trim().length;
+              thoughtsLength += Math.max(innerLen, contentLen);
               n.remove();
             });
           }
@@ -3113,8 +3126,17 @@ class GeminiBrowserController extends EventEmitter {
         }
 
         // Recheck the marked turn and its contents in the same DOM task as Stop.
-        if (stopText !== null && verifyTurn && stopVisible && !turnSettled && !cancelled &&
-            extractedText === stopText && stopBtn.matches(stopSelector)) {
+        const hasReviewRowNow = /(?:"reviews"\s*:|(?:^|```(?:json)?\s*)\s*)\s*\[\s*\{\s*"[^"]+"\s*:/.test(extractedText || '');
+        const canStopStalledReview = stopWithoutReviewRow && !hasReviewRowNow;
+        if (
+          (stopText !== null || canStopStalledReview) &&
+          verifyTurn &&
+          stopVisible &&
+          !turnSettled &&
+          !cancelled &&
+          (canStopStalledReview || extractedText === stopText) &&
+          stopBtn.matches(stopSelector)
+        ) {
           stopBtn.click();
           return {stopRequested:true};
         }
@@ -3126,7 +3148,7 @@ class GeminiBrowserController extends EventEmitter {
           thoughtsLength,
           extractedText
         };
-    }, initialCount, marker, reconnecting, this.googleAccountIndex, Boolean(options.expectReviewJson || options.expectSubtitleRows), stopIfUnchanged);
+    }, initialCount, marker, reconnecting, this.googleAccountIndex, Boolean(options.expectReviewJson || options.expectSubtitleRows), stopIfUnchanged, stopIfNoReviewRow);
 
     const lostTurn = () => Object.assign(new Error(
       'Gemini disconnected. Could not verify the original response. Saved work retained.'
@@ -3270,18 +3292,30 @@ class GeminiBrowserController extends EventEmitter {
           isCompleteReviewJson(snapshot.extractedText);
         if (snapshot.extractedText === lastText && (!snapshot.isStopVisible || stuckStopCompleteReview) && !incomplete) {
           stableTicks++;
-          if (stuckStopCompleteReview || stableTicks >= (snapshot.turnSettled ? 2 : 3)) {
-            const lower = snapshot.extractedText.toLowerCase();
-            if (
-              lower.includes('i encountered an error') ||
-              lower.includes('encountering an error') ||
-              lower.includes('sorry, something went wrong') ||
-              lower.includes('audio processing error') ||
-              lower.includes("can't help with that") ||
-              lower.includes('please try your request again') ||
-              lower.includes('stopped this response') ||
-              lower.includes('you stopped')
-            ) {
+          const lower = snapshot.extractedText.toLowerCase();
+          const isKnownErrorText =
+            lower.includes('i encountered an error') ||
+            lower.includes('encountering an error') ||
+            lower.includes('sorry, something went wrong') ||
+            lower.includes('audio processing error') ||
+            lower.includes("can't help with that") ||
+            lower.includes('please try your request again') ||
+            lower.includes('stopped this response') ||
+            lower.includes('you stopped');
+          const reviewStillUnsettled =
+            Boolean(options.expectReviewJson) &&
+            !isKnownErrorText &&
+            !snapshot.turnSettled &&
+            !isCompleteReviewJson(snapshot.extractedText);
+          const requiredTicks = stuckStopCompleteReview
+            ? 1
+            : reviewStillUnsettled
+            ? 6
+            : snapshot.turnSettled
+            ? 2
+            : 3;
+          if (stableTicks >= requiredTicks) {
+            if (isKnownErrorText) {
               throw new Error(`Gemini returned error response: "${snapshot.extractedText.slice(0, 150)}"`);
             }
             return snapshot.extractedText;
@@ -3295,9 +3329,19 @@ class GeminiBrowserController extends EventEmitter {
       await session.waitForTimeout(800);
     }
 
+    // If complete review JSON actually arrived right before budget expiry, return it cleanly.
+    if (
+      options.expectReviewJson &&
+      lastSnapshot &&
+      lastSnapshot.extractedText &&
+      isCompleteReviewJson(lastSnapshot.extractedText)
+    ) {
+      return lastSnapshot.extractedText;
+    }
+
     // If a Gemini Pro review turn hung with zero review rows until budget expired and Stop is
     // still visible on the exact same turn, click Stop and confirm cancellation so the caller
-    // can safely retry once in a fresh chat instead of leaving a dead stream running.
+    // can safely retry in a fresh chat instead of leaving a dead stream running.
     if (
       reviewTimedOutAtBudget &&
       options.expectReviewJson &&
@@ -3307,7 +3351,7 @@ class GeminiBrowserController extends EventEmitter {
       !options.signal?.aborted
     ) {
       try {
-        const stopRes = await readSnapshot(session, true, lastSnapshot.extractedText);
+        const stopRes = await readSnapshot(session, true, lastSnapshot.extractedText, true);
         if (stopRes && stopRes.stopRequested) {
           const stopWaitStart = Date.now();
           this.setStatus('busy', `${options.statusLabel || 'Gemini'} · stalled before first review row, confirming Stop`);

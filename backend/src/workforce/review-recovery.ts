@@ -70,15 +70,36 @@ export function compactReviewFormat(dimensions: readonly string[]) {
     '. For changes set approved:false and include correctedKhmer, reason, category, severity, confidence on that object. No nested corrections.\n';
 }
 
-// Some replies contain the requested records as a bare JSON array. Decode
-// the entire array before checking IDs, never just its first/last braces.
-function compactPayload(raw: string) {
-  const body = raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1]?.trim() ?? raw.trim();
-  if (body.startsWith('[')) {
-    const rows = JSON.parse(body);
-    return {reviews:rows};
+// Some replies contain the requested records as a bare JSON array or wrap
+// fenced JSON with brief prose. Decode the complete JSON envelope cleanly
+// without ever extracting an inner object from a truncated array.
+function parseJsonRelaxed(text: string) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const cleaned = text.replace(/,\s*([}\]])/g, '$1');
+    return JSON.parse(cleaned);
   }
-  return JSON.parse(extractJsonPayload(raw) || '');
+}
+
+function compactPayload(raw: string) {
+  const trimmed = String(raw || '').trim();
+  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const body = fence ? fence[1].trim() : trimmed;
+  if (body.startsWith('[')) {
+    const rows = parseJsonRelaxed(body);
+    return { reviews: rows };
+  }
+  const firstBracket = body.indexOf('[');
+  const firstBrace = body.indexOf('{');
+  if (firstBracket >= 0 && (firstBrace < 0 || firstBracket < firstBrace)) {
+    const lastBracket = body.lastIndexOf(']');
+    if (lastBracket > firstBracket) {
+      const rows = parseJsonRelaxed(body.slice(firstBracket, lastBracket + 1));
+      if (Array.isArray(rows)) return { reviews: rows };
+    }
+  }
+  return parseJsonRelaxed(extractJsonPayload(body) || '');
 }
 
 function readCompact(raw: string, items: {id:number}[], details: boolean, dimensions: readonly string[]) {
@@ -93,7 +114,19 @@ function readCompact(raw: string, items: {id:number}[], details: boolean, dimens
       reviewsById:new Map(), duplicateIds:[], unknownIds:[], missingIds:ids} as ReviewValidationResult;
   }
   if (Array.isArray(parsed?.reviews)) {
+    const optionalNullableFields = [
+      'correctedKhmer', 'reason', 'category', 'severity', 'confidence',
+      'timestampEvidence', 'proposedStartMs', 'proposedEndMs'
+    ];
     for (const row of parsed.reviews) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      // Gemini Pro frequently emits null for omitted optional fields (e.g. correctedKhmer: null on approved rows).
+      for (const field of optionalNullableFields) {
+        if (row[field] === null) delete row[field];
+      }
+      if (row.approved === true && typeof row.correctedKhmer === 'string' && !row.correctedKhmer.trim()) {
+        delete row.correctedKhmer;
+      }
       const scores = row?.scores;
       if (Array.isArray(scores) && scores.length === dimensions.length)
         row.scores = Object.fromEntries(dimensions.map((d, i) => [d, scores[i]]));
@@ -146,9 +179,24 @@ export async function recoverCompactReview(
       if (!next.ok || next.missingIds.length) {
         report?.('repair ' + part + ': ' + (next.error || 'missing IDs: ' + next.missingIds.length));
       }
-      if (!next.ok && next.error !== 'malformed_json' && next.error !== 'empty_response') return next;
+      if (!next.ok && (next.error === 'unknown_id' || next.error === 'duplicate_id')) return next;
+      const repairedMap = new Map(next.reviewsById);
+      if (!next.ok && next.error === 'invalid_schema') {
+        try {
+          const parsedNext = compactPayload(reply);
+          if (Array.isArray(parsedNext?.reviews) && Object.keys(parsedNext).length === 1) {
+            const expectedGroup = new Set(group.map(g => g.id));
+            if (!parsedNext.reviews.some((r: any) => !expectedGroup.delete(r?.id))) {
+              for (const row of parsedNext.reviews) {
+                const one = readCompact(JSON.stringify({reviews:[row]}), [row], details, dimensions);
+                if (one.ok && one.reviewsById.has(row.id)) repairedMap.set(row.id, one.reviewsById.get(row.id)!);
+              }
+            }
+          }
+        } catch {}
+      }
       for (const item of group) {
-        const valid = next.reviewsById.get(item.id);
+        const valid = repairedMap.get(item.id);
         if (valid) accepted.set(item.id, valid);
         else retry.push(item);
       }
