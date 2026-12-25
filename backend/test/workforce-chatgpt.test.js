@@ -3223,6 +3223,45 @@ test('Compact review normalizes safe model quirks, sends actionable repair hints
   assert.ok(seenHints.length > 0);
   assert.match(seenHints[0], /Previous reply failed validation/);
   assert.match(failed.errorDetail, /Incomplete review after bounded repair \(1\/1 missing; last error:/);
+
+  // 3. Prose with inline [1, 2] before {"reviews":[...]}, echoed input fields, top-level notes, and salvage when one row lacks id
+  const proseWrapped = 'Here are reviews for IDs [1, 2]:\n' + JSON.stringify({
+    notes: 'checked all lines',
+    reviews: [
+      { id: 1, approved: true, chinese: '快走', khmer: 'ឆាប់ទៅ!', startMs: 0, endMs: 1000, severity: 'none', scores: ['5', 5, 4.6, 5, 5] },
+      { id: 2, approved: false, revisedKhmer: 'កុំខ្លាច!', explanation: 'Natural phrasing', category: 'naturalness', severity: 'warn', confidence: '90%', scores: [4, 5, 5, 5, 5] }
+    ]
+  });
+  const proseRes = await recoverCompactReview(
+    proseWrapped, [{ id: 1 }, { id: 2 }], true, () => {},
+    async () => { throw new Error('should not need repair'); },
+    semanticDimensions
+  );
+  assert.equal(proseRes.ok, true);
+  assert.equal(proseRes.reviewsById.get(1).scores.terminology, 5);
+  assert.equal(proseRes.reviewsById.get(2).correctedKhmer, 'កុំខ្លាច!');
+  assert.equal(proseRes.reviewsById.get(2).reason, 'Natural phrasing');
+  assert.equal(proseRes.reviewsById.get(2).severity, 'warning');
+  assert.equal(proseRes.reviewsById.get(2).confidence, 0.9);
+
+  // 4. Salvage valid sibling rows when one row is missing `id`, repairing only the missing ID
+  const repairGroups = [];
+  const missingIdRaw = JSON.stringify({
+    reviews: [
+      { id: 1, approved: true, scores: [5, 5, 5, 5, 5] },
+      { approved: true, scores: [5, 5, 5, 5, 5] }
+    ]
+  });
+  const salvagedRes = await recoverCompactReview(
+    missingIdRaw, [{ id: 1 }, { id: 2 }], true, () => {},
+    async (group) => {
+      repairGroups.push(group.map(g => g.id));
+      return JSON.stringify({ reviews: group.map(g => ({ id: g.id, approved: true, scores: [5, 5, 5, 5, 5] })) });
+    },
+    semanticDimensions
+  );
+  assert.equal(salvagedRes.ok, true);
+  assert.deepEqual(repairGroups, [[2]]);
 });
 
 test('Chunk boundary hardsub anchors clamp endMs before next chunk first anchor to prevent overlaps', () => {

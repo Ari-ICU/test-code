@@ -73,7 +73,7 @@ export function compactReviewFormat(dimensions: readonly string[]) {
       id: 2, approved: false, correctedKhmer: '<Khmer text>', reason: '<short reason>',
       category: 'meaning', severity: 'error', confidence: 0.9, scores: low
     }) + '. ' +
-    'Rules: severity must be "error" or "warning"; confidence must be a number 0.0 to 1.0; never use correction/corrections or extra keys.\n';
+    'Rules: severity must be "error" or "warning"; confidence must be a number 0.0 to 1.0; do not echo input fields (chinese, khmer, startMs, endMs) or use correction/corrections.\n';
 }
 
 const SEVERITY_SYNONYMS: Record<string, 'error' | 'warning'> = {
@@ -91,6 +91,20 @@ const SEVERITY_SYNONYMS: Record<string, 'error' | 'warning'> = {
   suggestion: 'warning',
   style: 'warning'
 };
+
+const APPROVED_NOOP_SEVERITIES = new Set(['none', 'ok', 'pass', 'n/a', 'na', '']);
+
+const ECHOED_INPUT_FIELDS = [
+  'chinese', 'khmer', 'startMs', 'endMs', 'proposedEditForVerification',
+  'originalChinese', 'originalKhmer', 'source', 'translatedText', 'text'
+];
+
+const OPTIONAL_NULLABLE_FIELDS = [
+  'correctedKhmer', 'reason', 'category', 'severity', 'confidence',
+  'timestampEvidence', 'proposedStartMs', 'proposedEndMs'
+];
+
+const OPTIONAL_STRING_FIELDS = ['correctedKhmer', 'reason', 'category', 'severity', 'timestampEvidence'];
 
 function describeValidationFailure(result: ReviewValidationResult): string {
   if (!result.ok) {
@@ -111,8 +125,8 @@ function buildCompactRepairHint(lastResult: ReviewValidationResult, groupIds: nu
   const details = describeValidationFailure(lastResult);
   return (
     `Previous reply failed validation (${details}). ` +
-    'Return ONLY raw JSON {"reviews":[...]} with NO markdown fences, NO extra keys, severity strictly "error" or "warning", ' +
-    'confidence as a number 0.0–1.0, and integer scores 1–5. ' +
+    'Return ONLY raw JSON {"reviews":[...]} with NO markdown fences, NO echoed input fields, ' +
+    'severity strictly "error" or "warning", confidence as a number 0.0–1.0, and integer scores 1–5. ' +
     'Review exactly these IDs once each: ' + groupIds.join(', ')
   );
 }
@@ -129,24 +143,126 @@ function parseJsonRelaxed(text: string) {
   }
 }
 
-function compactPayload(raw: string) {
+function selectJsonCandidate(raw: string): string {
   const trimmed = String(raw || '').trim();
-  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const body = fence ? fence[1].trim() : trimmed;
+  const fences = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)]
+    .map((m) => m[1].trim())
+    .filter(Boolean);
+  if (!fences.length) return trimmed;
+  // Prefer the last fenced block containing "reviews", otherwise the last fenced block.
+  for (let i = fences.length - 1; i >= 0; i--) {
+    if (/"reviews"\s*:/.test(fences[i])) return fences[i];
+  }
+  return fences[fences.length - 1];
+}
+
+function compactPayload(raw: string) {
+  const body = selectJsonCandidate(raw);
+  if (!body) throw new Error('Empty payload');
+
+  // 1. Bare JSON array at the root (e.g. `[{"id": 1, ...}]`).
   if (body.startsWith('[')) {
     const rows = parseJsonRelaxed(body);
-    return { reviews: rows };
+    if (Array.isArray(rows)) return { reviews: rows };
   }
-  const firstBracket = body.indexOf('[');
-  const firstBrace = body.indexOf('{');
-  if (firstBracket >= 0 && (firstBrace < 0 || firstBracket < firstBrace)) {
-    const lastBracket = body.lastIndexOf(']');
-    if (lastBracket > firstBracket) {
-      const rows = parseJsonRelaxed(body.slice(firstBracket, lastBracket + 1));
-      if (Array.isArray(rows)) return { reviews: rows };
+
+  // 2. Prefer `{...}` object extraction first so prose like "IDs [89, 90]: {"reviews":[...]}"
+  //    never lets an inline bracket list hijack the JSON parser.
+  const objSlice = extractJsonPayload(body);
+  if (objSlice) {
+    try {
+      return parseJsonRelaxed(objSlice);
+    } catch {
+      // Fall through to bare array extraction if the object slice failed.
     }
   }
-  return parseJsonRelaxed(extractJsonPayload(body) || '');
+
+  // 3. Fallback: bare array embedded in prose (only when object extraction failed).
+  const firstBracket = body.indexOf('[');
+  const lastBracket = body.lastIndexOf(']');
+  if (firstBracket >= 0 && lastBracket > firstBracket) {
+    const rows = parseJsonRelaxed(body.slice(firstBracket, lastBracket + 1));
+    if (Array.isArray(rows)) return { reviews: rows };
+  }
+
+  throw new Error('Cannot extract JSON payload');
+}
+
+function parseScoreValue(v: unknown): number | unknown {
+  const n = typeof v === 'string' && /^\s*[1-5](?:\.\d+)?\s*$/.test(v) ? Number(v) : v;
+  if (typeof n === 'number' && Number.isFinite(n) && n >= 1 && n <= 5) {
+    return Math.min(5, Math.max(1, Math.round(n)));
+  }
+  return v;
+}
+
+function normalizeCompactRow(row: Record<string, any>, dimensions: readonly string[]) {
+  // Drop echoed input fields from batchPayload so they never trigger unexpected_field.
+  for (const field of ECHOED_INPUT_FIELDS) {
+    if (field in row) delete row[field];
+  }
+
+  // Normalize common single-string aliases only when the canonical field is absent.
+  if (!('correctedKhmer' in row)) {
+    for (const alias of ['correction', 'revisedKhmer', 'fixedKhmer', 'suggestedKhmer']) {
+      if (typeof row[alias] === 'string') {
+        row.correctedKhmer = row[alias];
+        delete row[alias];
+        break;
+      }
+    }
+  }
+  if (!('reason' in row)) {
+    for (const alias of ['explanation', 'comment']) {
+      if (typeof row[alias] === 'string') {
+        row.reason = row[alias];
+        delete row[alias];
+        break;
+      }
+    }
+  }
+
+  // Strip null/undefined for optional fields.
+  for (const field of OPTIONAL_NULLABLE_FIELDS) {
+    if (row[field] === null || row[field] === undefined) delete row[field];
+  }
+
+  if (row.approved === true) {
+    for (const field of OPTIONAL_STRING_FIELDS) {
+      if (typeof row[field] === 'string' && !row[field].trim()) delete row[field];
+    }
+    if (typeof row.severity === 'string' && APPROVED_NOOP_SEVERITIES.has(row.severity.trim().toLowerCase())) {
+      delete row.severity;
+    }
+    if (typeof row.confidence === 'string' && !row.confidence.trim()) {
+      delete row.confidence;
+    }
+  }
+
+  if (typeof row.severity === 'string') {
+    const mapped = SEVERITY_SYNONYMS[row.severity.trim().toLowerCase()];
+    if (mapped) row.severity = mapped;
+  }
+
+  if (typeof row.confidence === 'string') {
+    const cleaned = row.confidence.trim().replace(/%$/, '');
+    if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
+      const num = Number(cleaned);
+      if (Number.isFinite(num)) row.confidence = num;
+    }
+  }
+  if (typeof row.confidence === 'number' && Number.isFinite(row.confidence) && row.confidence > 1 && row.confidence <= 100) {
+    row.confidence = Math.round(row.confidence) / 100;
+  }
+
+  const scores = row.scores;
+  if (Array.isArray(scores) && scores.length === dimensions.length) {
+    row.scores = Object.fromEntries(dimensions.map((d, i) => [d, parseScoreValue(scores[i])]));
+  } else if (scores && typeof scores === 'object' && !Array.isArray(scores)) {
+    for (const [k, v] of Object.entries(scores)) {
+      if (dimensions.includes(k)) scores[k] = parseScoreValue(v);
+    }
+  }
 }
 
 function readCompact(raw: string, items: {id:number}[], details: boolean, dimensions: readonly string[]) {
@@ -160,51 +276,43 @@ function readCompact(raw: string, items: {id:number}[], details: boolean, dimens
       validationErrors:[{code, field:'$', message:'Cannot decode review'}],
       reviewsById:new Map(), duplicateIds:[], unknownIds:[], missingIds:ids} as ReviewValidationResult;
   }
-  if (Array.isArray(parsed?.reviews)) {
-    const optionalNullableFields = [
-      'correctedKhmer', 'reason', 'category', 'severity', 'confidence',
-      'timestampEvidence', 'proposedStartMs', 'proposedEndMs'
-    ];
-    const optionalStringFields = ['correctedKhmer', 'reason', 'category', 'severity', 'timestampEvidence'];
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.reviews)) {
+    // Strip harmless top-level wrapper keys (e.g. "notes", "summary") when "reviews" is present.
+    if (Object.keys(parsed).length > 1) {
+      parsed = { reviews: parsed.reviews };
+    }
     for (const row of parsed.reviews) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
-      // Normalize string `correction` alias to `correctedKhmer` when `correctedKhmer` is absent.
-      if (typeof row.correction === 'string' && !('correctedKhmer' in row)) {
-        row.correctedKhmer = row.correction;
-        delete row.correction;
-      }
-      // Gemini Pro frequently emits null for omitted optional fields (e.g. correctedKhmer: null on approved rows).
-      for (const field of optionalNullableFields) {
-        if (row[field] === null) delete row[field];
-      }
-      if (row.approved === true) {
-        for (const field of optionalStringFields) {
-          if (typeof row[field] === 'string' && !row[field].trim()) delete row[field];
-        }
-      }
-      if (typeof row.severity === 'string') {
-        const mapped = SEVERITY_SYNONYMS[row.severity.trim().toLowerCase()];
-        if (mapped) row.severity = mapped;
-      }
-      if (typeof row.confidence === 'number' && Number.isFinite(row.confidence) && row.confidence > 1 && row.confidence <= 100) {
-        row.confidence = Math.round(row.confidence) / 100;
-      }
-      const scores = row?.scores;
-      if (Array.isArray(scores) && scores.length === dimensions.length) {
-        const allValidNums = scores.every((v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 5);
-        row.scores = Object.fromEntries(
-          dimensions.map((d, i) => [d, allValidNums ? Math.min(5, Math.max(1, Math.round(scores[i]))) : scores[i]])
-        );
-      } else if (scores && typeof scores === 'object' && !Array.isArray(scores)) {
-        for (const [k, v] of Object.entries(scores)) {
-          if (dimensions.includes(k) && typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 5 && !Number.isInteger(v)) {
-            scores[k] = Math.min(5, Math.max(1, Math.round(v)));
-          }
-        }
-      }
+      normalizeCompactRow(row, dimensions);
     }
   }
   return validateStructuredReviewPayload(parsed, ids, details);
+}
+
+function salvageValidRows(
+  raw: string,
+  expectedIds: number[],
+  details: boolean,
+  dimensions: readonly string[]
+) {
+  const salvaged = new Map<number, ReturnType<typeof validateStructuredReviewPayload>['reviewsById'] extends Map<number, infer V> ? V : never>();
+  try {
+    const parsed = compactPayload(raw);
+    if (!Array.isArray(parsed?.reviews)) return salvaged;
+    const expected = new Set(expectedIds);
+    const seen = new Set<number>();
+    for (const row of parsed.reviews) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      if (typeof row.id !== 'number' || !Number.isInteger(row.id)) continue;
+      if (!expected.has(row.id) || seen.has(row.id)) continue;
+      seen.add(row.id);
+      const one = readCompact(JSON.stringify({ reviews: [row] }), [{ id: row.id }], details, dimensions);
+      if (one.ok && one.reviewsById.has(row.id)) {
+        salvaged.set(row.id, one.reviewsById.get(row.id)!);
+      }
+    }
+  } catch {}
+  return salvaged;
 }
 
 // Only salvage rows when the entire envelope and all identities are trustworthy.
@@ -221,34 +329,28 @@ export async function recoverCompactReview(
     result.error + ' (' + result.validationErrors.map(e => e.code).slice(0,3).join(', ') + ')');
   if (result.error === 'unknown_id' || result.error === 'duplicate_id') return result;
 
-  let rows: any[] = [];
-  if (result.ok || result.error === 'invalid_schema') {
-    try {
-      const parsed = compactPayload(raw);
-      if (Array.isArray(parsed?.reviews)) {
-        const expected = new Set(items.map(i => i.id));
-        if (parsed.reviews.some((row: any) => !expected.delete(row?.id))) return result;
-        rows = parsed.reviews;
-      }
-    } catch {}
-  }
   const accepted = new Map(result.reviewsById);
-  if (!result.ok) {
-    for (const row of rows) {
-      const one = readCompact(JSON.stringify({reviews:[row]}), [row], details, dimensions);
-      if (one.ok && one.reviewsById.has(row.id)) accepted.set(row.id, one.reviewsById.get(row.id)!);
+  if (!result.ok && result.error === 'invalid_schema') {
+    for (const [id, valid] of salvageValidRows(raw, items.map(i => i.id), details, dimensions)) {
+      accepted.set(id, valid);
     }
   }
+
   let pending = items.filter(i => !accepted.has(i.id));
   let part = 0;
   let lastResult = result;
   const maxRepairCalls = items.length > 10 ? 8 : 6;
-  for (const limit of [10, 5, 1]) {
-    if (!pending.length || part >= maxRepairCalls) break;
+  let limit = Math.min(10, pending.length);
+
+  while (pending.length && part < maxRepairCalls) {
+    const chunkSize = Math.max(1, Math.min(limit, pending.length));
     const retry: typeof items = [];
-    for (let i = 0; i < pending.length; i += limit) {
-      if (part >= maxRepairCalls) break;
-      const group = pending.slice(i, i + limit);
+    for (let i = 0; i < pending.length; i += chunkSize) {
+      if (part >= maxRepairCalls) {
+        retry.push(...pending.slice(i));
+        break;
+      }
+      const group = pending.slice(i, i + chunkSize);
       const groupIds = group.map(g => g.id);
       guard();
       const reply = await submit(group, ++part, buildCompactRepairHint(lastResult, groupIds));
@@ -261,18 +363,9 @@ export async function recoverCompactReview(
       if (!next.ok && (next.error === 'unknown_id' || next.error === 'duplicate_id')) return next;
       const repairedMap = new Map(next.reviewsById);
       if (!next.ok && next.error === 'invalid_schema') {
-        try {
-          const parsedNext = compactPayload(reply);
-          if (Array.isArray(parsedNext?.reviews)) {
-            const expectedGroup = new Set(groupIds);
-            if (!parsedNext.reviews.some((r: any) => !expectedGroup.delete(r?.id))) {
-              for (const row of parsedNext.reviews) {
-                const one = readCompact(JSON.stringify({reviews:[row]}), [row], details, dimensions);
-                if (one.ok && one.reviewsById.has(row.id)) repairedMap.set(row.id, one.reviewsById.get(row.id)!);
-              }
-            }
-          }
-        } catch {}
+        for (const [id, valid] of salvageValidRows(reply, groupIds, details, dimensions)) {
+          repairedMap.set(id, valid);
+        }
       }
       for (const item of group) {
         const valid = repairedMap.get(item.id);
@@ -281,7 +374,10 @@ export async function recoverCompactReview(
       }
     }
     pending = retry;
+    if (chunkSize === 1) break;
+    limit = chunkSize <= 2 ? 1 : Math.ceil(chunkSize / 2);
   }
+
   if (accepted.size !== items.length) {
     const missing = items.filter(i => !accepted.has(i.id)).map(i => i.id);
     const reason = describeValidationFailure(lastResult);
