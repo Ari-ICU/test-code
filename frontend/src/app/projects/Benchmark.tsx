@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { apiRequest } from '@/services';
+import { Dropdown } from '@/components/ui/dropdown';
 
 type Summary = { name: string; count: number; score: number | null; critical: number | null };
 type Result = Summary & {
@@ -67,13 +68,16 @@ export default function Benchmark() {
       </div>
       {report && (
         <>
-          <select aria-label="Evaluation date" value={index} onChange={(e) => select(Number(e.target.value))}>
-            {rows.map((row, i) => (
-              <option key={row.id} value={i}>
-                {new Date(row.created).toLocaleString()} · {row.id.slice(0, 8)}
-              </option>
-            ))}
-          </select>
+          <Dropdown
+            size="sm"
+            ariaLabel="Evaluation date"
+            value={index}
+            onChange={(val) => select(Number(val))}
+            options={rows.map((row, i) => ({
+              value: i,
+              label: `${new Date(row.created).toLocaleString()} · ${row.id.slice(0, 8)}`
+            }))}
+          />
           <p>
             {report.status} · {report.targets} · {report.heldout} held out across {report.stories} stories ·{' '}
             {report.subtitles} subtitle lines · {report.novels} novel paragraphs

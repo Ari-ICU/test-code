@@ -5,6 +5,7 @@ import { BatchReviewResults, batchStatus, canResumeReview, getBatchBadge } from 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import GeminiAccountCard from '@/components/studio/GeminiAccountCard';
+import { Dropdown } from '@/components/ui/dropdown';
 import { getWebSocketUrl, jobsService, workforceService } from '@/services';
 import {
   Activity,
@@ -384,22 +385,21 @@ export default function WorkforcePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Select episode job"
+            <Dropdown
+              size="sm"
+              ariaLabel="Select episode job"
+              className="!w-auto min-w-[200px] max-w-full"
               value={selectedJobId}
-              onChange={(e) => setSelectedJobId(e.target.value)}
-              className="h-8 max-w-full min-w-0 sm:min-w-[200px] rounded-md bg-[#181b23] border border-[#2a2e37] px-2.5 text-xs text-zinc-200"
-            >
-              {jobs.length === 0 ? (
-                <option value="">No loaded episodes yet</option>
-              ) : (
-                jobs.map((j) => (
-                  <option key={j.id} value={j.id}>
-                    {j.fileName} ({j.cues?.length || 0} lines)
-                  </option>
-                ))
-              )}
-            </select>
+              onChange={(val) => setSelectedJobId(val)}
+              options={
+                jobs.length === 0
+                  ? [{ value: '', label: 'No loaded episodes yet' }]
+                  : jobs.map((j) => ({
+                      value: j.id,
+                      label: `${j.fileName} (${j.cues?.length || 0} lines)`
+                    }))
+              }
+            />
 
             {!isRunning ? (
               <>
@@ -958,30 +958,27 @@ export default function WorkforcePage() {
                             </button>
                           )}
                         </div>
-                        <select
-                          aria-label="Draft Translator Model"
+                        <Dropdown
+                          size="sm"
+                          ariaLabel="Draft Translator Model"
                           value={matchedTranslatorValue || (savedTranslatorRaw ? `__saved__:${savedTranslatorRaw}` : '')}
                           disabled={busy || selectableModels.length === 0}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onChange={(val) => {
                             if (!val.startsWith('__saved__:')) {
                               handleUpdateConfig({ translatorModel: val });
                             }
                           }}
-                          className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                        >
-                          <option value="">Automatic (best available standard model)</option>
-                          {savedTranslatorRaw && !matchedTranslatorValue && (
-                            <option value={`__saved__:${savedTranslatorRaw}`} disabled>
-                              Saved: {savedTranslatorRaw} (not in current live list)
-                            </option>
-                          )}
-                          {selectableModels.map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {formatModelOptionLabel(m)}
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            { value: '', label: 'Automatic (best available standard model)' },
+                            ...(savedTranslatorRaw && !matchedTranslatorValue
+                              ? [{ value: `__saved__:${savedTranslatorRaw}`, label: `Saved: ${savedTranslatorRaw} (not in current live list)`, disabled: true }]
+                              : []),
+                            ...selectableModels.map((m) => ({
+                              value: m.value,
+                              label: formatModelOptionLabel(m)
+                            }))
+                          ]}
+                        />
                       </div>
 
                       <div className="space-y-1">
@@ -998,30 +995,27 @@ export default function WorkforcePage() {
                             </button>
                           )}
                         </div>
-                        <select
-                          aria-label="Pro QA Reviewer Override"
+                        <Dropdown
+                          size="sm"
+                          ariaLabel="Pro QA Reviewer Override"
                           value={matchedFallbackValue || (savedFallbackRaw ? `__saved__:${savedFallbackRaw}` : '')}
                           disabled={busy || selectableModels.length === 0}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onChange={(val) => {
                             if (!val.startsWith('__saved__:')) {
                               handleUpdateConfig({ explicitFallbackModel: val || null });
                             }
                           }}
-                          className="w-full h-8 rounded-md bg-[#181b23] border border-[#2a2e37] px-2 text-xs text-zinc-200 disabled:opacity-50"
-                        >
-                          <option value="">Automatic (auto-detect best Pro model)</option>
-                          {savedFallbackRaw && !matchedFallbackValue && (
-                            <option value={`__saved__:${savedFallbackRaw}`} disabled>
-                              Saved: {savedFallbackRaw} (not in current live list)
-                            </option>
-                          )}
-                          {selectableModels.map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {formatModelOptionLabel(m)}
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            { value: '', label: 'Automatic (auto-detect best Pro model)' },
+                            ...(savedFallbackRaw && !matchedFallbackValue
+                              ? [{ value: `__saved__:${savedFallbackRaw}`, label: `Saved: ${savedFallbackRaw} (not in current live list)`, disabled: true }]
+                              : []),
+                            ...selectableModels.map((m) => ({
+                              value: m.value,
+                              label: formatModelOptionLabel(m)
+                            }))
+                          ]}
+                        />
                         <p className="text-[10px] text-zinc-500 leading-relaxed">
                           Optional. Leave on <span className="text-zinc-300">Automatic</span> to auto-select the best
                           unlocked Pro model (e.g. <span className="text-purple-300">4 Neon</span>) on verified Google AI

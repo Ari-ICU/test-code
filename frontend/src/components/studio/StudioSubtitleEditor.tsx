@@ -2,6 +2,7 @@
 import type {WorkforceSnapshotData} from './StudioWorkforcePanel';
 import {DuplicateReview} from './DuplicateReview';
 import {ChangedText} from './ReviewChanges';
+import {Dropdown} from '../ui/dropdown';
 
 import { studyCue, pronunciation, searchReading } from './pronunciation';
 import React, { useMemo, useRef, useState } from 'react';
@@ -198,12 +199,23 @@ export function StudioSubtitleEditor({
         </div>
         <button type="button" disabled={busy || !undo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(true)}>Undo</button>
         <button type="button" disabled={busy || !redo.length} className="text-xs text-teal-300 disabled:text-zinc-500" onClick={()=>replay(false)}>Redo</button>
-        {onPinyinMode ? <select aria-label="Pinyin" title="Pinyin" value={pinyinMode}
-          onChange={e=>onPinyinMode(e.target.value as 'all'|'off')}
-          className="ml-auto max-w-32 bg-zinc-900 text-amber-200 text-[11px] py-1 border border-amber-400/30 rounded">
-          <option value="all">Pinyin · ទាំងអស់</option>
-          <option value="off">Pinyin · បិទ</option>
-        </select> : <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
+        {onPinyinMode ? (
+          <Dropdown
+            size="sm"
+            ariaLabel="Pinyin"
+            title="Pinyin"
+            align="right"
+            className="ml-auto !w-[112px]"
+            popoverClassName="w-36"
+            triggerClassName="border-amber-400/30 text-amber-200 px-2"
+            value={pinyinMode}
+            onChange={(val) => onPinyinMode(val as 'all' | 'off')}
+            options={[
+              { value: 'all', label: 'Pinyin · ទាំងអស់' },
+              { value: 'off', label: 'Pinyin · បិទ' }
+            ]}
+          />
+        ) : <button type="button" aria-pressed={showPinyin} onClick={onTogglePinyin}
           title="Show Pinyin for subtitles without pausing playback"
           className={`ml-auto px-2 py-0.5 rounded border text-[11px] font-medium ${showPinyin
             ? 'bg-amber-500/10 text-amber-200 border-amber-400/35'
@@ -449,10 +461,16 @@ export function StudioSubtitleEditor({
                     {!protectedLine && <button className="ml-2 text-teal-300" onClick={()=>onReview(cue,'restore',{revision:i})}>Restore</button>}
                   </div>)}
                   <form className="grid gap-2 mt-2" onSubmit={e=>{e.preventDefault();onReview(cue,'dialogue',Object.fromEntries(new FormData(e.currentTarget)))}}>
-                    <select aria-label="Character" defaultValue={cue.characterId || ''} name="characterId" className="bg-zinc-900 p-1">
-                      <option value="">Unassigned speaker</option>
-                      {cast.map(c=><option key={c.id} value={c.id}>{c.chinese} · {c.khmer}</option>)}
-                    </select>
+                    <Dropdown
+                      size="sm"
+                      ariaLabel="Character"
+                      name="characterId"
+                      defaultValue={cue.characterId || ''}
+                      options={[
+                        { value: '', label: 'Unassigned speaker' },
+                        ...cast.map((c) => ({ value: c.id, label: `${c.chinese} · ${c.khmer}` }))
+                      ]}
+                    />
                     <input aria-label="Emotion" name="emotion" placeholder="Emotional tone" defaultValue={cue.emotion} className="bg-zinc-900 p-1"/>
                     <textarea aria-label="Dubbing dialogue" name="dialogue" defaultValue={cue.dubbingText} placeholder="Separate dubbing adaptation" className="bg-zinc-900 p-2 text-zinc-200"/>
                     <button disabled={busy} className="text-teal-300">Save dialogue</button>

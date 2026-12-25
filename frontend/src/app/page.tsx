@@ -146,26 +146,21 @@ const VIDEO_MODE_OPTIONS: DropdownOption<'auto' | 'audio' | 'video'>[] = [
 ];
 
 const TRANSLATION_STYLE_OPTIONS: DropdownOption<string>[] = [
-  {value:'natural',label:'Natural spoken Khmer'},
-  {value:'movie',label:'Professional movie subtitles'},
-  {value:'historical',label:'Historical dialogue'},
-  {value:'fantasy',label:'Cultivation and fantasy'},
-  {value:'dubbing',label:'Khmer voice dubbing'},
   {
     value: 'dramatic',
-    label: 'Epic Donghua (រឿងចិនបុរាណ)',
-    description: 'Dramatic Xianxia Khmer with Khmer character names',
-    badge: 'REEL'
+    label: 'Donghua បុរាណ & វាយតប់ (Epic Donghua)',
+    description: 'សំនួនវោហាររឿងគំនូរជីវចលចិនបុរាណ រស់រវើក និងសព្វនាមឋានានុក្រមច្បាស់លាស់',
+    badge: 'BEST'
   },
   {
-    value: 'modern',
-    label: 'Modern Spoken Khmer',
-    description: 'Natural everyday Cambodian movie dialogue'
+    value: 'fantasy',
+    label: 'ហ្វឹកហាត់គុន / Xianxia (Cultivation)',
+    description: 'សម្រាប់រឿងបង្កើនកម្រិត អមតៈ កម្លាំងធាតុ និងឈ្មោះក្បាច់គុន'
   },
   {
-    value: 'simple',
-    label: 'Simple & Short',
-    description: 'Concise, easy-to-read lines for fast scenes'
+    value: 'natural',
+    label: 'Anime ទំនើប / និយាយធម្មជាតិ (Modern Anime)',
+    description: 'ភាសាខ្មែរនិយាយធម្មជាតិ ខ្លី ងាយអាន សម្រាប់ Anime ទំនើប ឬបញ្ចូលសំឡេង'
   }
 ];
 
@@ -2136,19 +2131,50 @@ export default function DashboardPage() {
           )}
 
           <SeriesLibrary selection={selection} select={setSelection} currentId={currentJob?.id} openJob={openSaved}/>
-          {jobRunning && <button className="text-xs text-amber-300" onClick={()=>controlJob('pause')}>Pause</button>}
-          {currentJob && ['paused','error','cancelled'].includes(currentJob.status) &&
-            <button className="text-xs text-amber-300" onClick={()=>controlJob('resume')}>{currentJob.status==='error'?'Retry':'Resume'}</button>}
-          {currentJob?.status==='completed' && <select aria-label="Export subtitles" className="text-xs bg-zinc-800 rounded p-1" value="" onChange={e=>downloadRelease(e.target.value)}>
-            <option disabled value="">Export</option>
-            <option value="draft-srt">Automatic SRT (draft)</option><option value="srt">Reviewed SRT</option><option value="vtt">VTT</option><option value="ass">ASS</option><option value="json">Dubbing JSON</option>
-          </select>}
+          {jobRunning && (
+            <button
+              type="button"
+              className="h-7 px-2.5 rounded-md border border-amber-500/35 bg-amber-500/10 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
+              onClick={()=>controlJob('pause')}
+            >
+              Pause
+            </button>
+          )}
+          {currentJob && ['paused','error','cancelled'].includes(currentJob.status) && (
+            <button
+              type="button"
+              className="h-7 px-2.5 rounded-md border border-amber-500/35 bg-amber-500/10 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
+              onClick={()=>controlJob('resume')}
+            >
+              {currentJob.status==='error'?'Retry':'Resume'}
+            </button>
+          )}
+          {currentJob?.status==='completed' && (
+            <Dropdown
+              size="sm"
+              ariaLabel="Export subtitles"
+              placeholder="Export"
+              align="right"
+              className="!w-28"
+              popoverClassName="w-48"
+              triggerClassName="border-teal-400/35 bg-[#1b2430] text-teal-200 hover:border-teal-300/60"
+              value=""
+              onChange={(val) => { if (val) void downloadRelease(val); }}
+              options={[
+                { value: 'draft-srt', label: 'Automatic SRT (draft)' },
+                { value: 'srt', label: 'Reviewed SRT' },
+                { value: 'vtt', label: 'VTT' },
+                { value: 'ass', label: 'ASS' },
+                { value: 'json', label: 'Dubbing JSON' }
+              ]}
+            />
+          )}
           {/* Gemini Connection Indicator */}
           <div
-            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#1f2229] border border-[#2a2e37] text-[11px] text-zinc-300"
+            className="flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-[#1a1f28] border border-[#2d3544] text-[11px] font-medium text-zinc-200"
             title={`Gemini status: ${status.label}`}
           >
-            <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`} />
+            <span className={`w-2 h-2 rounded-full ${status.dot}`} />
             <span className="hidden xl:inline">{status.label}</span>
           </div>
 
@@ -2320,164 +2346,244 @@ export default function DashboardPage() {
       />
 
       {!hasMedia ? (
-        /* Clean Charcoal Project Import Workspace */
-        <main className="import-screen flex-1 w-full max-w-2xl mx-auto px-4 sm:px-8 py-10 flex flex-col justify-center gap-6">
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-widest text-amber-400">
-              Chinese → Khmer
+        /* Full-Width, Intuitive Studio Import Workspace */
+        <main className="import-screen flex-1 w-full px-4 sm:px-8 lg:px-12 py-6 sm:py-8 flex flex-col gap-6">
+          {/* Top Hero + 3-Step Strip */}
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[#232b38]">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-400/10 border border-teal-400/25 text-[11px] font-semibold uppercase tracking-widest text-teal-300">
+                <Sparkles className="w-3.5 h-3.5" />
+                Chinese → Khmer Donghua Studio
+              </div>
+              <h1 className="font-bold tracking-tight text-zinc-50 font-khmer">
+                ចាប់ផ្ដើមបកប្រែរឿងថ្មី · Start a translation
+              </h1>
+              <p className="text-xs sm:text-sm text-zinc-400 font-khmer">
+                បញ្ចូលវីដេអូ ឬ Subtitle ដើម្បីបកប្រែ ផ្ទៀងផ្ទាត់ AI QA និង Export ដោយងាយស្រួលក្នុង ៣ ជំហាន។
+              </p>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-100">
-              Start a translation
-            </h1>
-            <p className="text-xs sm:text-sm text-zinc-400">
-              Import media or subtitles to translate and review in the editor.
-            </p>
-          </div>
 
-          <div className="rounded-lg border border-[#2a2e37] bg-[#181a1f] p-5 space-y-5">
-            {inputMode === 'upload' ? (
-              <div
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (e.dataTransfer.files?.[0]) handleFileChange(e.dataTransfer.files[0]);
-                }}
-                role="button" tabIndex={0}
-                onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.click()}}}
-                onClick={() => document.getElementById('studioFileInput')?.click()}
-                className="border border-dashed border-[#3a404d] hover:border-amber-500/60 hover:bg-[#1f2229]/60 rounded-lg py-12 text-center cursor-pointer transition-colors group flex flex-col items-center justify-center gap-3"
-              >
-                <div className="w-11 h-11 rounded-lg bg-[#232730] group-hover:bg-amber-500/15 border border-[#323743] flex items-center justify-center text-zinc-300 group-hover:text-amber-400 transition-colors">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-zinc-100">
-                    Drop your file here or browse
-                  </p>
-                  <p className="text-xs text-zinc-500">
-                    MP4, MKV, MOV, WebM · MP3, WAV · SRT, VTT, ASS
-                  </p>
+            {/* 3-Step Visual Workflow Guide */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs lg:w-[540px] flex-shrink-0">
+              <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#151b24] border border-[#263040]">
+                <span className="w-6 h-6 rounded-lg bg-teal-400/15 text-teal-300 font-bold flex items-center justify-center flex-shrink-0">1</span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-zinc-100 font-khmer text-xs">បញ្ចូលវីដេអូ</div>
+                  <div className="text-[11px] text-zinc-400 leading-snug">Upload / Path</div>
                 </div>
               </div>
-            ) : (
-              <div className="space-y-2">
-                <Input
-                  placeholder="/Users/you/Movies/episode.mp4"
-                  value={localPathInput}
-                  onChange={(e) => setLocalPathInput(e.target.value)}
-                  className="h-10 text-xs font-mono bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md"
-                />
-                <p className="text-[11px] text-zinc-500">
-                  Reads directly from approved local media folders with zero upload copy time.
-                </p>
-                {localPathInput.trim() && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {existingSrtInfo && (
+              <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#151b24] border border-[#263040]">
+                <span className="w-6 h-6 rounded-lg bg-amber-400/15 text-amber-300 font-bold flex items-center justify-center flex-shrink-0">2</span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-zinc-100 font-khmer text-xs">បកប្រែ &amp; QA</div>
+                  <div className="text-[11px] text-zinc-400 leading-snug">OCR + Gemini</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#151b24] border border-[#263040]">
+                <span className="w-6 h-6 rounded-lg bg-emerald-400/15 text-emerald-300 font-bold flex items-center justify-center flex-shrink-0">3</span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-zinc-100 font-khmer text-xs">Export</div>
+                  <div className="text-[11px] text-zinc-400 leading-snug">SRT / MKV / MP4</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {!isReady && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs">
+              <div className="flex items-center gap-2.5 text-amber-200 font-khmer">
+                <Globe className="w-4 h-4 text-amber-300 flex-shrink-0" />
+                <span>Gemini Browser មិនទាន់ភ្ជាប់ទេ — ចុច Connect ដើម្បីចាប់ផ្ដើមបកប្រែបានភ្លាមៗ</span>
+              </div>
+              <Button
+                size="sm"
+                onClick={handleLaunchBrowser}
+                className="h-8 px-3.5 text-xs gap-1.5 bg-teal-300 text-slate-950 hover:bg-teal-200 rounded-lg font-semibold"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Connect Gemini
+              </Button>
+            </div>
+          )}
+
+          {/* Full-Width 2-Column Workspace Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start flex-1">
+            {/* Left Column (7 cols): Upload / Local Path Card */}
+            <div className="lg:col-span-7 rounded-2xl border border-[#2a3342] bg-[#141922] p-5 sm:p-6 space-y-5 shadow-2xl shadow-black/30">
+              {/* Segmented Mode Toggle */}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="inline-flex p-1 rounded-xl bg-[#0e1218] border border-[#252d3b]">
+                  <button
+                    type="button"
+                    onClick={() => setInputMode('upload')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                      inputMode === 'upload'
+                        ? 'bg-[#1f2937] text-teal-200 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Upload File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInputMode('local')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                      inputMode === 'local'
+                        ? 'bg-[#1f2937] text-teal-200 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Local Path (លឿនជាង)
+                  </button>
+                </div>
+                <span className="text-[11px] text-zinc-500">Zero-copy សម្រាប់វីដេអូធំៗ</span>
+              </div>
+
+              {inputMode === 'upload' ? (
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (e.dataTransfer.files?.[0]) handleFileChange(e.dataTransfer.files[0]);
+                  }}
+                  role="button" tabIndex={0}
+                  onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.click()}}}
+                  onClick={() => document.getElementById('studioFileInput')?.click()}
+                  className="min-h-[260px] text-center cursor-pointer transition-all group flex flex-col items-center justify-center gap-3.5"
+                >
+                  <div className="w-14 h-14 flex items-center justify-center border transition-all">
+                    <Upload className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-2">
+                    <p className="text-base font-semibold text-zinc-100 font-khmer">
+                      ទាញវីដេអូដាក់ទីនេះ ឬចុចដើម្បីជ្រើសរើស File
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                      {['MP4', 'MKV', 'MOV', 'MP3', 'SRT', 'VTT'].map((ext) => (
+                        <span key={ext} className="px-2.5 py-0.5 rounded-md bg-[#1a212d] border border-[#2a3444] text-[11px] font-mono text-zinc-400">
+                          {ext}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 py-4">
+                  <Input
+                    placeholder="/Users/you/Movies/episode.mp4"
+                    value={localPathInput}
+                    onChange={(e) => setLocalPathInput(e.target.value)}
+                    className="h-11 text-xs font-mono bg-[#0e1218] border-[#2a3342] focus:border-teal-400/60 text-zinc-100 rounded-xl"
+                  />
+                  <p className="text-xs text-zinc-400 font-khmer">
+                    អានផ្ទាល់ពីម៉ាស៊ីនដោយមិនចាំបាច់ Upload យូរ (Zero upload copy time)។
+                  </p>
+                  {localPathInput.trim() && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2">
+                      {existingSrtInfo && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isLoadingSrt}
+                          onClick={() =>
+                            handleLoadSrt({
+                              srtPath: existingSrtInfo.srtPath,
+                              label: existingSrtInfo.srtFileName
+                            })
+                          }
+                          className="h-9 px-3.5 rounded-lg text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 gap-1.5"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {isLoadingSrt ? 'Loading...' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
+                        variant="outline"
                         disabled={isLoadingSrt}
-                        onClick={() =>
-                          handleLoadSrt({
-                            srtPath: existingSrtInfo.srtPath,
-                            label: existingSrtInfo.srtFileName
-                          })
-                        }
-                        className="h-8 px-3 rounded-md text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 gap-1.5"
+                        onClick={() => srtFileInputRef.current?.click()}
+                        className="h-9 px-3.5 rounded-lg text-xs font-medium bg-[#1f2229] border-[#2a2e37] text-zinc-200 hover:bg-[#262a33] gap-1.5"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        {isLoadingSrt ? 'Loading...' : `Use Saved SRT (${existingSrtInfo.cueCount})`}
+                        Load SRT &amp; Open Studio
                       </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={isLoadingSrt}
-                      onClick={() => srtFileInputRef.current?.click()}
-                      className="h-8 px-3 rounded-md text-xs font-medium bg-[#1f2229] border-[#2a2e37] text-zinc-200 hover:bg-[#262a33] gap-1.5"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      Load SRT &amp; Open Studio
-                    </Button>
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Right Column (5 cols): Translation Style & Settings */}
+            <div className="lg:col-span-5 rounded-2xl border border-[#2a3342] bg-[#141922] p-5 sm:p-6 space-y-5 shadow-2xl shadow-black/30">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-zinc-200 font-khmer">រចនាប័ទ្មភាសាខ្មែរ · Khmer Dialogue Style</label>
+                <Dropdown
+                  value={translationStyle}
+                  onChange={(val) => setTranslationStyle(val as any)}
+                  options={TRANSLATION_STYLE_OPTIONS}
+                />
               </div>
-            )}
 
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-zinc-400">Khmer Dialogue Style</label>
-              <Dropdown
-                value={translationStyle}
-                onChange={(val) => setTranslationStyle(val as any)}
-                options={TRANSLATION_STYLE_OPTIONS}
-              />
-            </div>
+              <div className="flex items-center justify-between pt-3 border-t border-[#242c39] text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced(!showAdvanced)}
+                  className="text-zinc-300 hover:text-teal-300 flex items-center gap-1.5 transition-colors font-medium"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  {showAdvanced ? 'លាក់ការកំណត់កម្រិតខ្ពស់' : 'ការកំណត់កម្រិតខ្ពស់ (Advanced)'}
+                </button>
+                <span className="text-[11px] text-emerald-400/90 font-medium">● Auto-Sync &amp; QA</span>
+              </div>
 
-            <div className="flex items-center justify-between pt-3 border-t border-[#2a2e37] text-xs">
-              <button
-                type="button"
-                onClick={() => setShowAdvanced(!showAdvanced)}
-                className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 transition-colors"
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                {showAdvanced ? 'Hide advanced options' : 'Advanced translation options'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setInputMode(inputMode === 'upload' ? 'local' : 'upload')}
-                className="text-zinc-400 hover:text-amber-300 transition-colors"
-              >
-                {inputMode === 'upload' ? 'Open from local path' : 'Browse file instead'}
-              </button>
-            </div>
-
-            {showAdvanced && (
-              <div className="space-y-3 pt-2 border-t border-[#232730]">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">Gemini Model</label>
-                    <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
+              {showAdvanced && (
+                <div className="space-y-3 pt-2 border-t border-[#232730]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Gemini Model</label>
+                      <Dropdown value={selectedModel} onChange={(val) => handleModelChange(val)} options={modelOptions} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Source Recognition</label>
+                      <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Lines per Batch</label>
+                      <Input
+                        type="number"
+                        min={5}
+                        max={60}
+                        value={batchSize}
+                        onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
+                        className="h-9 bg-[#0e1218] border-[#2a3342] text-zinc-100 rounded-lg text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-zinc-400">Audio Chunk (sec)</label>
+                      <Input
+                        type="number"
+                        min={60}
+                        max={360}
+                        value={audioChunkDurationSec}
+                        onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
+                        className="h-9 bg-[#0e1218] border-[#2a3342] text-zinc-100 rounded-lg text-xs"
+                      />
+                    </div>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">Source Recognition</label>
-                    <Dropdown value={videoMode} onChange={(val) => setVideoMode(val as any)} options={VIDEO_MODE_OPTIONS} />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">Lines per Batch</label>
-                    <Input
-                      type="number"
-                      min={5}
-                      max={60}
-                      value={batchSize}
-                      onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
-                      className="h-9 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">Audio Chunk (sec)</label>
-                    <Input
-                      type="number"
-                      min={60}
-                      max={360}
-                      value={audioChunkDurationSec}
-                      onChange={(e) => setAudioChunkDurationSec(Number(e.target.value) || 150)}
-                      className="h-9 bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md text-xs"
+                    <label className="text-[11px] text-zinc-400">Character Names / Episode Glossary</label>
+                    <Textarea
+                      placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> ដំណាក់អមតៈរន្ទះ"
+                      rows={2}
+                      value={movieContext}
+                      onChange={(e) => setMovieContext(e.target.value)}
+                      className="bg-[#0e1218] border-[#2a3342] text-zinc-100 rounded-lg text-xs font-khmer"
                     />
                   </div>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">Character Names / Episode Glossary</label>
-                  <Textarea
-                    placeholder="e.g. 王林 -> វ៉ាង លីន, 雷仙殿 -> ដំណាក់អមតៈរន្ទះ"
-                    rows={2}
-                    value={movieContext}
-                    onChange={(e) => setMovieContext(e.target.value)}
-                    className="bg-[#121316] border-[#2a2e37] text-zinc-100 rounded-md text-xs font-khmer"
-                  />
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </main>
       ) : (

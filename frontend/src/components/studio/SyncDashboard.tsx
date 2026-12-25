@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {Dropdown} from '../ui/dropdown';
 import {apiRequest} from '@/services';
 import {pronunciation} from './pronunciation';
 import type {StudioCue} from './types';
@@ -35,15 +36,22 @@ export function SyncDashboard({report, jobId, seek, onSaved}:{
     </div>
     {!!m.missing.length && <p className="text-amber-300">Missing translations · {m.missing.join(', ')}</p>}
     {gap && <>
-      <label>{gaps.length} possible speech gaps
-        <select className="ml-2 bg-zinc-800" value={gap.id} onChange={e=>{
-          const next=gaps[e.target.selectedIndex];
-          setGap(next);
-          seek(next.startMs/1000);
-        }}>
-          {gaps.map(g=><option key={g.id} value={g.id}>{g.startMs/1000} – {g.endMs/1000} s</option>)}
-        </select>
-      </label>
+      <div className="flex items-center gap-2">
+        <span>{gaps.length} possible speech gaps</span>
+        <Dropdown
+          size="sm"
+          ariaLabel="Speech gap"
+          className="!w-44"
+          value={gap.id}
+          onChange={(val) => {
+            const next = gaps.find((g) => g.id === val);
+            if (!next) return;
+            setGap(next);
+            seek(next.startMs / 1000);
+          }}
+          options={gaps.map((g) => ({ value: g.id, label: `${g.startMs / 1000} – ${g.endMs / 1000} s` }))}
+        />
+      </div>
       <GapReview key={gap.id} gap={gap} version={report.version} jobId={jobId}
         onSaved={onSaved} seek={()=>seek(gap.startMs/1000)}/>
     </>}

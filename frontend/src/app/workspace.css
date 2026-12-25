@@ -20,9 +20,28 @@
   height: auto;
   flex-wrap: wrap;
   padding-block: 8px;
-  background: #11151d;
+  background: rgba(17, 21, 29, 0.92);
+  backdrop-filter: blur(12px);
   border-color: var(--edge);
   padding: 8px 18px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
+.import-screen {
+  position: relative;
+}
+.import-screen::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(600px circle at 20% 15%, rgba(112, 231, 208, 0.08), transparent 60%),
+    radial-gradient(500px circle at 85% 80%, rgba(245, 158, 11, 0.06), transparent 60%);
+  z-index: 0;
+}
+.import-screen > * {
+  position: relative;
+  z-index: 1;
 }
 .brand-mark {
   display: grid;
@@ -79,8 +98,9 @@
 }
 .studio-desk > aside > div:first-child,
 .monitor-bar {
-  height: 46px;
-  padding: 0 14px;
+  min-height: 46px;
+  height: auto;
+  padding: 6px 14px;
   flex-shrink: 0;
   border-color: var(--edge);
 }
@@ -323,35 +343,23 @@
   justify-content: flex-end;
 }
 .import-screen {
-  max-width: 720px;
+  width: 100%;
+  max-width: none;
   overflow-y: auto;
 }
 .studio-shell:has(.import-screen) {
   background:
-    radial-gradient(ellipse at 50% 34%, #142a30, transparent 60%), var(--ink);
-}
-.import-screen > div:first-child {
-  text-align: center;
-}
-.import-screen > div:first-child > div {
-  color: var(--mint);
-  margin-bottom: 12px;
+    radial-gradient(ellipse at 50% 24%, #142a30, transparent 65%), var(--ink);
 }
 .import-screen h1 {
-  font-size: clamp(28px, 4vw, 40px);
-  line-height: 1.2;
-}
-.import-screen > div:nth-child(2) {
-  background: var(--panel);
-  border-radius: 18px;
-  padding: 24px;
-  box-shadow: 0 18px 60px #0003;
+  font-size: clamp(24px, 2.8vw, 34px);
+  line-height: 1.25;
 }
 .import-screen [role="button"] {
   background: #101d24;
-  border: 1px dashed #467970;
-  border-radius: 12px;
-  padding: 42px 12px;
+  border: 1.5px dashed #3b6b64;
+  border-radius: 14px;
+  padding: 48px 16px;
 }
 .import-screen [role="button"]:hover {
   border-color: var(--mint);
@@ -361,7 +369,7 @@
   color: var(--mint);
   background: #193b38;
   border-color: #285049;
-  border-radius: 13px;
+  border-radius: 14px;
 }
 .import-screen [role="button"] p:last-child {
   color: #97a7b7;

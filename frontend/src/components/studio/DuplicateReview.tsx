@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {Dropdown} from '../ui/dropdown';
 import {pronunciation} from './pronunciation';
 import {formatTimecode, type StudioCue} from './types';
 
@@ -55,10 +56,16 @@ export function DuplicateReview({cues,busy,count,run,jump}:Props) {
       {report && <button type="button" onClick={()=>{setReport(undefined);choose(0);}}>Close</button>}
     </div>
     {pair && report && <>
-      <select aria-label="Duplicate pair" value={selected} onChange={e=>choose(Number(e.target.value))}
-        className="bg-zinc-900 p-1 rounded w-full">
-        {report.pairs.map((row,i)=><option value={i} key={row.id}>#{row.firstId} + #{row.id} · {row.kind==='translation'?'Different Chinese, same Khmer':'Possible repeated dialogue'}</option>)}
-      </select>
+      <Dropdown
+        size="sm"
+        ariaLabel="Duplicate pair"
+        value={selected}
+        onChange={(val) => choose(Number(val))}
+        options={report.pairs.map((row, i) => ({
+          value: i,
+          label: `#${row.firstId} + #${row.id} · ${row.kind === 'translation' ? 'Different Chinese, same Khmer' : 'Possible repeated dialogue'}`
+        }))}
+      />
       {[pair.firstId,pair.id].map(id=>{
         const index=cues.findIndex(c=>c.index===id);
         const cue=cues[index];

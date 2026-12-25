@@ -4,6 +4,7 @@ import React, {useEffect, useState} from 'react';
 import {apiRequest, jobsService} from '@/services';
 import {JobArchives} from './JobArchives';
 import {Library, X} from 'lucide-react';
+import {Dropdown} from '../ui/dropdown';
 
 interface Selection { seriesId: string; episodeId: string }
 interface Props {
@@ -152,7 +153,17 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
                   <input name="source" required placeholder="Chinese term" className={field}/>
                   <input name="khmer" required placeholder="Khmer spelling" className={field}/>
                   <input name="category" placeholder="Category" className={field}/>
-                  <select name="scope" className={field}><option value="series">Series</option><option value="genre">Genre default</option><option value="episode" disabled={!episode}>Episode {episode}</option></select>
+                  <Dropdown
+                    size="sm"
+                    ariaLabel="Glossary scope"
+                    name="scope"
+                    defaultValue="series"
+                    options={[
+                      { value: 'series', label: 'Series' },
+                      { value: 'genre', label: 'Genre default' },
+                      { value: 'episode', label: `Episode ${episode || ''}`.trim(), disabled: !episode }
+                    ]}
+                  />
                   <button className={button}>Propose term</button>
                   <button type="button" className={button} onClick={download}>Export JSON</button>
                 </form>

@@ -3,6 +3,7 @@
 import { ChangedText } from '@/components/studio/ReviewChanges';
 import { BatchReviewResults, batchStatus, canResumeReview, getBatchBadge, type ReviewResult } from './BatchReviewResults';
 import React, { useState } from 'react';
+import { Dropdown } from '../ui/dropdown';
 import Link from 'next/link';
 import {
   Activity,
@@ -1136,21 +1137,20 @@ export function StudioWorkforcePanel({
                 <label className="block text-zinc-400 font-medium">
                   Draft Translator Model (Live Discovered)
                 </label>
-                <select
-                  aria-label="Translator model"
+                <Dropdown
+                  size="sm"
+                  ariaLabel="Translator model"
                   value={resolveMatchedModelValue(snapshot?.modelConfig?.translatorModel, discoveredModels)}
                   disabled={busy || discoveredModels.length === 0}
-                  onChange={(e) => onUpdateConfig({ translatorModel: e.target.value })}
-                  className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
-                >
-                  <option value="">Automatic (best available standard model)</option>
-                  {discoveredModels.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {formatModelOptionLabel(m)}
-                      {m.badge ? ` · ${m.badge}` : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => onUpdateConfig({ translatorModel: val })}
+                  options={[
+                    { value: '', label: 'Automatic (best available standard model)' },
+                    ...discoveredModels.map((m) => ({
+                      value: m.value,
+                      label: `${formatModelOptionLabel(m)}${m.badge ? ` · ${m.badge}` : ''}`
+                    }))
+                  ]}
+                />
               </div>
 
               {/* 2. Verified Pro Reviewer Model */}
@@ -1158,26 +1158,24 @@ export function StudioWorkforcePanel({
                 <label className="block text-zinc-400 font-medium">
                   Pro Reviewer Model (Verified PRO Badge Only)
                 </label>
-                <select
-                  aria-label="Pro reviewer model"
+                <Dropdown
+                  size="sm"
+                  ariaLabel="Pro reviewer model"
                   value={resolveMatchedModelValue(snapshot?.modelConfig?.reviewerModel, proModels)}
                   disabled={busy || proModels.length === 0}
-                  onChange={(e) => onUpdateConfig({ reviewerModel: e.target.value })}
-                  className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
-                >
-                  {proModels.length === 0 ? (
-                    <option value="">No model with an explicit PRO badge in live picker</option>
-                  ) : (
-                    <>
-                      <option value="">Automatic (first verified PRO model)</option>
-                      {proModels.map((m) => (
-                        <option key={m.value} value={m.value}>
-                          {formatModelOptionLabel(m, { suffix: `PRO · ${m.verificationSource || 'LIVE'}` })}
-                        </option>
-                      ))}
-                    </>
-                  )}
-                </select>
+                  onChange={(val) => onUpdateConfig({ reviewerModel: val })}
+                  options={
+                    proModels.length === 0
+                      ? [{ value: '', label: 'No model with an explicit PRO badge in live picker' }]
+                      : [
+                          { value: '', label: 'Automatic (first verified PRO model)' },
+                          ...proModels.map((m) => ({
+                            value: m.value,
+                            label: formatModelOptionLabel(m, { suffix: `PRO · ${m.verificationSource || 'LIVE'}` })
+                          }))
+                        ]
+                  }
+                />
               </div>
 
               {/* 3. Explicit Reviewer Fallback */}
@@ -1185,23 +1183,23 @@ export function StudioWorkforcePanel({
                 <label className="block text-zinc-400 font-medium">
                   Reviewer Fallback Model (Explicit Selection)
                 </label>
-                <select
-                  aria-label="Explicit standard-model fallback"
+                <Dropdown
+                  size="sm"
+                  ariaLabel="Explicit standard-model fallback"
                   value={resolveMatchedModelValue(
                     snapshot?.modelConfig?.explicitFallbackModel,
                     nonProModels.length > 0 ? nonProModels : discoveredModels
                   )}
                   disabled={busy || discoveredModels.length === 0}
-                  onChange={(e) => onUpdateConfig({ explicitFallbackModel: e.target.value || null })}
-                  className="w-full h-7 rounded bg-[#181a1f] border border-[#2a2e37] px-2 text-[10px] text-zinc-200 disabled:opacity-50"
-                >
-                  <option value="">Automatic (require verified PRO badge)</option>
-                  {(nonProModels.length > 0 ? nonProModels : discoveredModels).map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {formatModelOptionLabel(m, { suffix: 'Standard Fallback' })}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => onUpdateConfig({ explicitFallbackModel: val || null })}
+                  options={[
+                    { value: '', label: 'Automatic (require verified PRO badge)' },
+                    ...(nonProModels.length > 0 ? nonProModels : discoveredModels).map((m) => ({
+                      value: m.value,
+                      label: formatModelOptionLabel(m, { suffix: 'Standard Fallback' })
+                    }))
+                  ]}
+                />
                 <p className="text-[9px] text-zinc-500">
                   Runs Pass 1 QA with this model as <span className="text-amber-300">STANDARD FALLBACK</span> without
                   falsely claiming a verified PRO badge.

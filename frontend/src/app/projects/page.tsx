@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { BookOpen, Captions, LibraryBig } from 'lucide-react';
 import { apiRequest } from '@/services';
 import { Create, Profile, Knowledge } from './Forms';
+import { Dropdown } from '@/components/ui/dropdown';
 import './studio.css';
 
 const base = '/api/projects';
@@ -621,20 +622,19 @@ export default function Projects() {
                   {p.segments.filter((x) => x.chapter === s.chapter && x.stage === 'approved').length} /{' '}
                   {p.segments.filter((x) => x.chapter === s.chapter).length} approved
                 </p>
-                <select
-                  aria-label="Chapter"
+                <Dropdown
+                  size="sm"
+                  ariaLabel="Chapter"
                   value={s.chapter}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     find('');
-                    select(p.segments.find((x) => x.chapter === Number(e.target.value)).id);
+                    select(p.segments.find((x) => x.chapter === Number(val)).id);
                   }}
-                >
-                  {p.chapters.map((c, i) => (
-                    <option key={i} value={i}>
-                      {i + 1} · {c.title || 'Chapter'}
-                    </option>
-                  ))}
-                </select>
+                  options={p.chapters.map((c, i) => ({
+                    value: i,
+                    label: `${i + 1} · ${c.title || 'Chapter'}`
+                  }))}
+                />
                 <input
                   placeholder="Search this section"
                   aria-label="Search section"

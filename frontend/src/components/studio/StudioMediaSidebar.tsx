@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { Dropdown } from '../ui/dropdown';
 import {
   Download,
   FileAudio,
@@ -277,12 +278,19 @@ export function StudioMediaSidebar({
               <>
                 <details className="text-[11px] rounded border border-zinc-700 p-2">
                   <summary className="cursor-pointer text-zinc-300">MP4 captions &amp; voice</summary>
-                  <select aria-label="MP4 caption style" className="mt-2 w-full bg-zinc-900 p-1" value={captionStyle} onChange={e=>setCaptionStyle(e.target.value)}>
-                    <option value="bold">Gold on black</option>
-                    <option value="subtitle">White on black</option>
-                    <option value="clean">White outline</option>
-                    <option value="box">Gold box</option>
-                  </select>
+                  <Dropdown
+                    size="sm"
+                    ariaLabel="MP4 caption style"
+                    className="mt-2"
+                    value={captionStyle}
+                    onChange={(val) => setCaptionStyle(val)}
+                    options={[
+                      { value: 'bold', label: 'Gold on black' },
+                      { value: 'subtitle', label: 'White on black' },
+                      { value: 'clean', label: 'White outline' },
+                      { value: 'box', label: 'Gold box' }
+                    ]}
+                  />
                   <div className="my-2 bg-slate-700 rounded p-2 text-center leading-6" lang="km">
                     <span className={'rounded px-1 font-khmer '+(captionStyle==='box'?'bg-yellow-400 text-black':captionStyle==='clean'?'text-white':captionStyle==='subtitle'?'bg-black text-white':'bg-black text-yellow-400')}>
                       {cues.find(c=>c.translatedText)?.translatedText || 'សួស្តី'}

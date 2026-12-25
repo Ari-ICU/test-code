@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import Link from 'next/link';
+import { Dropdown } from '@/components/ui/dropdown';
 
 const styles = [
   'natural',
@@ -79,15 +80,23 @@ export function Create({ create, busy }) {
               <div className="pair">
                 <label>
                   Content
-                  <select name="contentType" defaultValue={kind}>
-                    {options(types)}
-                  </select>
+                  <Dropdown
+                    size="sm"
+                    ariaLabel="Content"
+                    name="contentType"
+                    defaultValue={kind}
+                    options={types.map((v) => ({ value: v, label: v }))}
+                  />
                 </label>
                 <label>
                   Style
-                  <select name="style" defaultValue={kind === 'novel' ? 'literary' : 'subtitle'}>
-                    {options(styles)}
-                  </select>
+                  <Dropdown
+                    size="sm"
+                    ariaLabel="Style"
+                    name="style"
+                    defaultValue={kind === 'novel' ? 'literary' : 'subtitle'}
+                    options={styles.map((v) => ({ value: v, label: v }))}
+                  />
                 </label>
               </div>
               <label>
@@ -162,17 +171,23 @@ export function Profile({ p, s, save }) {
         <div className="pair">
           <label>
             Profile
-            <select name="style" defaultValue={current.style || ''}>
-              <option value="">Inherit</option>
-              {options(styles)}
-            </select>
+            <Dropdown
+              size="sm"
+              ariaLabel="Profile"
+              name="style"
+              defaultValue={current.style || ''}
+              options={[{ value: '', label: 'Inherit' }, ...styles.map((v) => ({ value: v, label: v }))]}
+            />
           </label>
           <label>
             Content
-            <select name="contentType" defaultValue={current.contentType || ''}>
-              <option value="">Inherit</option>
-              {options(types)}
-            </select>
+            <Dropdown
+              size="sm"
+              ariaLabel="Content"
+              name="contentType"
+              defaultValue={current.contentType || ''}
+              options={[{ value: '', label: 'Inherit' }, ...types.map((v) => ({ value: v, label: v }))]}
+            />
           </label>
           {[
             'genre',
@@ -221,10 +236,17 @@ export function Profile({ p, s, save }) {
           {switches.map((k) => (
             <label key={k}>
               {k.replace(/([A-Z])/g, ' $1')}
-              <select name={k} defaultValue={current[k] == null ? '' : current[k] ? 'on' : 'off'}>
-                <option value="">Inherit</option>
-                {options(['on', 'off'])}
-              </select>
+              <Dropdown
+                size="sm"
+                ariaLabel={k}
+                name={k}
+                defaultValue={current[k] == null ? '' : current[k] ? 'on' : 'off'}
+                options={[
+                  { value: '', label: 'Inherit' },
+                  { value: 'on', label: 'on' },
+                  { value: 'off', label: 'off' }
+                ]}
+              />
             </label>
           ))}
         </div>
@@ -284,15 +306,23 @@ export function Knowledge({ p, s, save }) {
         <div className="pair">
           <label>
             Record
-            <select name="type" defaultValue={entry.type}>
-              {options(['term', 'character', 'relationship', 'rule', 'memory'])}
-            </select>
+            <Dropdown
+              size="sm"
+              ariaLabel="Record"
+              name="type"
+              defaultValue={entry.type || 'term'}
+              options={['term', 'character', 'relationship', 'rule', 'memory'].map((v) => ({ value: v, label: v }))}
+            />
           </label>
           <label>
             Scope
-            <select name="scope" defaultValue={entry.scope || 'project'}>
-              {options(['global', 'genre', 'project', 'volume', 'chapter', 'segment'])}
-            </select>
+            <Dropdown
+              size="sm"
+              ariaLabel="Scope"
+              name="scope"
+              defaultValue={entry.scope || 'project'}
+              options={['global', 'genre', 'project', 'volume', 'chapter', 'segment'].map((v) => ({ value: v, label: v }))}
+            />
           </label>
           <label>
             Scope key
