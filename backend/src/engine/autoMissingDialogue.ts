@@ -268,20 +268,44 @@ export async function autoMissingDialogue(
   let scanned = 0;
   let skipped = 0;
 
-  for (const [i, gap] of pendingGaps.entries()) {
-    signal.throwIfAborted();
-    options.progress?.('scan', i, pendingGaps.length);
-    let evidence: GapScanEvidence | null = null;
-    try {
-      evidence = await options.scanGap(gap);
-    } catch (err: any) {
-      if (signal.aborted || err?.name === 'AbortError') throw err;
+  // Scan gaps with bounded concurrency (3 parallel workers) to speed up recovery ~3x
+  // while preserving deterministic chronological order of candidate gaps.
+  const scanConcurrency = 3;
+  const scannedResults: Array<{gap: (typeof pendingGaps)[number]; evidence: GapScanEvidence | null; failed: boolean}> =
+    new Array(pendingGaps.length);
+  let scanCursor = 0;
+  let scanDone = 0;
+  const runScanWorker = async () => {
+    while (scanCursor < pendingGaps.length) {
+      signal.throwIfAborted();
+      const idx = scanCursor++;
+      const gap = pendingGaps[idx];
+      let evidence: GapScanEvidence | null = null;
+      let failed = false;
+      try {
+        evidence = await options.scanGap(gap);
+      } catch (err: any) {
+        if (signal.aborted || err?.name === 'AbortError') throw err;
+        failed = true;
+      }
+      scannedResults[idx] = {gap, evidence, failed};
+      options.progress?.('scan', scanDone++, pendingGaps.length);
+    }
+  };
+  await Promise.all(
+    Array.from({length: Math.min(scanConcurrency, pendingGaps.length)}, () => runScanWorker())
+  );
+  signal.throwIfAborted();
+
+  for (const entry of scannedResults) {
+    if (!entry) continue;
+    const {gap, evidence, failed} = entry;
+    if (failed) {
       unavailable = true;
       skipped++;
       continue;
     }
     scanned++;
-    signal.throwIfAborted();
 
     const ocr = String(evidence?.ocr || '').trim();
     const asr = String(evidence?.asr || '').trim();

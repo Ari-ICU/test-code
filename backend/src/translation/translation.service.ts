@@ -1155,7 +1155,7 @@ export class TranslationService {
       vad,
       durationSec,
       signal,
-      minGapMs: job.minMissingGapMs ?? 150,
+      minGapMs: job.minMissingGapMs ?? 350,
       scanGap: (gap) => this.scanSpeechGapMedia(job.filePath, gap, 1000),
       context: (rows) => [
         getTranslationStyleGuide(job.targetLanguage || 'km', job.translationStyle || 'natural'),
@@ -1165,6 +1165,7 @@ export class TranslationService {
         model: model || (job.model === 'cached-srt' ? 'auto' : job.model),
         signal,
         newChat: true,
+        forceReload: true,
         timeoutMs: 90000,
         idempotencyKey: key,
         statusLabel: 'Verifying recovered missing dialogue'
@@ -1247,13 +1248,14 @@ export class TranslationService {
       context:rows=>[getTranslationStyleGuide('km',job.translationStyle || 'natural'),
         this.localizationContext(job,rows)].join('\n'),
       send:(prompt,key)=>router.enqueuePrompt(prompt,{
-        model:model || (job.model==='cached-srt' ? 'auto' : job.model),signal,newChat:true,
+        model:model || (job.model==='cached-srt' ? 'auto' : job.model),signal,newChat:true,forceReload:true,
         timeoutMs:90000,idempotencyKey:key,statusLabel:'Checking duplicate Khmer translations automatically'
       }),
       verify: job.verifyDuplicateFixes ? (prompt, key) => router.enqueuePrompt(prompt, {
         model: model || (job.model === 'cached-srt' ? 'auto' : job.model),
         signal,
         newChat: true,
+        forceReload: true,
         timeoutMs: 90000,
         idempotencyKey: key,
         statusLabel: 'Independently verifying duplicate Khmer fixes'
