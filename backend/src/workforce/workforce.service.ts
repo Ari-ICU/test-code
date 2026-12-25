@@ -4157,7 +4157,9 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   model: reviewerModel,
                   accountId: reviewerAccountId,
                   newChat: true,
-                  forceReload: attempt > 1,
+                  // Always reload a clean Gemini chat session between Pro review batches;
+                  // SPA "New chat" clicks frequently trigger a zombie "Thinking..." stall in Gemini Web.
+                  forceReload: true,
                   idempotencyKey: attempt > 1 ? `${baseKey}:retry:${attempt}` : baseKey,
                   statusLabel: attempt > 1 ? `${baseLabel} (Retry ${attempt - 1})` : baseLabel
                 });

@@ -430,7 +430,7 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
   const vadList = chunkVoiceAnchors.vadSegments || [];
   const hardsubs = cleanVisibleSegments(chunkVoiceAnchors.hardsubSegments, vadList);
 
-  const WHISPER_HALLUCINATION_RE = /^(?:你不敢打我吗|请订阅|感谢观看|谢谢观看|字幕由|优优独播剧场)[?？!！。.\s]*$/i;
+  const WHISPER_HALLUCINATION_RE = /^(?:你不敢打我吗|请订阅|感谢观看|谢谢观看|字幕由|优优独播剧场)[?？!！。.\s]*$|优优独播剧场|YoYo Television Series|请不吝点赞|感谢订阅|订阅频道|Amara\.org/i;
   const whisperValid = (chunkVoiceAnchors.whisperCues || []).filter((w) => {
     const t = String(w?.text || '').trim();
     if (!t || /^\[(?:MUSIC|APPLAUSE|LAUGHTER|BLANK_AUDIO)\]$/i.test(t) || /♪/.test(t)) return false;
@@ -462,30 +462,38 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
       const maxDur = Math.min(6500, Math.max(2100, srcLen * 390 + 950));
       const insideVadWhisper = whisperValid.filter((w) => {
         if (!w.hasVad || w.endMs - w.startMs < 350) return false;
+        const mid = (w.startMs + w.endMs) / 2;
+        if (mid < h.startMs || mid > h.endMs) return false;
         const ov = Math.max(0, Math.min(h.endMs, w.endMs) - Math.max(h.startMs, w.startMs));
         return ov >= Math.min(450, (w.endMs - w.startMs) * 0.5);
       });
 
       // If an on-screen QR/ad watermark or merged hardsub spans multiple distinct spoken Whisper+VAD cues
       // (e.g. a 2.7s hardsub "申公兄" swallowing "奈何不了尊主" + "申公兄"), expand it into the distinct spoken cues.
-      const hasDistinctUnmatchedWhisper = insideVadWhisper.some(
+      // Do NOT split a single full-sentence hardsub whose Whisper ASR was merely broken into two breath halves
+      // (e.g. "人屠之名自此响彻天下" spoken as "人途致命" + "自此响彻天下").
+      const cleanLen = (s) => String(s || '').replace(/[^\p{L}\p{N}]/gu, '').length;
+      const hCleanLen = cleanLen(h.text);
+      const neighbors = [hardsubs[hi - 1], hardsubs[hi + 1], hardsubs[hi + 2]].filter(Boolean);
+      const nonDupWhisper = insideVadWhisper.filter((w) =>
+        !neighbors.some((nb) => charOverlapScore(w.text, nb.text) >= 0.45)
+      );
+      const combinedWhisperLen = nonDupWhisper.reduce((sum, w) => sum + cleanLen(w.text), 0);
+      const hasDistinctUnmatchedWhisper = nonDupWhisper.some(
         (w) => charOverlapScore(h.text, w.text) < 0.25
       );
       const isRunawayMerged =
-        insideVadWhisper.length >= 2 &&
+        nonDupWhisper.length >= 2 &&
         (
           ((h.hadAdWatermark || hDur > Math.max(7000, maxDur + 2000)) &&
-            insideVadWhisper[insideVadWhisper.length - 1].endMs - insideVadWhisper[0].startMs >= 3200) ||
+            nonDupWhisper[nonDupWhisper.length - 1].endMs - nonDupWhisper[0].startMs >= 3200) ||
           (hDur >= 1800 &&
             hasDistinctUnmatchedWhisper &&
-            insideVadWhisper[insideVadWhisper.length - 1].endMs - insideVadWhisper[0].startMs >= 1500)
+            combinedWhisperLen >= hCleanLen + 3 &&
+            nonDupWhisper[nonDupWhisper.length - 1].endMs - nonDupWhisper[0].startMs >= 1500)
         );
 
       if (isRunawayMerged) {
-        const neighbors = [hardsubs[hi - 1], hardsubs[hi + 1], hardsubs[hi + 2]].filter(Boolean);
-        const nonDupWhisper = insideVadWhisper.filter((w) =>
-          !neighbors.some((nb) => charOverlapScore(w.text, nb.text) >= 0.45)
-        );
         if (nonDupWhisper.length >= 2) {
           let bestIdx = -1;
           let bestScore = 0;
@@ -568,15 +576,32 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
 
       const dupWindowMs = hasAuthoritativeHardsubs ? 20000 : 12000;
       const dupScoreMin = hasAuthoritativeHardsubs ? 0.25 : 0.45;
-      const isNearbyDuplicate = items.some(
+      const wClean = String(w.text || '').replace(/[^\p{L}\p{N}]/gu, '');
+      const matchingHardsub = items.find(
         (it) =>
           it.source === 'hardsub' &&
           (Math.abs(w.startMs - it.startMs) <= dupWindowMs || Math.abs(w.endMs - it.endMs) <= dupWindowMs) &&
           charOverlapScore(w.text, it.text) >= dupScoreMin
       );
-      // A confirmed, fully uncovered utterance can repeat an earlier line.
-      const independentSpeech = overlapMs === 0 && vadList.some(v =>
-        Math.min(w.endMs,v.endMs)-Math.max(w.startMs,v.startMs)>=350) &&
+      const isNearbyDuplicate = Boolean(matchingHardsub);
+      // Do not emit a partial clause/suffix split of an immediately adjacent longer hardsub
+      // (e.g. "加上东北防线的顾剑棠已经吃掉大半个东越" followed by "已经吃掉大半个冬月").
+      const isAdjacentPartialFragment = Boolean(
+        matchingHardsub &&
+        Math.max(0, Math.max(w.startMs - matchingHardsub.endMs, matchingHardsub.startMs - w.endMs)) <= 3500 &&
+        wClean.length < String(matchingHardsub.text || '').replace(/[^\p{L}\p{N}]/gu, '').length * 0.75
+      );
+      const sharesContinuousVad = Boolean(
+        matchingHardsub &&
+        vadList.some(
+          (v) =>
+            Math.min(w.endMs, v.endMs) - Math.max(w.startMs, v.startMs) >= 200 &&
+            Math.min(matchingHardsub.endMs, v.endMs) - Math.max(matchingHardsub.startMs, v.startMs) >= 200
+        )
+      );
+      // A confirmed, fully uncovered utterance can repeat an earlier line, unless it is a partial split or same VAD burst.
+      const independentSpeech = overlapMs === 0 && !isAdjacentPartialFragment && !sharesContinuousVad &&
+        vadList.some(v => Math.min(w.endMs,v.endMs)-Math.max(w.startMs,v.startMs)>=350) &&
         w.words?.some(word => word.probability>=0.8 && word.startMs>=w.startMs && word.endMs<=w.endMs);
       if (!isNearbyDuplicate || independentSpeech) {
         items.push({ startMs: w.startMs, endMs: w.endMs, text: w.text, source: 'whisper' });
@@ -632,10 +657,18 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
 
     const srcLen = Math.max(2, String(items[i].text || '').replace(/\s+/g, '').length);
     const maxDur = Math.min(6500, Math.max(2100, srcLen * 390 + 950));
+    const ovVad = vadList.filter((v) => v.endMs > s + 200 && v.startMs < e);
     if (e - s > maxDur) {
-      const ov = vadList.filter((v) => v.endMs > s + 200 && v.startMs < s + maxDur);
-      const vadEnd = ov.length > 0 ? ov[ov.length - 1].endMs + 240 : s + maxDur;
-      e = Math.max(s + 1100, Math.min(e, Math.max(vadEnd, s + maxDur)));
+      const boundedOv = ovVad.filter((v) => v.startMs < s + maxDur);
+      const vadEnd = boundedOv.length > 0 ? boundedOv[boundedOv.length - 1].endMs + 240 : s + maxDur;
+      e = Math.max(s + 1100, Math.min(e, Math.min(vadEnd, s + maxDur)));
+    } else if (ovVad.length > 0) {
+      // Tighten hardsubs that linger far past the actual spoken VAD end (>550ms overshoot)
+      // while keeping a comfortable 250ms visual tail and minimum 750ms display duration.
+      const lastVadEnd = ovVad[ovVad.length - 1].endMs;
+      if (e - lastVadEnd > 550) {
+        e = Math.max(s + 750, lastVadEnd + 250);
+      }
     }
     // Always clamp end before nextStart so tight back-to-back cues never push the next subtitle's startMs forward
     if (e > nextStart) {
@@ -783,6 +816,7 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
   }
 
   const SKIP_MARKER_RE = /^[\[(]?\s*(?:SKIP|N\/A)\s*[\])]?$/i;
+  const KHMER_SKIP_RE = /^[\[(]?\s*(?:SKIP|N\/A|រំលង)\s*[\])]?$/i;
   const SFX_LABEL_RE = /^\s*[\[(][^\]\)]*(?:សំឡេង|sound|sfx|music|打斗|惨叫|嘶吼)[^\]\)]*[\])]\s*$/i;
   const outCues = [];
   for (const anchor of masterAnchors) {
@@ -828,7 +862,11 @@ function parseAnchorLockedChunkResponse(rawText, masterAnchors, targetLang = 'km
       }
     }
 
-    if (SKIP_MARKER_RE.test(kmText)) {
+    if (
+      SKIP_MARKER_RE.test(srcText) ||
+      SKIP_MARKER_RE.test(kmText) ||
+      (!isHardsubAnchor && KHMER_SKIP_RE.test(kmText))
+    ) {
       if (!isHardsubAnchor) continue;
       kmText = '';
       srcText = anchor.text;

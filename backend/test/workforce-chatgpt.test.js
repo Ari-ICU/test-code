@@ -3328,3 +3328,64 @@ test('Compact review parses bare JSON arrays with trailing prose, unclosed fence
   assert.equal(res2.ok, true);
   assert.equal(res2.reviewsById.size, 2);
 });
+
+test('Anchor builder prevents split-echo duplicates, drops Kana/SKIP noise, and tightens VAD overshoot', () => {
+  const {buildMasterChunkAnchors, parseAnchorLockedChunkResponse} = require('../src/engine/videoPipeline');
+
+  assert.equal(isLikelyOcrNoiseSegment('パン'), true);
+  assert.equal(isLikelyOcrNoiseSegment('ヘサミ％'), true);
+
+  // Wrapped SKIP translated into Khmer "រំលង" on a VAD-only slot must be dropped
+  const parsed = parseAnchorLockedChunkResponse(
+    '[1] SRC: SKIP || KM: រំលង || EMO: neutral\n[2] SRC: 慢着 || KM: ឈប់សិន || EMO: serious',
+    [
+      { id: 1, startMs: 1000, endMs: 1400, startTime: '00:00:01,000', endTime: '00:00:01,400', text: '', source: 'vad' },
+      { id: 2, startMs: 2000, endMs: 2800, startTime: '00:00:02,000', endTime: '00:00:02,800', text: '慢着', source: 'hardsub' }
+    ],
+    'km'
+  );
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].text, '慢着');
+
+  // Single-sentence hardsub split into two Whisper breath halves must NOT duplicate
+  const anchors = buildMasterChunkAnchors({
+    hasHardsubs: true,
+    hardsubSegments: [
+      { startMs: 91815, endMs: 95750, text: '最后率铁骑踏破春秋四国' },
+      { startMs: 95690, endMs: 99875, text: '人屠之名自此响彻天下' },
+      { startMs: 100315, endMs: 103750, text: '加上东北防线的顾剑棠已经吃掉大半个东越' }
+    ],
+    whisperCues: [
+      { startMs: 91160, endMs: 94770, text: '最后率铁骑踏破春秋四国', hasVad: true, confidence: 0.99 },
+      { startMs: 94980, endMs: 96540, text: '人途致命', hasVad: true, confidence: 0.68 },
+      { startMs: 96540, endMs: 98460, text: '自此响彻天下', hasVad: true, confidence: 0.95 },
+      { startMs: 98460, endMs: 101980, text: '加上东北防线的顾剑堂', hasVad: true, confidence: 0.92 },
+      { startMs: 101980, endMs: 103300, text: '已经吃掉大半个冬月', hasVad: true, confidence: 0.95 }
+    ],
+    vadSegments: [
+      { startMs: 89490, endMs: 94770 },
+      { startMs: 95730, endMs: 96650 },
+      { startMs: 97140, endMs: 98670 },
+      { startMs: 100430, endMs: 106130 }
+    ]
+  }, 150000);
+  assert.deepEqual(anchors.map(a => a.text), [
+    '最后率铁骑踏破春秋四国',
+    '人屠之名自此响彻天下',
+    '加上东北防线的顾剑棠已经吃掉大半个东越'
+  ]);
+
+  // Lingering hardsub endMs (>550ms past last overlapping VAD end) should tighten toward VAD end
+  const tightened = buildMasterChunkAnchors({
+    hasHardsubs: true,
+    hardsubSegments: [
+      { startMs: 1000, endMs: 4800, text: '她可是吴家剑冢的女子剑冠' }
+    ],
+    whisperCues: [],
+    vadSegments: [
+      { startMs: 1050, endMs: 3200 }
+    ]
+  }, 150000);
+  assert.equal(tightened.length, 1);
+  assert.ok(tightened[0].endMs <= 3500, `Expected endMs tightened near VAD end (3200+250), got ${tightened[0].endMs}`);
+});

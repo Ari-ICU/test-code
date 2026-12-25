@@ -509,6 +509,10 @@ function isLikelyOcrNoiseSegment(rawText) {
   if (t.length <= 6 && /[\u3040-\u30FF]/.test(t) && /[A-Za-z0-9]/.test(t)) {
     return true;
   }
+  // Pure Japanese Kana (+ punctuation/symbols) with no Chinese Han characters (e.g. "パン", "ヘサミ％")
+  if (/[\u3040-\u30FF]/.test(t) && !/\p{Script=Han}/u.test(t)) {
+    return true;
+  }
   if (t.length <= 4 && !CJK_KANA_HANGUL_RE.test(t) && !KHMER_CHAR_RE.test(t) && !/^[A-Za-z]{2,4}$/.test(t)) {
     return true;
   }

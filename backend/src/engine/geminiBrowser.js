@@ -2978,7 +2978,8 @@ class GeminiBrowserController extends EventEmitter {
         firstTextSec ??= seconds;
         lastChangeSec = seconds;
       }
-      const isThinking = waitingForReview && lastThoughtsLength > 0 &&
+      const hasSubstantiveThoughts = lastThoughtsLength > 20;
+      const isThinking = waitingForReview && hasSubstantiveThoughts &&
         (Date.now() - lastThoughtsChangeMs) < (Number(options.reviewIdleMs) || 90000);
       waitState = isThinking ? 'thinking before first review row' :
         waitingForReview ? 'waiting for first review row' :
@@ -3221,9 +3222,20 @@ class GeminiBrowserController extends EventEmitter {
     let reviewTimedOutAtBudget = false;
     while (Date.now() < hardDeadline) {
       if (idleMs) {
-        const activelyThinking = lastThoughtsLength > 0 && (Date.now() - lastThoughtsChangeMs) < idleMs;
+        const hasSubstantiveThoughts = lastThoughtsLength > 20;
+        const activelyThinking = hasSubstantiveThoughts && (Date.now() - lastThoughtsChangeMs) < idleMs;
+        // If Gemini Web stays frozen on the static "Thinking..." label (<=20 thought chars, 0 output chars)
+        // for 45s+, treat it as a zombie SPA stream so Stop + clean reload recovers quickly instead of waiting 180s+.
+        const zombieThinkingStall =
+          firstTextSec === null &&
+          !hasSubstantiveThoughts &&
+          sawNewResponse &&
+          Date.now() - startTime >= Math.min(firstRowBudget, 45000);
         const effectiveFirstRowBudget = activelyThinking ? timeoutMs : firstRowBudget;
-        if (firstTextSec === null ? Date.now() >= startTime + effectiveFirstRowBudget : idleFor() >= idleMs) {
+        if (
+          zombieThinkingStall ||
+          (firstTextSec === null ? Date.now() >= startTime + effectiveFirstRowBudget : idleFor() >= idleMs)
+        ) {
           reviewTimedOutAtBudget = firstTextSec === null;
           break;
         }
