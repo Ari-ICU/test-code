@@ -1,7 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync, spawn } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
 const { isLikelyOcrNoiseSegment, cleanHardsubOcrText } = require('./khmerUtils');
 
 const MODELS_DIR = path.resolve(__dirname, '..', '..', 'data', 'models');
@@ -545,13 +547,16 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
       return { hasHardsubs: false, segments: [] };
     }
 
-    // Pass 1: Native Vision OCR on standard grayscale subtitle strips
-    const runOcrBatch = (paths) => {
+    // Pass 1: Native Vision OCR on standard grayscale subtitle strips (async so HTTP/WS never freezes)
+    const runOcrBatch = async (paths) => {
       const map = new Map();
       for (let i = 0; i < paths.length; i += 140) {
         const batch = paths.slice(i, i + 140);
-        const out = execFileSync(ocrBin, [langArg, ...batch], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-        for (const line of out.split('\n')) {
+        const { stdout: out } = await execFileAsync(ocrBin, [langArg, ...batch], {
+          encoding: 'utf8',
+          maxBuffer: 16 * 1024 * 1024
+        });
+        for (const line of String(out || '').split('\n')) {
           const tab = line.indexOf('\t');
           if (tab === -1) continue;
           const p = line.slice(0, tab);
@@ -562,7 +567,7 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
       return map;
     };
 
-    const ocrTexts = runOcrBatch(rawSegments.map((s) => s.bmpPath));
+    const ocrTexts = await runOcrBatch(rawSegments.map((s) => s.bmpPath));
 
     // Pass 2: White-text high-contrast boost on any strip where bright bubbles/snow masked Vision OCR
     const boostItems = [];
@@ -576,7 +581,7 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
       seg.midSlice = null; // Release slice memory promptly
     }
     if (boostItems.length > 0) {
-      const boostResults = runOcrBatch(boostItems.map((b) => b.boostPath));
+      const boostResults = await runOcrBatch(boostItems.map((b) => b.boostPath));
       for (const { seg, boostPath } of boostItems) {
         const bTxt = boostResults.get(boostPath) || '';
         if (normalizeCmp(bTxt).length >= 1) {
