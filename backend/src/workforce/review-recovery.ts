@@ -138,7 +138,9 @@ function parseJsonRelaxed(text: string) {
   try {
     return JSON.parse(text);
   } catch {
-    const cleaned = text.replace(/,\s*([}\]])/g, '$1');
+    const cleaned = text
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/,\s*([}\]])/g, '$1');
     return JSON.parse(cleaned);
   }
 }
@@ -148,7 +150,10 @@ function selectJsonCandidate(raw: string): string {
   const fences = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)]
     .map((m) => m[1].trim())
     .filter(Boolean);
-  if (!fences.length) return trimmed;
+  if (!fences.length) {
+    // Handle an unclosed leading ```json fence cleanly so bare arrays are still recognized.
+    return trimmed.replace(/^```(?:json)?\s*/i, '').trim();
+  }
   // Prefer the last fenced block containing "reviews", otherwise the last fenced block.
   for (let i = fences.length - 1; i >= 0; i--) {
     if (/"reviews"\s*:/.test(fences[i])) return fences[i];
@@ -160,10 +165,15 @@ function compactPayload(raw: string) {
   const body = selectJsonCandidate(raw);
   if (!body) throw new Error('Empty payload');
 
-  // 1. Bare JSON array at the root (e.g. `[{"id": 1, ...}]`).
+  // 1. Bare JSON array at the root (e.g. `[{"id": 1, ...}]`, with optional trailing prose).
+  //    Never fall through to object extraction if a root array is truncated.
   if (body.startsWith('[')) {
-    const rows = parseJsonRelaxed(body);
-    if (Array.isArray(rows)) return { reviews: rows };
+    const lastBracket = body.lastIndexOf(']');
+    if (lastBracket > 0) {
+      const rows = parseJsonRelaxed(body.slice(0, lastBracket + 1));
+      if (Array.isArray(rows)) return { reviews: rows };
+    }
+    throw new Error('Malformed or truncated root JSON array');
   }
 
   // 2. Prefer `{...}` object extraction first so prose like "IDs [89, 90]: {"reviews":[...]}"

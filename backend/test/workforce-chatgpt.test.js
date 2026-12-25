@@ -3291,4 +3291,40 @@ test('Chunk boundary hardsub anchors clamp endMs before next chunk first anchor 
   assert.equal(lastChunk6.text, '你领兵');
   assert.equal(firstChunk7.text, '一文一武替他打下这江山');
   assert.ok(lastChunk6.endMs < firstChunk7.startMs, `Expected no cross-chunk overlap, got ${lastChunk6.endMs} >= ${firstChunk7.startMs}`);
+
+  // Also verify boundaryStart pushes the next chunk's first anchor past prevAnchorEndMs + 25
+  // when the previous chunk's raw anchor extends into the next chunk.
+  const tightPrevAnchors = buildMasterChunkAnchors({
+    hasHardsubs: true,
+    hardsubSegments: [{ startMs: 190, endMs: 3750, text: '一文一武替他打下这江山' }],
+    whisperCues: [],
+    vadSegments: [],
+    prevAnchorEndMs: 250
+  }, 150000);
+  assert.ok(tightPrevAnchors[0].startMs >= 275, `Expected boundaryStart >= 275, got ${tightPrevAnchors[0].startMs}`);
+});
+
+test('Compact review parses bare JSON arrays with trailing prose, unclosed fences, and line comments', async () => {
+  const {recoverCompactReview} = require('../src/workforce/review-recovery');
+  const {semanticDimensions} = require('../src/workforce/review-validator');
+
+  const arrayWithTrailingProse =
+    '[\n  // reviewed line 1\n  {"id": 1, "approved": true, "scores": [5, 5, 5, 5, 5],}\n]\nAll lines look good.';
+  const res1 = await recoverCompactReview(
+    arrayWithTrailingProse, [{ id: 1 }], true, () => {},
+    async () => { throw new Error('should not need repair'); },
+    semanticDimensions
+  );
+  assert.equal(res1.ok, true);
+  assert.equal(res1.reviewsById.get(1).approved, true);
+
+  const unclosedFenceArray =
+    '```json\n[{"id": 1, "approved": true, "scores": [5, 5, 5, 5, 5]}, {"id": 2, "approved": true, "scores": [4, 5, 5, 5, 5]}]';
+  const res2 = await recoverCompactReview(
+    unclosedFenceArray, [{ id: 1 }, { id: 2 }], true, () => {},
+    async () => { throw new Error('should not need repair'); },
+    semanticDimensions
+  );
+  assert.equal(res2.ok, true);
+  assert.equal(res2.reviewsById.size, 2);
 });

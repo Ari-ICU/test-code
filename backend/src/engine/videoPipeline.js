@@ -614,7 +614,7 @@ function buildMasterChunkAnchors(chunkVoiceAnchors, chunkDurationMs = 180000) {
 
   // Tighten speech onset and cap runaway spans using Silero VAD, keeping strict non-overlap
   const boundaryStart = Number.isFinite(chunkVoiceAnchors?.prevAnchorEndMs)
-    ? Math.max(0, Math.min(chunkVoiceAnchors.prevAnchorEndMs + 25, items[0].startMs))
+    ? Math.max(0, Math.min(chunkVoiceAnchors.prevAnchorEndMs + 25, Math.max(0, items[0].endMs - 250)))
     : 0;
   const boundaryEnd = Number.isFinite(chunkVoiceAnchors?.nextAnchorStartMs)
     ? Math.min(chunkDurationMs + 1500, chunkVoiceAnchors.nextAnchorStartMs - 25)
@@ -1888,8 +1888,25 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
               const prevNorm = stripPunct(prev.text);
               return dt <= 2500 && prevNorm === curNorm;
             });
+          // Prevent cross-chunk timestamp overlaps (including restored cached chunks) without altering valid gaps
+          const nextCue = isBoundaryEcho ? { ...cue, possibleBoundaryEcho: true } : { ...cue };
+          if (previous && previous._chunkIdx === c - 1 &&
+              Number.isFinite(previous.endMs) && Number.isFinite(nextCue.startMs) &&
+              previous.endMs > nextCue.startMs) {
+            const clampedPrevEnd = Math.round(nextCue.startMs - 25);
+            if (clampedPrevEnd >= (previous.startMs ?? 0) + 250) {
+              previous.endMs = clampedPrevEnd;
+              previous.endTime = formatMsToSrtTime(previous.endMs);
+            } else {
+              const nudgedStart = Math.round(previous.endMs + 25);
+              if (Number.isFinite(nextCue.endMs) && nudgedStart <= nextCue.endMs - 250) {
+                nextCue.startMs = nudgedStart;
+                nextCue.startTime = formatMsToSrtTime(nextCue.startMs);
+              }
+            }
+          }
           // Retain both detections for review. Repeated lines can be intentional.
-          list.push(isBoundaryEcho ? { ...cue, possibleBoundaryEcho:true } : { ...cue });
+          list.push(nextCue);
         }
       }
     }

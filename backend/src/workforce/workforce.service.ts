@@ -4669,7 +4669,8 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   idempotencyKey: batchIdempotencyKey + ':repair:' + part,
                   statusLabel: 'ChatGPT Final QA Batch ' + (batch.batchIndex + 1) + '/' + batch.totalBatches + ' (Retry ' + part + ')'
                 });
-              }, requireDetails ? languageDimensions : undefined);
+              }, requireDetails ? languageDimensions : undefined, reason =>
+                this.logStructured('warn', `ChatGPT Final QA batch ${batch.batchIndex + 1}/${batch.totalBatches} · ${reason}`, 'browser'));
               this.activeChatGptAccountId = null;
               if (!valFinal.ok) {
                 cgFailedBatches++;
