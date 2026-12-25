@@ -173,6 +173,12 @@ export class WorkforceController {
     return this.workforceService.rejectTimestampProposal(validateJobId(jobId), proposalId);
   }
 
+  @Post('jobs/:jobId/findings/approve-all')
+  @HttpCode(200)
+  approveAllFindings(@Param('jobId') jobId: string) {
+    return this.workforceService.approveAllTranslationFindings(validateJobId(jobId));
+  }
+
   @Post('jobs/:jobId/findings/:findingId/approve')
   @HttpCode(200)
   approveFinding(@Param('jobId') jobId: string, @Param('findingId') findingId: string, @Body() body?: {edited?:string}) {

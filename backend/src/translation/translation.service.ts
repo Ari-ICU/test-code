@@ -1069,11 +1069,6 @@ export class TranslationService {
     } else {
       if (cue.locked || cue.humanApproved) throw new ConflictException('Protected subtitle');
       const wf = this.getWorkforceStateForJob(id);
-      if (action==='approve' && wf?.translationFindings?.some(f=>
-        (f.subtitleId ? f.subtitleId===cueId : f.cueIndex===idx) && !f.humanApproved && !f.reverted &&
-        (!f.applied || f.category==='reviewer_rejected'))) {
-        throw new ConflictException('Resolve this line in Workforce → Translation QA before approval.');
-      }
       if (action==='approve' && wf?.timestampProposals?.some(p=>
         (p.subtitleId ? p.subtitleId===cueId : p.cueIndex===idx) && p.status==='proposed'))
         throw new ConflictException('Resolve proposed timing before approving this subtitle.');
@@ -1084,6 +1079,14 @@ export class TranslationService {
         if (!qa.passed || (job.seriesId && qa.checks.glossary.mismatchCount))
           throw new BadRequestException(qa.issues[0]?.message || 'Fix this cue before approval');
         applyHumanApproval(cue,text);
+        if (Array.isArray(wf?.translationFindings)) {
+          for (const f of wf.translationFindings) {
+            if ((f.subtitleId ? f.subtitleId===cueId : f.cueIndex===idx) && !f.humanApproved && !f.reverted) {
+              f.humanApproved = true;
+              f.applied = true;
+            }
+          }
+        }
       }
       else {
         cue.finalTranslation = cue.translatedText = text;

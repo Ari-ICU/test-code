@@ -5229,6 +5229,85 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
    * Human approves a QA finding's suggested Khmer correction and locks it against silent overwrites.
    * Resolves the target cue by stable original subtitleId (never relies solely on array position).
    */
+  public approveAllTranslationFindings(jobId: string) {
+    const job = this.translationService.getJob(jobId);
+    const state = this.jobStates.get(jobId);
+    if (!job || !state) throw new NotFoundException('Job workforce state not found');
+    if (this.activeJobRuns.has(jobId)) throw new ConflictException('Review still running');
+    const qaOpts = this.buildDeterministicQaOptions(job);
+    const seenCues = new Set<number>();
+    let approvedCount = 0;
+    let skippedCount = 0;
+
+    // Prefer ChatGPT final QA suggestions over earlier Gemini Pro findings when both exist for the same cue.
+    const pending = state.translationFindings.filter((f) => isFindingPendingHumanApproval(f));
+    pending.sort((a, b) => Number(b.agent === 'chatgpt_reviewer') - Number(a.agent === 'chatgpt_reviewer'));
+
+    for (const finding of pending) {
+      const located = findCueByStableId(job.cues, finding.subtitleId, finding.cueIndex);
+      if (!located) {
+        skippedCount++;
+        continue;
+      }
+      const { cue, arrayIndex } = located;
+      const stableId = getStableCueId(cue, arrayIndex + 1);
+      finding.subtitleId = stableId;
+      if (seenCues.has(stableId) || cue.locked || cue.humanApproved) {
+        finding.reverted = true;
+        continue;
+      }
+      if (finding.originalChinese && finding.originalChinese !== cue.text) {
+        skippedCount++;
+        continue;
+      }
+      const textToApply = (finding.suggestedKhmer || cue.translatedText || '').trim();
+      if (!textToApply || textToApply.length > 4000 || !detectTranslationIssues(cue.text, textToApply, 'km', qaOpts).ok) {
+        // Keep current valid translatedText if suggestion fails deterministic QA, otherwise skip
+        const fallback = String(cue.translatedText || '').trim();
+        if (!fallback || !detectTranslationIssues(cue.text, fallback, 'km', qaOpts).ok) {
+          skippedCount++;
+          continue;
+        }
+        applyHumanApproval(cue, fallback, 'Human batch-approved current translation');
+      } else {
+        applyHumanApproval(cue, textToApply, `Human batch-approved ${finding.agent || 'QA'} suggestion`);
+      }
+      finding.applied = true;
+      finding.reverted = false;
+      finding.humanApproved = true;
+      seenCues.add(stableId);
+      approvedCount++;
+      for (const other of state.translationFindings) {
+        if (other !== finding && other.subtitleId === stableId && !other.humanApproved) {
+          other.reverted = true;
+        }
+      }
+      this.translationService.library?.remember(job, cue);
+    }
+
+    for (const batch of state.batches) {
+      if (batch.stage === 'changes_requested') {
+        const stillUnresolved = state.translationFindings.some(
+          (f) => this.findingBelongsToBatch(batch, f) && isFindingPendingHumanApproval(f)
+        );
+        if (!stillUnresolved) {
+          batch.stage = 'approved';
+          batch.updatedAt = new Date().toISOString();
+        }
+      }
+    }
+
+    this.recomputeWorkflowOutcome(state, { humanActed: true });
+    this.translationService.updateCues(jobId, job.cues, { actor: 'system' });
+    this.persistJobState(state);
+    this.emitEvent('qa_approval_updated', 'gemini_pro_reviewer', {
+      jobId,
+      status: 'APPROVED',
+      message: `Human batch-approved ${approvedCount} Translation QA suggestion(s)${skippedCount ? ` (${skippedCount} skipped)` : ''}`
+    });
+    return { ok: true, approvedCount, skippedCount, state };
+  }
+
   public approveTranslationFinding(jobId: string, findingId: string, edited?: string) {
     const job = this.translationService.getJob(jobId);
     const state = this.jobStates.get(jobId);

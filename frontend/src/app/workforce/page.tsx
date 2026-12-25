@@ -602,10 +602,22 @@ export default function WorkforcePage() {
 
             {activeTab === 'translation_qa' && (
               <div role="region" aria-label="Translation QA" tabIndex={0} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [overflow-wrap:anywhere] focus-visible:outline-teal-400">
-                <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
-                  <input type="checkbox" checked={unresolvedOnly} onChange={e=>setUnresolvedOnly(e.target.checked)}/>
-                  Unresolved only · {findings.length} shown
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
+                    <input type="checkbox" checked={unresolvedOnly} onChange={e=>setUnresolvedOnly(e.target.checked)}/>
+                    Unresolved only · {findings.length} shown
+                  </label>
+                  {findings.some((f) => !f.humanApproved && !f.reverted) && (
+                    <button
+                      type="button"
+                      disabled={busy || isRunning}
+                      onClick={() => handleJobAction('findings/approve-all')}
+                      className="px-3 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-semibold disabled:opacity-50 transition-colors"
+                    >
+                      ✓ Approve All ({findings.filter((f) => !f.humanApproved && !f.reverted).length})
+                    </button>
+                  )}
+                </div>
                 {findings.length ? (
                   findings.map((f) => (
                     <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-2 text-xs">
