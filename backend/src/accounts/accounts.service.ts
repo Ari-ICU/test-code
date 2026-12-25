@@ -185,7 +185,8 @@ export function normalizePoolAccounts(
 
 @Injectable()
 export class AccountsService {
-  private readonly storagePath = path.join(process.cwd(), 'data', 'accounts.json');
+  private readonly rootDir = path.resolve(__dirname, '..', '..');
+  private readonly storagePath = path.join(this.rootDir, 'data', 'accounts.json');
 
   // Unverified placeholder used only when no accounts.json exists yet — never fabricates a real email or Pro plan.
   private readonly defaultUnverifiedPrimary: PoolAccount = {
@@ -207,7 +208,7 @@ export class AccountsService {
     lastActive: 'Never',
     isPrimary: true,
     debugPort: 9223,
-    profileDir: path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary')
+    profileDir: path.resolve(this.rootDir, 'data', 'chrome-profiles', 'acc_primary')
   };
 
   /**
@@ -247,7 +248,7 @@ export class AccountsService {
           existing = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
         } catch (_) {}
 
-        const profilesRoot = path.resolve(process.cwd(), 'data', 'chrome-profiles');
+        const profilesRoot = path.resolve(this.rootDir, 'data', 'chrome-profiles');
         const { accounts: normalized, changed } = normalizePoolAccounts(existing, profilesRoot);
         if (changed) {
           fs.writeFileSync(this.storagePath, JSON.stringify(normalized, null, 2), 'utf8');
@@ -359,7 +360,7 @@ export class AccountsService {
       let candidatePort = Math.max(9225, ...Array.from(usedPorts)) + 1;
       while (usedPorts.has(candidatePort)) candidatePort++;
       targetPort = candidatePort;
-      const profilesRoot = path.resolve(process.cwd(), 'data', 'chrome-profiles');
+      const profilesRoot = path.resolve(this.rootDir, 'data', 'chrome-profiles');
       let candidateProfile = path.resolve(profilesRoot, newId);
       let suffix = 1;
       while (usedProfiles.has(normalizeProfilePathKey(candidateProfile))) {
@@ -371,7 +372,7 @@ export class AccountsService {
       // Preserve Gemini multi-account workflow on primary Chrome (:9223) with /u/N tab index
       targetPort = primaryAcc?.debugPort || 9223;
       profileDir =
-        primaryAcc?.profileDir || path.resolve(process.cwd(), 'data', 'chrome-profiles', 'acc_primary');
+        primaryAcc?.profileDir || path.resolve(this.rootDir, 'data', 'chrome-profiles', 'acc_primary');
       sharedChrome = true;
     }
 
