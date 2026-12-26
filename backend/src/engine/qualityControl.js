@@ -109,12 +109,16 @@ function autoRepairCuesForExport(cues, options = {}) {
       const prevSrc = normalizeForDup(prev.text);
       const curSrc = normalizeForDup(cue.text);
       const gapMs = cue.startMs - prev.endMs;
-      if (
-        curKm &&
-        curKm === prevKm &&
-        (!curSrc || curSrc === prevSrc) &&
-        gapMs <= 1800
-      ) {
+      const prevDur = prev.endMs - prev.startMs;
+      const isExactDup = Boolean(curKm && curKm === prevKm && (!curSrc || curSrc === prevSrc) && gapMs <= 1800);
+      const isTruncatedPrefixDup = Boolean(
+        prevSrc.length >= 3 &&
+        curSrc.length > prevSrc.length &&
+        curSrc.startsWith(prevSrc) &&
+        gapMs <= 900 &&
+        prevDur <= 1500
+      );
+      if (isExactDup || isTruncatedPrefixDup) {
         const hasWorkflowRef =
           hasProtectedWorkflowReferences(prev, protectedIdsSet) ||
           hasProtectedWorkflowReferences(cue, protectedIdsSet);
@@ -132,6 +136,14 @@ function autoRepairCuesForExport(cues, options = {}) {
         }
 
         // Safe merge of raw unreviewed duplicates: preserve explicit ID lineage and mapping
+        if (isTruncatedPrefixDup) {
+          // Keep the complete line's text and translation; drop early short flicker start time when clearly separated
+          if (prevDur <= 450 && gapMs > 300) {
+            prev.startMs = cue.startMs;
+          }
+          prev.text = cue.text;
+          if (cue.translatedText) prev.translatedText = cue.translatedText;
+        }
         prev.endMs = Math.max(prev.endMs, cue.endMs);
         const existingMerged = Array.isArray(prev.mergedFromIds) ? prev.mergedFromIds : [prev.subtitleId];
         const incomingMerged = Array.isArray(cue.mergedFromIds) ? cue.mergedFromIds : [cue.subtitleId];

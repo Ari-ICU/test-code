@@ -603,19 +603,40 @@ async function extractHardsubTimeline(mediaPath, durationHintSec = 0, sourceLang
         const prev = ocrSegments[ocrSegments.length - 1];
         const prevNorm = prev ? normalizeCmp(prev.text) : '';
         const sim = prev ? (norm === prevNorm ? 1 : lcsSimilarity(prev.text, text)) : 0;
+        const gapMs = prev ? seg.startMs - prev.endMs : Infinity;
+        const prevDur = prev ? prev.endMs - prev.startMs : 0;
         const mergedDur = prev ? seg.endMs - prev.startMs : 0;
+        const isPrefixOrSuffix =
+          prev &&
+          norm.length >= 3 &&
+          prevNorm.length >= 3 &&
+          (norm.startsWith(prevNorm) || prevNorm.startsWith(norm));
         const isShortOverlapFlicker =
           prev &&
-          seg.startMs - prev.endMs <= 125 &&
+          gapMs <= 125 &&
           norm.length === 2 &&
           prevNorm.length === 2 &&
           sim >= 0.5 &&
           mergedDur <= 2200;
+        const isPreFadeTruncatedPrefix =
+          prev &&
+          prevNorm.length >= 3 &&
+          norm.length > prevNorm.length &&
+          norm.startsWith(prevNorm) &&
+          prevDur <= 650 &&
+          gapMs <= 900 &&
+          mergedDur <= 5500;
         if (
           prev &&
-          seg.startMs - prev.endMs <= 360 &&
-          (norm === prevNorm || isShortOverlapFlicker || (sim >= 0.55 && (mergedDur <= 5500 || sim >= 0.85)))
+          (isPreFadeTruncatedPrefix ||
+            (gapMs <= 750 && (norm === prevNorm || isPrefixOrSuffix) && mergedDur <= 5500) ||
+            (gapMs <= 360 && (isShortOverlapFlicker || (sim >= 0.55 && (mergedDur <= 5500 || sim >= 0.85)))))
         ) {
+          // If the earlier fragment was a tiny pre-fade flicker well before the full subtitle,
+          // keep the full subtitle's true start time instead of stretching it early.
+          if (isPreFadeTruncatedPrefix && prevDur <= 400 && gapMs > 300) {
+            prev.startMs = Math.max(0, seg.startMs - 60);
+          }
           prev.endMs = seg.endMs;
           if (text.length > prev.text.length) prev.text = text;
         } else {

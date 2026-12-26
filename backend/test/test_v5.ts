@@ -406,3 +406,16 @@ test('Translation rules explicitly prohibit literal meaning-translation of chara
   assert.match(text,/清水/);
   assert.match(text,/ឈីងស៊ួយ/);
 });
+
+test('autoRepairCuesForExport merges truncated OCR prefix duplicates and adopts accurate timing',()=>{
+  const {autoRepairCuesForExport}=require('../src/engine/qualityControl');
+  const res=autoRepairCuesForExport([
+    {index:202,subtitleId:202,startMs:749090,endMs:749340,text:'如今有了',translatedText:'ឥឡូវមាន...'},
+    {index:203,subtitleId:203,startMs:750000,endMs:751000,text:'如今有了身孕',translatedText:'ឥឡូវមានផ្ទៃពោះហើយ'}
+  ],'km',{allowDuplicateMerge:true});
+  assert.equal(res.cues.length,1);
+  assert.equal(res.cues[0].text,'如今有了身孕');
+  assert.equal(res.cues[0].translatedText,'ឥឡូវមានផ្ទៃពោះហើយ');
+  assert.equal(res.cues[0].startMs,750000);
+  assert.equal(res.cues[0].endMs,751000);
+});
