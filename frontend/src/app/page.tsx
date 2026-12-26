@@ -11,6 +11,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getWebSocketUrl } from '@/services/apiClient';
 import { SeriesLibrary } from '@/components/studio/SeriesLibrary';
+import { BatchQueueModal } from '@/components/studio/BatchQueueModal';
 import { apiRequest, ApiError, browserService, jobsService, workforceService } from '@/services';
 import {
   Film,
@@ -2167,6 +2168,13 @@ export default function DashboardPage() {
           )}
 
           <SeriesLibrary selection={selection} select={setSelection} currentId={currentJob?.id} openJob={openSaved}/>
+          <BatchQueueModal
+            seriesId={currentJob?.seriesId || selection.seriesId}
+            targetLanguage={targetLanguage}
+            translationStyle={translationStyle}
+            movieContext={movieContext}
+            openJob={openSaved}
+          />
           {studioAlerts.supported && (
             <button
               type="button"
