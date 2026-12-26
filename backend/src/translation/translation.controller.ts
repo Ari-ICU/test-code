@@ -717,6 +717,7 @@ export class TranslationController {
       questionCardText?: string;
       videoSyncMode?: 'smart' | 'slowmo' | 'loop';
       voiceGender?: 'male' | 'female';
+      narratorStyle?: string;
       voiceEngine?: 'edge' | 'voxcpm';
       bgmPath?: string;
       bgmVolume?: number;
@@ -756,6 +757,7 @@ export class TranslationController {
       novelTitle?: string;
       chapterLabel?: string;
       voiceGender?: 'male' | 'female';
+      narratorStyle?: string;
       voiceEngine?: 'edge' | 'voxcpm';
       partCount?: number;
       outputDir?: string;

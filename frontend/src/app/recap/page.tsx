@@ -117,6 +117,7 @@ export default function RecapStudioPage() {
   // Export options
   const [aspect, setAspect] = useState<'16:9' | '9:16'>('16:9');
   const [videoLayoutStyle, setVideoLayoutStyle] = useState<'clean_black' | 'reel_overlay'>('clean_black');
+  const [narratorStyle, setNarratorStyle] = useState('composed');
   const [voiceGender, setVoiceGender] = useState<'male' | 'female'>('male');
   const [voiceEngine, setVoiceEngine] = useState<'edge' | 'voxcpm'>('edge');
   const [videoSyncMode, setVideoSyncMode] = useState<'smart' | 'slowmo' | 'loop'>('smart');
@@ -128,6 +129,7 @@ export default function RecapStudioPage() {
     profiles: []
   });
   const [newVoiceLabel, setNewVoiceLabel] = useState('');
+  const [voiceReferenceText, setVoiceReferenceText] = useState('');
   const [uploadingVoice, setUploadingVoice] = useState(false);
   const [switchingVoiceId, setSwitchingVoiceId] = useState<string | null>(null);
 
@@ -150,7 +152,7 @@ export default function RecapStudioPage() {
             activeProfileId: res.activeProfileId || null,
             profiles: Array.isArray(res.profiles) ? res.profiles : []
           });
-          if (res.configured) setVoiceEngine('voxcpm');
+          if (res.voxcpmAvailable) setVoiceEngine('voxcpm');
         }
       })
       .catch(() => {});
@@ -168,6 +170,7 @@ export default function RecapStudioPage() {
     try {
       const qs = new URLSearchParams({ fileName: file.name });
       if (newVoiceLabel.trim()) qs.set('label', newVoiceLabel.trim());
+      if (voiceReferenceText.trim()) qs.set('refText', voiceReferenceText.trim());
       const res = await fetch(`/api/jobs/novel-upload-voice?${qs.toString()}`, {
         method: 'POST',
         credentials: 'include',
@@ -191,7 +194,11 @@ export default function RecapStudioPage() {
         profiles: Array.isArray(data.profiles) ? data.profiles : []
       });
       setNewVoiceLabel('');
-      if (data.configured) setVoiceEngine('voxcpm');
+      setVoiceReferenceText('');
+      if (data.configured) {
+        setVoiceEngine('voxcpm');
+        setNarratorStyle('custom');
+      }
     } catch (err: any) {
       setError(err?.message || 'Could not upload narrator voice sample');
     } finally {
@@ -216,6 +223,7 @@ export default function RecapStudioPage() {
           profiles: Array.isArray(data.profiles) ? data.profiles : narratorVoice.profiles
         });
         setVoiceEngine('voxcpm');
+        setNarratorStyle('custom');
       }
     } catch (err: any) {
       setError(err?.message || 'Could not switch narrator voice');
@@ -385,10 +393,12 @@ export default function RecapStudioPage() {
         text: text.trim().slice(0, 1800),
         lang: 'km',
         gender: voiceGender,
+        narratorStyle,
         engine: voiceEngine
       });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      if (voiceEngine === 'voxcpm') audio.playbackRate = 0.9;
       audioRef.current = audio;
       audio.onended = () => {
         URL.revokeObjectURL(url);
@@ -468,6 +478,7 @@ export default function RecapStudioPage() {
           novelTitle: result.novelTitle,
           chapterLabel: result.chapterLabel,
           voiceGender,
+          narratorStyle,
           voiceEngine,
           partCount
         }
@@ -503,6 +514,7 @@ export default function RecapStudioPage() {
           videoLayoutStyle,
           videoSyncMode,
           voiceGender,
+          narratorStyle,
           voiceEngine,
           bgmPath: bgmPath || undefined,
           bgmVolume: bgmPath ? bgmVolume : undefined,
@@ -882,6 +894,17 @@ export default function RecapStudioPage() {
                 Add Voice
               </button>
             </div>
+            <label className="block space-y-1 text-[11px] text-zinc-300">
+              <span>Voice sample transcript (optional)</span>
+              <input
+                type="text"
+                value={voiceReferenceText}
+                onChange={(e) => setVoiceReferenceText(e.target.value)}
+                maxLength={500}
+                className="w-full rounded-lg border border-[#263040] bg-[#0c1017] px-2.5 py-1.5 font-khmer text-zinc-100"
+              />
+              <span className="block text-zinc-400">Use a clear 10–12 second recording. Enter the words spoken in that recording.</span>
+            </label>
           </section>
 
           {/* Collapsible Advanced Options */}
@@ -1258,11 +1281,27 @@ export default function RecapStudioPage() {
                           value={voiceGender}
                           onChange={(val) => setVoiceGender(val as 'male' | 'female')}
                           options={[
-                            { value: 'male', label: 'Male Voice' },
-                            { value: 'female', label: 'Female Voice' }
+                            { value: 'male', label: voiceEngine === 'edge' ? 'Piseth · ប្រុស' : 'ប្រុស' },
+                            { value: 'female', label: voiceEngine === 'edge' ? 'Sreymom · ស្រី' : 'ស្រី' }
                           ]}
                         />
                       </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[10.5px] text-zinc-400 block">របៀបសម្រាយ</span>
+                      <Dropdown
+                        size="sm"
+                        ariaLabel="Narration style"
+                        value={narratorStyle}
+                        onChange={setNarratorStyle}
+                        options={[
+                          { value: 'warm', label: 'ទន់ភ្លន់' },
+                          { value: 'lively', label: 'រស់រវើក' },
+                          { value: 'composed', label: 'ស្ងប់ ម៉ឺងម៉ាត់' },
+                          ...(narratorVoice.configured ? [{ value: 'custom', label: 'សំឡេងដែលបានបញ្ចូល' }] : [])
+                        ]}
+                      />
                     </div>
 
                     {/* Optional BGM Auto-Ducking */}

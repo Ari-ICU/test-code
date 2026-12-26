@@ -192,10 +192,11 @@ function splitKhmerNarrationSentences(text, maxLen = 85) {
 /**
  * Decode an MP3 buffer into 24kHz mono signed 16-bit PCM via FFmpeg.
  */
-function decodeAudioToPcm24k(mp3Buf) {
+function decodeAudioToPcm24k(mp3Buf, tempo) {
+  const tempoFilter = tempo === 1 ? [] : ['-af', `atempo=${tempo}`];
   return execFileSync(
     'ffmpeg',
-    ['-v', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', '24000', '-f', 's16le', 'pipe:1'],
+    ['-v', 'error', '-i', 'pipe:0', '-vn', ...tempoFilter, '-ac', '1', '-ar', '24000', '-f', 's16le', 'pipe:1'],
     { input: mp3Buf, maxBuffer: 50 * 1024 * 1024 }
   );
 }
@@ -236,7 +237,7 @@ function formatMsToMmSs(ms) {
 /**
  * Synthesize sequential Khmer narration audio + exact sample-accurate subtitle & chapter timestamps.
  */
-async function buildTimedNarrationTrack(narrationScript, synthesizeTts, outWavPath, onProgress = () => {}) {
+async function buildTimedNarrationTrack(narrationScript, synthesizeTts, outWavPath, onProgress = () => {}, tempo = 1) {
   const items = [];
   const segList = Array.isArray(narrationScript) ? narrationScript : [];
   for (let segIdx = 0; segIdx < segList.length; segIdx++) {
@@ -269,7 +270,7 @@ async function buildTimedNarrationTrack(narrationScript, synthesizeTts, outWavPa
       `Synthesizing Khmer narration (${i + 1}/${items.length})...`
     );
     const mp3Buf = await synthesizeTts(text);
-    const pcm = decodeAudioToPcm24k(mp3Buf);
+    const pcm = decodeAudioToPcm24k(mp3Buf, tempo);
     const pcmSamples = Math.floor(pcm.length / 2);
     const startMs = Math.round((totalSamples / sampleRate) * 1000);
     totalSamples += pcmSamples;
@@ -385,7 +386,8 @@ async function renderSingleNovelPart(previewVideoPath, narrationScript, outputPa
       narrationScript,
       options.synthesizeTts,
       wavPath,
-      onProgress
+      onProgress,
+      options.narrationTempo
     );
 
     // 2. Extend / pace the short Preview video to match totalDurationSec cleanly
@@ -606,7 +608,8 @@ async function renderSingleNovelAudioPart(narrationScript, outputPath, options =
       narrationScript,
       options.synthesizeTts,
       wavPath,
-      onProgress
+      onProgress,
+      options.narrationTempo
     );
 
     onProgress(78, 'Encoding Khmer narration MP3...');

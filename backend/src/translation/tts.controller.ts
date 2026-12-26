@@ -13,6 +13,7 @@ export interface TtsSynthesisRequestBody {
   presence?: number | string;
   energy?: number | string;
   engine?: string;
+  narratorStyle?: string;
 }
 
 const MAX_TTS_TEXT_LENGTH = 2000;
@@ -68,6 +69,7 @@ export class TtsController {
         jobId: safeJobId,
         cueIndex,
         engine: params.engine === 'voxcpm' ? 'voxcpm' : 'edge',
+        narratorStyle: params.narratorStyle,
         profileOverride: hasOverride
           ? {
               gender: params.gender === 'female' ? 'female' : 'male',

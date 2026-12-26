@@ -1776,6 +1776,30 @@ export class TranslationService {
     throw lastErr || new Error('Failed to fetch TTS audio segment');
   }
 
+  private getNarratorStyle(style?: string) {
+    switch (style) {
+      case 'warm':
+        return {
+          instruction: 'Warm Cambodian Donghua storytelling with gentle resonance, expressive phrasing, clear Khmer pronunciation, and unhurried pauses',
+          warmthDb: 1.2
+        };
+      case 'lively':
+        return {
+          instruction: 'Lively Cambodian Donghua storytelling with bright inflection, crisp Khmer pronunciation, and measured pacing with clear pauses',
+          presenceDb: 2.2,
+          energyRatio: 1.06
+        };
+      case 'composed':
+        return {
+          instruction: 'Composed Cambodian historical epic storytelling in a lower register, with controlled authority, subtle tension, clear Khmer pronunciation, and deliberate pauses',
+          emotion: 'serious',
+          warmthDb: 1.0
+        };
+      default:
+        return {};
+    }
+  }
+
   async synthesizeTtsAudio(
     rawText: string,
     lang = 'km',
@@ -1786,10 +1810,13 @@ export class TranslationService {
       profileOverride?: any;
       engine?: 'edge' | 'voxcpm';
       useNarratorVoice?: boolean;
+      narratorStyle?: string;
     }
   ): Promise<Buffer> {
     const clean = this.cleanTtsText(rawText);
     if (!clean) throw new Error('Empty text for TTS');
+
+    const narratorStyle = this.getNarratorStyle(cloneOpts?.narratorStyle);
 
     // Local VoxCPM2 (MLX 8-bit) engine: studio 48kHz Khmer voice design or zero-shot narrator voice cloning
     if (cloneOpts?.engine === 'voxcpm') {
@@ -1797,11 +1824,22 @@ export class TranslationService {
         cloneOpts?.profileOverride?.gender === 'female' || cloneOpts?.cue?.voiceProfile?.gender === 'female'
           ? 'female'
           : 'male';
-      const vEmotion = cloneOpts?.profileOverride?.emotion || cloneOpts?.cue?.voiceProfile?.emotion || cloneOpts?.cue?.emotion || 'neutral';
+      const vEmotion = narratorStyle.emotion || cloneOpts?.profileOverride?.emotion || cloneOpts?.cue?.voiceProfile?.emotion || cloneOpts?.cue?.emotion || 'neutral';
       const vLabel = cloneOpts?.cue?.voiceProfile?.label || '';
-      const narratorInfo = cloneOpts?.useNarratorVoice === false ? { configured: false } : getNarratorVoiceInfo();
-      const refTag = narratorInfo.configured ? `ref_${narratorInfo.mtimeMs}` : 'design';
-      const vKey = crypto.createHash('sha1').update(`voxcpm2_v3:${refTag}:${vGender}:${vLabel}:${vEmotion}:${clean}`).digest('hex');
+      const useComposedReference = cloneOpts.useNarratorVoice !== false &&
+        cloneOpts.narratorStyle === 'composed' && vGender === 'male';
+      const narratorInfo = cloneOpts.useNarratorVoice === false || useComposedReference
+        ? { configured: false }
+        : getNarratorVoiceInfo();
+      const refAudio = narratorInfo.configured
+        ? narratorInfo.path
+        : useComposedReference
+          ? path.join(this.rootDir, 'backend', 'assets', 'composed-narrator.wav')
+          : undefined;
+      const refTag = narratorInfo.configured
+        ? `ref_${narratorInfo.mtimeMs}`
+        : useComposedReference ? 'composed_reference_v1' : 'design';
+      const vKey = crypto.createHash('sha1').update(`voxcpm2_v3:${refTag}:${vGender}:${vLabel}:${vEmotion}:${narratorStyle.instruction || ''}:${clean}`).digest('hex');
       const vMem = this.ttsMemCache.get(vKey);
       if (vMem) return vMem;
       const vDisk = path.join(this.ttsCacheDir, `${vKey}.mp3`);
@@ -1816,8 +1854,11 @@ export class TranslationService {
         try {
           const buf: Buffer = await synthesizeVoxcpm(clean, vGender, {
             emotion: vEmotion,
+            instruct: narratorStyle.instruction
+              ? `A ${vGender} narrator. ${narratorStyle.instruction}`
+              : undefined,
             profile: cloneOpts?.cue?.voiceProfile,
-            refAudio: narratorInfo.configured ? narratorInfo.path : undefined,
+            refAudio,
             refText: narratorInfo.configured ? narratorInfo.refText : undefined
           });
           if (buf && buf.length > 128) {
@@ -1848,7 +1889,9 @@ export class TranslationService {
       presenceDb: 1.5,
       energyRatio: 1.0
     };
-    const ov = cloneOpts?.profileOverride;
+    const ov = narratorStyle.instruction
+      ? { ...cloneOpts?.profileOverride, ...narratorStyle }
+      : cloneOpts?.profileOverride;
     const profile = ov
       ? {
           ...baseProf,
@@ -2858,7 +2901,7 @@ export class TranslationService {
         ? 'Write a punchy, high-retention 1-2 minute Cambodian Facebook Reels / TikTok storytelling script ("សម្រាយរឿងខ្លី") with an explosive 3-second opening hook and cliffhanger ending using natural spoken Cambodian.'
         : style === 'breakdown'
         ? 'Write a detailed Cambodian Donghua lore, character power-level, cultivation realm, and secret-technique breakdown matching this exact arc in natural spoken Khmer.'
-        : 'Write a complete, vivid, emotional 5-8 minute Cambodian Donghua storytelling narration script ("សម្រាយរឿងពេញភាគ") divided into clear spoken scenes ready for Khmer voiceover.';
+        : 'Write a complete, vivid, emotional 5-8 minute Cambodian Donghua storytelling narration script ("សម្រាយរឿងពេញភាគ") with 6–8 distinct spoken scenes ready for Khmer voiceover. Aim for 4,400 Khmer characters of narrationScript text (3,450–5,500). Develop each scene through its setup, character decisions, and consequences using source-backed details. Keep the draft shorter if the available sources cannot support that length.';
 
     const mappingRule =
       contentType === 'preview'
@@ -2970,49 +3013,80 @@ export class TranslationService {
       }
     }
 
-    const cleaned = String(raw || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
-    const sIdx = cleaned.indexOf('{');
-    const eIdx = cleaned.lastIndexOf('}');
-    if (sIdx !== -1 && eIdx > sIdx) {
+    const cleanResponse = (response: string) =>
+      String(response || '').replace(/```(?:json)?/gi, '').trim();
+    const parseResponse = (response: string) => {
+      const cleaned = cleanResponse(response);
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start < 0 || end <= start) return null;
       try {
-        const parsed = JSON.parse(cleaned.slice(sIdx, eIdx + 1));
-        return {
-          ok: true,
-          novelTitle: parsed.novelTitle || params.novelTitle,
-          chapterLabel: parsed.chapterLabel || params.chapter || 'ភាគថ្មី',
-          novelChapterRange: cleanTranslatedSubtitleText(parsed.novelChapterRange || '', 'km'),
-          hookTitle: cleanTranslatedSubtitleText(parsed.hookTitle || '', 'km') || params.novelTitle,
-          questionCard: useQaOpening
-            ? {
-                author: String(parsed?.questionCard?.author || 'អ្នកគាំទ្រ').trim(),
-                text:
-                  params.viewerQuestion?.trim() ||
-                  cleanTranslatedSubtitleText(parsed?.questionCard?.text || '', 'km')
-              }
-            : undefined,
-          summary: cleanTranslatedSubtitleText(parsed.summary || '', 'km'),
-          narrationScript: Array.isArray(parsed.narrationScript)
-            ? this.enrichNarrationTimestamps(parsed.narrationScript)
-            : [],
-          keyEvents: Array.isArray(parsed.keyEvents)
-            ? parsed.keyEvents.map((e: any) => cleanTranslatedSubtitleText(String(e || ''), 'km')).filter(Boolean)
-            : [],
-          characters: Array.isArray(parsed.characters)
-            ? parsed.characters.map((c: any) => ({
-                sourceName: String(c?.sourceName || '').trim(),
-                khmerName: cleanTranslatedSubtitleText(c?.khmerName || '', 'km'),
-                realmOrRole: cleanTranslatedSubtitleText(c?.realmOrRole || '', 'km')
-              }))
-            : [],
-          nextPreviewTease: cleanTranslatedSubtitleText(parsed.nextPreviewTease || '', 'km'),
-          reelCaption: cleanTranslatedSubtitleText(parsed.reelCaption || '', 'km'),
-          sources: autoFetched?.sources || []
-        };
-      } catch (_) {}
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    };
+    const narrationLength = (draft: any) =>
+      Array.isArray(draft?.narrationScript)
+        ? draft.narrationScript.reduce((length: number, scene: any) =>
+            length + (typeof scene?.text === 'string' ? scene.text.trim().length : 0), 0)
+        : 0;
+
+    let parsed = parseResponse(raw);
+    const initialLength = narrationLength(parsed);
+    if (style === 'full' && (initialLength < 3450 || initialLength > 5500)) {
+      try {
+        const revised = parseResponse(await poolRouter.enqueuePrompt(
+          `${prompt}\nThe previous draft had ${initialLength} characters of structured narration. Return the complete JSON with 3,450–5,500 spoken characters when the available sources support it.`,
+          promptOpts
+        ));
+        const revisedLength = narrationLength(revised);
+        const distanceFromTarget = (length: number) => Math.max(3450 - length, length - 5500, 0);
+        if (revisedLength > 0 && distanceFromTarget(revisedLength) < distanceFromTarget(initialLength)) {
+          parsed = revised;
+        }
+      } catch {
+        this.wsHub.addLog('gemini', 'warn', 'Could not revise recap length. Using the original response.');
+      }
+    }
+
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return {
+        ok: true,
+        novelTitle: parsed.novelTitle || params.novelTitle,
+        chapterLabel: parsed.chapterLabel || params.chapter || 'ភាគថ្មី',
+        novelChapterRange: cleanTranslatedSubtitleText(parsed.novelChapterRange || '', 'km'),
+        hookTitle: cleanTranslatedSubtitleText(parsed.hookTitle || '', 'km') || params.novelTitle,
+        questionCard: useQaOpening
+          ? {
+              author: String(parsed?.questionCard?.author || 'អ្នកគាំទ្រ').trim(),
+              text:
+                params.viewerQuestion?.trim() ||
+                cleanTranslatedSubtitleText(parsed?.questionCard?.text || '', 'km')
+            }
+          : undefined,
+        summary: cleanTranslatedSubtitleText(parsed.summary || '', 'km'),
+        narrationScript: Array.isArray(parsed.narrationScript)
+          ? this.enrichNarrationTimestamps(parsed.narrationScript)
+          : [],
+        keyEvents: Array.isArray(parsed.keyEvents)
+          ? parsed.keyEvents.map((e: any) => cleanTranslatedSubtitleText(String(e || ''), 'km')).filter(Boolean)
+          : [],
+        characters: Array.isArray(parsed.characters)
+          ? parsed.characters.map((c: any) => ({
+              sourceName: String(c?.sourceName || '').trim(),
+              khmerName: cleanTranslatedSubtitleText(c?.khmerName || '', 'km'),
+              realmOrRole: cleanTranslatedSubtitleText(c?.realmOrRole || '', 'km')
+            }))
+          : [],
+        nextPreviewTease: cleanTranslatedSubtitleText(parsed.nextPreviewTease || '', 'km'),
+        reelCaption: cleanTranslatedSubtitleText(parsed.reelCaption || '', 'km'),
+        sources: autoFetched?.sources || []
+      };
     }
 
     // Fallback if model returned plain Khmer text instead of JSON
-    const plain = cleanTranslatedSubtitleText(cleaned, 'km');
+    const plain = cleanTranslatedSubtitleText(cleanResponse(raw), 'km');
     return {
       ok: true,
       novelTitle: params.novelTitle,
@@ -3044,6 +3118,7 @@ export class TranslationService {
     questionCardText?: string;
     videoSyncMode?: 'smart' | 'slowmo' | 'loop';
     voiceGender?: 'male' | 'female';
+    narratorStyle?: string;
     voiceEngine?: 'edge' | 'voxcpm';
     bgmPath?: string;
     bgmVolume?: number;
@@ -3108,9 +3183,11 @@ export class TranslationService {
       badge: params.badge || `សម្រាយរឿង • ${params.chapterLabel || 'ភាគថ្មី'}`,
       subtitle: params.subtitle || (params.novelTitle || '').toUpperCase(),
       cta: params.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!',
+      narrationTempo: params.voiceEngine === 'voxcpm' ? 0.9 : 1,
       synthesizeTts: (text: string) =>
         this.synthesizeTtsAudio(text, 'km', {
           engine: params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge',
+          narratorStyle: params.narratorStyle,
           profileOverride: {
             gender,
             f0Hz: gender === 'female' ? 218 : 126
@@ -3178,6 +3255,7 @@ export class TranslationService {
     novelTitle?: string;
     chapterLabel?: string;
     voiceGender?: 'male' | 'female';
+    narratorStyle?: string;
     voiceEngine?: 'edge' | 'voxcpm';
     partCount?: number;
     outputDir?: string;
@@ -3202,9 +3280,11 @@ export class TranslationService {
 
     const res = await exportNovelRecapAudio(params.narrationScript, outFilePath, {
       partCount: params.partCount,
+      narrationTempo: params.voiceEngine === 'voxcpm' ? 0.9 : 1,
       synthesizeTts: (text: string) =>
         this.synthesizeTtsAudio(text, 'km', {
           engine: params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge',
+          narratorStyle: params.narratorStyle,
           profileOverride: {
             gender,
             f0Hz: gender === 'female' ? 218 : 126

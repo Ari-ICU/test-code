@@ -111,6 +111,7 @@ export const jobsService = {
     cueIndex?: number;
     gender?: 'male' | 'female';
     engine?: 'edge' | 'voxcpm';
+    narratorStyle?: string;
   }): Promise<Blob> {
     const res = await fetch('/api/tts', {
       method: 'POST',
