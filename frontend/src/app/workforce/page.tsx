@@ -293,107 +293,111 @@ export default function WorkforcePage() {
   }, [reviewer, allDiscoveredModels]);
 
   return (
-    <div className="min-h-screen bg-[#0b0d11] text-zinc-100 flex flex-col font-sans">
+    <div className="min-h-screen bg-[#090b10] bg-[radial-gradient(ellipse_at_top,_rgba(20,184,166,0.07),_transparent_55%)] text-zinc-100 flex flex-col font-sans">
       {/* Studio Top Bar */}
-      <header className="min-h-14 flex-wrap py-2 px-4 border-b border-[#232732] bg-[#12141a] flex items-center justify-between gap-3 sticky top-0 z-30">
-        <div className="flex items-center gap-3 min-w-0">
-          <Link href="/" className="flex items-center gap-2 flex-shrink-0">
-            <img src="/logo.svg" alt="Khmer Studio" className="w-6 h-6 rounded" />
+      <header className="min-h-14 flex-wrap py-2.5 px-5 border-b border-white/[0.06] bg-[#0d1017]/85 backdrop-blur-xl flex items-center justify-between gap-3 sticky top-0 z-30">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <Link href="/" className="flex items-center gap-2.5 flex-shrink-0 group">
+            <img src="/logo.svg" alt="Khmer Studio" className="w-6 h-6 rounded-md ring-1 ring-white/10 group-hover:ring-teal-400/50 transition-all" />
             <span className="text-[13px] font-semibold tracking-tight text-zinc-100 hidden sm:inline">
               Khmer Studio
             </span>
           </Link>
 
-          <div className="h-4 w-px bg-[#2a2e37]" />
+          <div className="h-4 w-px bg-white/10" />
 
           <nav className="flex flex-wrap items-center gap-1 text-xs">
             <Link
               href="/"
-              className="px-2.5 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+              className="px-3 py-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] transition-colors"
             >
               Workspace
             </Link>
             <Link
               href="/recap"
-              className="px-2.5 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+              className="px-3 py-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] transition-colors"
             >
               Recap
             </Link>
-            <span className="px-2.5 py-1.5 rounded-md bg-teal-400/10 text-teal-300 font-medium inline-flex items-center gap-1.5">
-              <Bot className="w-3.5 h-3.5" />
+            <span className="px-3 py-1.5 rounded-lg bg-teal-400/15 text-teal-200 ring-1 ring-inset ring-teal-400/25 font-medium inline-flex items-center gap-1.5">
+              <Bot className="w-3.5 h-3.5 text-teal-300" />
               AI Workforce
             </span>
             <Link
               href="/accounts"
-              className="px-2.5 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+              className="px-3 py-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] transition-colors"
             >
               Accounts
             </Link>
           </nav>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <span
-            className={`hidden md:inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase px-2.5 py-1 rounded border ${getDetectionStatusClasses(overallStatus)}`}
+            className={`hidden md:inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide px-2.5 py-1 rounded-full border ${getDetectionStatusClasses(overallStatus)}`}
           >
+            <span className={`w-1.5 h-1.5 rounded-full ${overallStatus === 'READY' || overallStatus === 'VERIFIED' ? 'bg-emerald-400 animate-pulse' : overallStatus === 'DETECTING' || overallStatus === 'CONNECTING' ? 'bg-blue-400 animate-pulse' : 'bg-amber-400'}`} />
             {overallStatus}
           </span>
-          <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-zinc-400 bg-[#181b23] border border-[#262b36] px-2.5 py-1 rounded">
-            Discovery:{' '}
-            <span className="font-mono text-zinc-200 uppercase">
-              {snapshot?.modelDiscoverySource || 'none'}
+          {snapshot?.runtime && (
+            <span className="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-zinc-400 bg-white/[0.03] border border-white/[0.07] px-2.5 py-1 rounded-full">
+              {snapshot.runtime.rssMiB} MiB · {snapshot.runtime.queuedJobs} queued
             </span>
-            {snapshot?.lastVerifiedAt && (
-              <span className="text-zinc-500">· {formatShortTime(snapshot.lastVerifiedAt)}</span>
-            )}
-          </span>
-          {snapshot?.runtime && <span className="text-xs text-zinc-400">
-            Backend {snapshot.runtime.rssMiB} MiB · {snapshot.runtime.queuedJobs} queued
-          </span>}
+          )}
           <button
             type="button"
             onClick={handleDiagnosticRefresh}
             disabled={busy || detecting || isRunning}
             title="Diagnostic refresh (automatic detection runs on startup and account changes)"
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-[#1f2229] hover:bg-[#262b36] border border-[#2c3140] text-zinc-200 font-medium text-[11px] disabled:opacity-50 transition-colors"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] text-zinc-200 font-medium text-[11px] disabled:opacity-40 transition-all"
           >
-            <RefreshCw className={`w-3 h-3 ${busy || detecting ? 'animate-spin' : ''}`} />
-            Recheck models
+            <RefreshCw className={`w-3.5 h-3.5 text-teal-300 ${busy || detecting ? 'animate-spin' : ''}`} />
+            Recheck
           </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 py-5 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-5 py-6 space-y-6">
         {/* Top Action & Job Selector Bar */}
-        <section className="rounded-xl bg-[#12141a] border border-[#232732] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold text-zinc-100 flex flex-wrap items-center gap-2">
-              AI Workforce
+        <section className="rounded-2xl bg-gradient-to-r from-[#11151f] via-[#121622] to-[#131420] border border-white/[0.08] shadow-[0_8px_30px_rgba(0,0,0,0.35)] px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-lg font-semibold tracking-tight text-white">
+                AI Workforce
+              </h1>
               {jobState?.approvalStatus && (
-                <span className="text-[11px] px-2 py-0.5 rounded bg-[#1b1f29] border border-[#2a2e37] text-zinc-300 capitalize font-normal">
+                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-teal-500/10 border border-teal-400/25 text-teal-200 capitalize font-medium">
                   {jobState.approvalStatus.replace(/_/g, ' ')}
                 </span>
               )}
-            </h1>
-            {!!jobState?.batches?.length && <div className="mt-1 flex items-center gap-2 text-xs text-teal-200" role="status">
-              <progress aria-label="Reviewed batches" className="h-1.5 w-24 accent-teal-400" max={jobState.batches.length} value={completed}/>
-              {completed}/{jobState.batches.length} reviewed
-              {isRunning && completed > 0 && elapsed >= 10000 && remaining > 0 && !jobState.resuming &&
-                <span className="text-zinc-400">· {(completed*60000/elapsed).toFixed(1)} batches/min · about {Math.ceil(remaining*elapsed/completed/60000)} min left</span>}
-            </div>}
-            {!isRunning && jobState?.warnings?.map(w=><p key={w} className="mt-1 text-xs text-amber-300">{w}</p>)}
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Gemini translation, semantic review and final Khmer QA.{' '}
-              <Link className="text-teal-300 hover:underline" href="/accounts#chatgpt">Manage ChatGPT profiles →</Link>
+              {snapshot?.lastVerifiedAt && (
+                <span className="hidden sm:inline text-[11px] text-zinc-500">
+                  Synced {formatShortTime(snapshot.lastVerifiedAt)}
+                </span>
+              )}
+            </div>
+            {!!jobState?.batches?.length && (
+              <div className="flex items-center gap-2.5 text-xs text-teal-200 pt-0.5" role="status">
+                <progress aria-label="Reviewed batches" className="h-1.5 w-28 accent-teal-400 rounded-full overflow-hidden" max={jobState.batches.length} value={completed}/>
+                <span className="font-medium">{completed}/{jobState.batches.length} reviewed</span>
+                {isRunning && completed > 0 && elapsed >= 10000 && remaining > 0 && !jobState.resuming && (
+                  <span className="text-zinc-400">· {(completed*60000/elapsed).toFixed(1)} batches/min · ~{Math.ceil(remaining*elapsed/completed/60000)}m left</span>
+                )}
+              </div>
+            )}
+            {!isRunning && jobState?.warnings?.map(w=><p key={w} className="text-xs text-amber-300">{w}</p>)}
+            <p className="text-xs text-zinc-400">
+              Multi-agent Khmer translation, semantic review &amp; final QA.{' '}
+              <Link className="text-teal-300 hover:text-teal-200 hover:underline transition-colors" href="/accounts#chatgpt">Manage profiles →</Link>
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Dropdown
               size="sm"
               ariaLabel="Select episode job"
-              className="!w-auto min-w-[200px] max-w-full"
+              className="!w-auto min-w-[220px] max-w-full"
               value={selectedJobId}
               onChange={(val) => setSelectedJobId(val)}
               options={
@@ -412,7 +416,7 @@ export default function WorkforcePage() {
                   type="button"
                   onClick={() => handleJobAction('start', { batchSize: 20 })}
                   disabled={!selectedJobId || cuesCount === 0 || busy}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-teal-300 hover:bg-teal-200 text-black font-semibold text-xs disabled:opacity-40 transition-colors"
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-gradient-to-r from-teal-400 to-emerald-400 hover:from-teal-300 hover:to-emerald-300 text-zinc-950 font-semibold text-xs shadow-sm shadow-teal-500/20 disabled:opacity-40 transition-all"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   Run Full Pipeline
@@ -421,7 +425,7 @@ export default function WorkforcePage() {
                   type="button"
                   onClick={() => handleJobAction('review', { batchSize: 20 })}
                   disabled={!selectedJobId || cuesCount === 0 || busy}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#1c202a] hover:bg-[#252a37] border border-[#2d3343] text-zinc-200 font-medium text-xs disabled:opacity-40 transition-colors"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] text-zinc-100 font-medium text-xs disabled:opacity-40 transition-all"
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
                   Review Drafts
@@ -430,17 +434,17 @@ export default function WorkforcePage() {
                   type="button"
                   onClick={() => handleJobAction('retry', {})}
                   disabled={busy || !canResumeReview(jobState)}
-                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-[#1c202a] hover:bg-[#252a37] border border-[#2d3343] text-zinc-300 text-xs disabled:opacity-40 transition-colors"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] text-zinc-300 text-xs disabled:opacity-40 transition-all"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Resume unfinished
+                  Resume
                 </button>
               </>
             ) : (
               <button
                 type="button"
                 onClick={() => handleJobAction('cancel')}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-medium text-xs"
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-medium text-xs transition-all"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 Cancel Run
@@ -450,8 +454,8 @@ export default function WorkforcePage() {
         </section>
 
         {bannerError && (
-          <div className="rounded-lg bg-red-500/10 border border-red-500/35 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-200 flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
             <span>{bannerError}</span>
           </div>
         )}
@@ -475,11 +479,10 @@ export default function WorkforcePage() {
         </section>
 
         {/* Bottom Workspace Grid: Queue & QA (Left) + Automatic Account & Capability Status (Right) */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left 2 cols: Batch Queue, Translation QA, Timing QA, Live Activity */}
-          {/* On desktop the sidebar can stretch this panel. Long lists scroll inside the remaining space. */}
-          <div className="lg:col-span-2 min-w-0 h-[clamp(24rem,75dvh,48rem)] lg:h-auto lg:min-h-[max(28rem,100dvh-6rem)] lg:[contain:size] rounded-xl bg-[#12141a] border border-[#232732] p-4 flex flex-col gap-3">
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[#232732] pb-3 text-xs">
+          <div className="lg:col-span-2 min-w-0 h-[clamp(24rem,75dvh,48rem)] lg:h-auto lg:min-h-[max(28rem,100dvh-6rem)] lg:[contain:size] rounded-2xl bg-[#10131b]/95 border border-white/[0.08] shadow-[0_8px_30px_rgba(0,0,0,0.3)] p-5 flex flex-col gap-4">
+            <div className="inline-flex shrink-0 flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06] text-xs self-start">
               {(
                 [
                   { id: 'queue', label: `Batch Queue (${jobState?.batches?.length || 0})`, icon: Layers },
@@ -503,10 +506,10 @@ export default function WorkforcePage() {
                     type="button"
                     aria-pressed={activeTab === tab.id}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-medium transition-all ${
                       activeTab === tab.id
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-[#181b23] text-zinc-400 hover:text-zinc-200 border border-transparent'
+                        ? 'bg-teal-400/15 text-teal-200 ring-1 ring-inset ring-teal-400/30 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -529,7 +532,7 @@ export default function WorkforcePage() {
                   const activeCnt = statuses.filter(s => ['translating','reviewing','rechecking'].includes(s)).length;
                   return (
                     <>
-                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-[#161922] border border-[#242936] px-3 py-2 text-[11px]">
+                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.025] border border-white/[0.07] px-3.5 py-2.5 text-[11px]">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-emerald-400 font-medium">{approvedCnt} Approved</span>
                           <span className="text-zinc-600">·</span>
@@ -568,12 +571,12 @@ export default function WorkforcePage() {
                           return (
                             <div
                               key={b.batchIndex}
-                              className={`rounded-lg bg-[#161922] border px-3 py-2.5 flex items-start justify-between gap-3 text-xs ${
+                              className={`rounded-xl bg-white/[0.025] hover:bg-white/[0.04] border px-3.5 py-3 flex items-start justify-between gap-3 text-xs transition-colors ${
                                 status === 'failed'
-                                  ? 'border-red-500/35'
+                                  ? 'border-rose-500/35'
                                   : status === 'approved' || status === 'ai_corrected'
                                   ? 'border-emerald-500/25'
-                                  : 'border-[#242936]'
+                                  : 'border-white/[0.07]'
                               }`}
                             >
                               <div className="min-w-0">
@@ -625,7 +628,7 @@ export default function WorkforcePage() {
                 </div>
                 {findings.length ? (
                   findings.map((f) => (
-                    <div key={f.id} className="rounded-lg bg-[#161922] border border-[#242936] p-3 space-y-2 text-xs">
+                    <div key={f.id} className="rounded-xl bg-white/[0.025] border border-white/[0.07] p-3.5 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-amber-300">Cue #{f.subtitleId ?? f.cueIndex + 1}</span>
@@ -664,14 +667,14 @@ export default function WorkforcePage() {
                       <div className="text-zinc-400">{f.message}</div>
                       <p lang="zh" className="text-zinc-300">{f.originalChinese}</p>
                       {f.originalKhmer && f.suggestedKhmer && f.originalKhmer !== f.suggestedKhmer && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                          <div className="rounded bg-[#0d0f15] border border-[#222634] px-2.5 py-1.5">
-                            <span className="text-[10px] text-zinc-500 block mb-0.5">Original Draft</span>
-                            <div className="font-khmer text-zinc-400">{f.originalKhmer}</div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          <div className="rounded-lg bg-[#090b10] border border-white/[0.06] px-3 py-2">
+                            <span className="text-[10px] text-zinc-500 block mb-1">Original Draft</span>
+                            <div className="font-khmer text-sm leading-relaxed text-zinc-400">{f.originalKhmer}</div>
                           </div>
-                          <div className="rounded bg-[#0e1318] border border-emerald-500/25 px-2.5 py-1.5">
-                            <span className="text-[10px] text-emerald-400/80 block mb-0.5">Suggested Correction</span>
-                            <div className="font-khmer text-zinc-100"><ChangedText text={f.suggestedKhmer} draft={f.originalKhmer}/></div>
+                          <div className="rounded-lg bg-emerald-500/[0.05] border border-emerald-500/25 px-3 py-2">
+                            <span className="text-[10px] text-emerald-400/90 block mb-1">Suggested Correction</span>
+                            <div className="font-khmer text-sm leading-relaxed text-zinc-100"><ChangedText text={f.suggestedKhmer} draft={f.originalKhmer}/></div>
                           </div>
                         </div>
                       )}
@@ -775,7 +778,7 @@ export default function WorkforcePage() {
           </div>
 
           {/* Right Col: Automatic Detection Status Panel (Google Account + AI Workforce + Available Models) */}
-          <div className="rounded-xl bg-[#12141a] border border-[#232732] p-4 space-y-4">
+          <div className="rounded-2xl bg-[#10131b]/95 border border-white/[0.08] shadow-[0_8px_30px_rgba(0,0,0,0.3)] p-5 space-y-5">
             <GeminiAccountCard
               account={detection?.account}
               reviewer={reviewer}
@@ -790,7 +793,7 @@ export default function WorkforcePage() {
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 Model assignments
               </h3>
-              <div className="rounded-lg bg-[#161922] border border-[#232734] p-3 space-y-2 text-xs">
+              <div className="rounded-xl bg-white/[0.025] border border-white/[0.07] p-3.5 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-zinc-400">Gemini Translator</span>
                   <span className="font-mono text-emerald-300">
@@ -864,10 +867,10 @@ export default function WorkforcePage() {
                     return (
                       <div
                         key={m.value}
-                        className={`rounded-md border px-3 py-3 flex flex-col gap-2 text-xs ${
+                        className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
                           isLocked
-                            ? 'bg-[#13151c] border-[#222530] opacity-60'
-                            : 'bg-[#161922] border-[#232734]'
+                            ? 'bg-white/[0.015] border-white/[0.05] opacity-55'
+                            : 'bg-white/[0.025] hover:bg-white/[0.04] border-white/[0.07]'
                         }`}
                       >
                         <div className="min-w-0">

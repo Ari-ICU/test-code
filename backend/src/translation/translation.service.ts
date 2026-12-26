@@ -76,8 +76,14 @@ const {
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { autoFetchNovelContext } = require('../engine/novelFetcher');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { exportNovelRecapVideo } = require('../engine/novelVideoExporter');
-const { synthesizeVoxcpm, isVoxcpmAvailable } = require('../engine/voxcpmTts');
+const { exportNovelRecapVideo, exportNovelRecapAudio } = require('../engine/novelVideoExporter');
+const {
+  synthesizeVoxcpm,
+  isVoxcpmAvailable,
+  getNarratorVoiceInfo,
+  saveNarratorVoiceFromFile,
+  clearNarratorVoice
+} = require('../engine/voxcpmTts');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { autoRepairCuesForExport, runFullQualityControl } = require('../engine/qualityControl');
 
@@ -1772,12 +1778,19 @@ export class TranslationService {
   async synthesizeTtsAudio(
     rawText: string,
     lang = 'km',
-    cloneOpts?: { jobId?: string; cueIndex?: number; cue?: any; profileOverride?: any; engine?: 'edge' | 'voxcpm' }
+    cloneOpts?: {
+      jobId?: string;
+      cueIndex?: number;
+      cue?: any;
+      profileOverride?: any;
+      engine?: 'edge' | 'voxcpm';
+      useNarratorVoice?: boolean;
+    }
   ): Promise<Buffer> {
     const clean = this.cleanTtsText(rawText);
     if (!clean) throw new Error('Empty text for TTS');
 
-    // Local VoxCPM2 (MLX 8-bit) engine: studio 48kHz Khmer voice design with character + emotion matching
+    // Local VoxCPM2 (MLX 8-bit) engine: studio 48kHz Khmer voice design or zero-shot narrator voice cloning
     if (cloneOpts?.engine === 'voxcpm') {
       const vGender: 'male' | 'female' =
         cloneOpts?.profileOverride?.gender === 'female' || cloneOpts?.cue?.voiceProfile?.gender === 'female'
@@ -1785,7 +1798,9 @@ export class TranslationService {
           : 'male';
       const vEmotion = cloneOpts?.profileOverride?.emotion || cloneOpts?.cue?.voiceProfile?.emotion || cloneOpts?.cue?.emotion || 'neutral';
       const vLabel = cloneOpts?.cue?.voiceProfile?.label || '';
-      const vKey = crypto.createHash('sha1').update(`voxcpm2_v2:${vGender}:${vLabel}:${vEmotion}:${clean}`).digest('hex');
+      const narratorInfo = cloneOpts?.useNarratorVoice === false ? { configured: false } : getNarratorVoiceInfo();
+      const refTag = narratorInfo.configured ? `ref_${narratorInfo.mtimeMs}` : 'design';
+      const vKey = crypto.createHash('sha1').update(`voxcpm2_v3:${refTag}:${vGender}:${vLabel}:${vEmotion}:${clean}`).digest('hex');
       const vMem = this.ttsMemCache.get(vKey);
       if (vMem) return vMem;
       const vDisk = path.join(this.ttsCacheDir, `${vKey}.mp3`);
@@ -1800,7 +1815,9 @@ export class TranslationService {
         try {
           const buf: Buffer = await synthesizeVoxcpm(clean, vGender, {
             emotion: vEmotion,
-            profile: cloneOpts?.cue?.voiceProfile
+            profile: cloneOpts?.cue?.voiceProfile,
+            refAudio: narratorInfo.configured ? narratorInfo.path : undefined,
+            refText: narratorInfo.configured ? narratorInfo.refText : undefined
           });
           if (buf && buf.length > 128) {
             try {
@@ -2870,9 +2887,13 @@ export class TranslationService {
     const extraNotes = params.rawText?.trim()
       ? `\nUser-provided preview description / chapter text / notes (use this as primary anchor to lock the exact scene):\n${params.rawText.trim().slice(0, 8000)}\n`
       : '';
-    const viewerQBlock = params.viewerQuestion?.trim()
-      ? `\nVIEWER QUESTION TO ANSWER AT THE START (CRITICAL — answer this question directly in Part 1):\n"${params.viewerQuestion.trim()}"\n`
-      : `\nVIEWER QUESTION OPENING STYLE:\n- Generate a realistic, engaging Cambodian viewer comment question in "questionCard" about this exact episode/chapter (like "តើ... អាចប្រយុទ្ធឈ្នះ... ទេ?"), and open Part 1 of narrationScript by greeting viewers and answering that exact question smoothly!\n`;
+    const hasViewerQuestion = Boolean(params.viewerQuestion?.trim());
+    const useQaOpening = hasViewerQuestion || style === 'qa_story';
+    const viewerQBlock = hasViewerQuestion
+      ? `\nVIEWER QUESTION TO ANSWER AT THE START (CRITICAL — answer this exact question directly at the start):\n"${params.viewerQuestion!.trim()}"\n`
+      : style === 'qa_story'
+      ? `\nVIEWER QUESTION OPENING STYLE:\n- Generate a realistic, engaging Cambodian viewer comment question in "questionCard" about this exact episode/chapter (like "តើ... អាចប្រយុទ្ធឈ្នះ... ទេ?"), and open the narration by greeting viewers and answering that exact question smoothly!\n`
+      : `\nDIRECT STORYTELLING OPENING (NO FAKE VIEWER QUESTION):\n- The user did NOT enter a viewer question and wants a pure, direct Donghua episode/preview recap.\n- STRICTLY DO NOT invent any fake viewer comment, fake commenter name, or "មានប្អូនសួរមកថា..." Q&A intro!\n- Set "questionCard" to null, greet viewers briefly (or dive straight into an exciting hook about this episode), and narrate the full story continuously from start to finish.\n`;
 
     let resolvedPreviewPath: string | undefined;
     if (params.previewPath) {
@@ -2905,13 +2926,14 @@ export class TranslationService {
       `  "chapterLabel": "Donghua EP ... / Preview ...",\n` +
       `  "novelChapterRange": "ប្រលោមលោកជំពូក ~XXX–YYY (exact matching novel chapters)",\n` +
       `  "hookTitle": "Catchy viral Khmer hook title (6-12 words)",\n` +
-      `  "questionCard": {\n` +
-      `    "author": "Viewer Name (e.g. Pīī Ñhà)",\n` +
-      `    "text": "Viewer question in natural Khmer matching this episode/chapter"\n` +
-      `  },\n` +
+      `  "questionCard": ${
+        useQaOpening
+          ? `{\n    "author": "Viewer Name",\n    "text": "Viewer question in natural Khmer matching this episode/chapter"\n  }`
+          : 'null'
+      },\n` +
       `  "summary": "2-3 sentence spoken Khmer overview matching the exact Donghua episode/preview from the novel",\n` +
       `  "narrationScript": [\n` +
-      `    { "part": "វគ្គទី ១ · សំណួរអ្នកគាំទ្រ និងដើមចមរឿង", "previewTimestamp": "${hasPreviewVideo ? '00:00–00:10' : ''}", "text": "បាទ សួស្តីបងប្អូនទាំងអស់គ្នា! ... (natural spoken Cambodian narration ready for voiceover)" }\n` +
+      `    { "part": "Full Script", "previewTimestamp": "${hasPreviewVideo ? '00:00–00:10' : ''}", "text": "បាទ សួស្តីបងប្អូនទាំងអស់គ្នា! ... (complete continuous natural spoken Cambodian narration ready for voiceover)" }\n` +
       `  ],\n` +
       `  "keyEvents": ["Important plot point 1 in Khmer", "Important plot point 2 in Khmer"],\n` +
       `  "characters": [\n` +
@@ -2924,15 +2946,28 @@ export class TranslationService {
     const poolRouter = this.browserService.getPoolRouter();
     this.wsHub.addLog('gemini', 'info', `Generating Khmer novel recap: ${params.novelTitle} (${params.chapter || 'Episode'}, ${contentType})...`);
 
-    const raw = await poolRouter.enqueuePrompt(prompt, {
+    const promptOpts = {
       filePath: hasPreviewVideo ? resolvedPreviewPath : undefined,
       model: params.model,
       statusLabel: hasPreviewVideo
         ? `Watching Preview video & writing Khmer សម្រាយរឿង (${params.novelTitle})...`
         : `Matching Donghua -> Novel សម្រាយរឿង (${params.novelTitle} ${params.chapter || ''})...`,
       newChat: true,
-      timeoutMs: 210000
-    });
+      timeoutMs: 180000
+    };
+
+    let raw: string;
+    try {
+      raw = await poolRouter.enqueuePrompt(prompt, promptOpts);
+    } catch (firstErr: any) {
+      const msg = String(firstErr?.message || firstErr || '');
+      if (/timed out|timeout|0 chars|empty|disconnected/i.test(msg)) {
+        this.wsHub.addLog('gemini', 'warn', `Recap generation stalled (${msg.slice(0, 120)}), retrying once on a fresh Gemini chat...`);
+        raw = await poolRouter.enqueuePrompt(prompt, { ...promptOpts, timeoutMs: 210000 });
+      } else {
+        throw firstErr;
+      }
+    }
 
     const cleaned = String(raw || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
     const sIdx = cleaned.indexOf('{');
@@ -2946,12 +2981,14 @@ export class TranslationService {
           chapterLabel: parsed.chapterLabel || params.chapter || 'ភាគថ្មី',
           novelChapterRange: cleanTranslatedSubtitleText(parsed.novelChapterRange || '', 'km'),
           hookTitle: cleanTranslatedSubtitleText(parsed.hookTitle || '', 'km') || params.novelTitle,
-          questionCard: {
-            author: String(parsed?.questionCard?.author || 'អ្នកគាំទ្រ').trim(),
-            text:
-              params.viewerQuestion?.trim() ||
-              cleanTranslatedSubtitleText(parsed?.questionCard?.text || '', 'km')
-          },
+          questionCard: useQaOpening
+            ? {
+                author: String(parsed?.questionCard?.author || 'អ្នកគាំទ្រ').trim(),
+                text:
+                  params.viewerQuestion?.trim() ||
+                  cleanTranslatedSubtitleText(parsed?.questionCard?.text || '', 'km')
+              }
+            : undefined,
           summary: cleanTranslatedSubtitleText(parsed.summary || '', 'km'),
           narrationScript: Array.isArray(parsed.narrationScript)
             ? this.enrichNarrationTimestamps(parsed.narrationScript)
@@ -3065,6 +3102,97 @@ export class TranslationService {
     });
 
     this.wsHub.addLog('ffmpeg', 'success', `សម្រាយរឿង video ready: ${outFilePath}`);
+    const partsWithUrl = Array.isArray(res.parts)
+      ? res.parts.map((p: any) => ({
+          ...p,
+          downloadUrl: isCustom ? undefined : `/outputs/${encodeURIComponent(p.fileName)}`
+        }))
+      : undefined;
+    return {
+      ok: true,
+      fileName: res.fileName,
+      outputPath: res.outputPath,
+      downloadUrl: isCustom ? undefined : `/outputs/${encodeURIComponent(res.fileName)}`,
+      durationSec: res.durationSec,
+      cueCount: res.cueCount,
+      chapters: res.chapters,
+      sizeBytes: res.sizeBytes,
+      ...(partsWithUrl ? { parts: partsWithUrl } : {})
+    };
+  }
+
+  getNarratorVoiceStatus() {
+    const info = getNarratorVoiceInfo();
+    return {
+      ok: true,
+      configured: Boolean(info.configured),
+      voxcpmAvailable: Boolean(info.voxcpmAvailable),
+      fileName: info.fileName,
+      sizeBytes: info.sizeBytes,
+      updatedAt: info.updatedAt
+    };
+  }
+
+  saveNarratorVoice(srcPath: string, originalName?: string, refText?: string) {
+    const info = saveNarratorVoiceFromFile(srcPath, originalName, refText);
+    this.ttsMemCache.clear();
+    this.wsHub.addLog('ffmpeg', 'success', `Custom VoxCPM2 narrator voice saved (${info.fileName})`);
+    return {
+      ok: true,
+      configured: Boolean(info.configured),
+      voxcpmAvailable: Boolean(info.voxcpmAvailable),
+      fileName: info.fileName,
+      sizeBytes: info.sizeBytes,
+      updatedAt: info.updatedAt
+    };
+  }
+
+  removeNarratorVoice() {
+    const info = clearNarratorVoice();
+    this.ttsMemCache.clear();
+    return { ok: true, ...info };
+  }
+
+  async exportNovelAudio(params: {
+    narrationScript: Array<{ part?: string; text: string }>;
+    novelTitle?: string;
+    chapterLabel?: string;
+    voiceGender?: 'male' | 'female';
+    voiceEngine?: 'edge' | 'voxcpm';
+    partCount?: number;
+    outputDir?: string;
+  }) {
+    const gender = params.voiceGender === 'female' ? 'female' : 'male';
+    const safeTitle = (params.novelTitle || 'Donghua_Recap')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 36);
+    const safeEp = (params.chapterLabel || 'Preview')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 24);
+    const outFileName = `${safeTitle}_${safeEp}_Narration.mp3`;
+
+    const { targetDir, isCustom } = this.resolveOutputDir(params.outputDir);
+    const outFilePath = path.join(targetDir, outFileName);
+
+    this.wsHub.addLog(
+      'ffmpeg',
+      'info',
+      `Exporting សម្រាយរឿង MP3 (${gender}, engine=${params.voiceEngine || 'edge'}, parts=${params.partCount || 1}): ${outFileName}...`
+    );
+
+    const res = await exportNovelRecapAudio(params.narrationScript, outFilePath, {
+      partCount: params.partCount,
+      synthesizeTts: (text: string) =>
+        this.synthesizeTtsAudio(text, 'km', {
+          engine: params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge',
+          profileOverride: {
+            gender,
+            f0Hz: gender === 'female' ? 218 : 126
+          }
+        })
+    });
+
+    this.wsHub.addLog('ffmpeg', 'success', `សម្រាយរឿង MP3 ready: ${outFilePath}`);
     const partsWithUrl = Array.isArray(res.parts)
       ? res.parts.map((p: any) => ({
           ...p,

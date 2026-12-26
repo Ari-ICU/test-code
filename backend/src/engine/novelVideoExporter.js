@@ -585,9 +585,93 @@ async function exportNovelRecapVideo(previewVideoPath, narrationScript, outputPa
   };
 }
 
+/**
+ * Export a Khmer សម្រាយរឿង audio-only MP3 (no preview video upload required).
+ * Supports single MP3 or split cleanly into 2-5 sequential MP3 parts.
+ */
+async function renderSingleNovelAudioPart(narrationScript, outputPath, options = {}) {
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novel_recap_aud_'));
+  try {
+    const wavPath = path.join(tmpDir, 'narration.wav');
+    const { cues, chapters, totalDurationSec } = await buildTimedNarrationTrack(
+      narrationScript,
+      options.synthesizeTts,
+      wavPath,
+      onProgress
+    );
+
+    onProgress(78, 'Encoding Khmer narration MP3...');
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i', wavPath,
+      '-vn',
+      '-c:a', 'libmp3lame',
+      '-b:a', '192k',
+      '-ar', '44100',
+      '-ac', '2',
+      outputPath
+    ], { maxBuffer: 20 * 1024 * 1024 });
+
+    onProgress(100, 'សម្រាយរឿង MP3 ready!');
+    return {
+      outputPath,
+      fileName: path.basename(outputPath),
+      durationSec: Math.round(totalDurationSec * 10) / 10,
+      cueCount: cues.length,
+      chapters,
+      sizeBytes: fs.statSync(outputPath).size
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch (_) {}
+  }
+}
+
+async function exportNovelRecapAudio(narrationScript, outputPath, options = {}) {
+  if (typeof options.synthesizeTts !== 'function') {
+    throw new Error('TTS synthesizer function is required');
+  }
+  const requestedParts = Math.max(1, Math.min(5, Math.round(Number(options.partCount) || 1)));
+  if (requestedParts <= 1) {
+    return await renderSingleNovelAudioPart(narrationScript, outputPath, options);
+  }
+
+  const groups = splitNarrationIntoBalancedParts(narrationScript, requestedParts);
+  const totalParts = groups.length;
+  const ext = path.extname(outputPath) || '.mp3';
+  const stem = outputPath.slice(0, -ext.length);
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+
+  const parts = [];
+  for (let i = 0; i < totalParts; i++) {
+    const partIndex = i + 1;
+    const partPath = `${stem}_Part${partIndex}of${totalParts}${ext}`;
+    const res = await renderSingleNovelAudioPart(groups[i], partPath, {
+      ...options,
+      onProgress: (p, msg) => onProgress(Math.round(((i + p / 100) / totalParts) * 100), `Part ${partIndex}/${totalParts}: ${msg}`)
+    });
+    parts.push({ partIndex, totalParts, ...res });
+  }
+
+  const totalDurationSec = Math.round(parts.reduce((s, p) => s + p.durationSec, 0) * 10) / 10;
+  return {
+    outputPath: parts[0].outputPath,
+    fileName: parts[0].fileName,
+    durationSec: totalDurationSec,
+    cueCount: parts.reduce((s, p) => s + p.cueCount, 0),
+    chapters: parts[0].chapters,
+    sizeBytes: parts.reduce((s, p) => s + p.sizeBytes, 0),
+    parts
+  };
+}
+
 module.exports = {
   splitKhmerNarrationSentences,
   buildTimedNarrationTrack,
   formatMsToMmSs,
-  exportNovelRecapVideo
+  exportNovelRecapVideo,
+  exportNovelRecapAudio
 };

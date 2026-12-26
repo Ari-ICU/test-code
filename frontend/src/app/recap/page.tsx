@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   BookOpen,
@@ -10,8 +10,10 @@ import {
   Download,
   Film,
   Loader2,
+  Mic,
   PanelsTopLeft,
   Sparkles,
+  Trash2,
   Upload,
   UsersRound,
   Volume2,
@@ -73,6 +75,7 @@ export default function RecapStudioPage() {
 
   const [generating, setGenerating] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingAudio, setExportingAudio] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<RecapResult | null>(null);
   const [exportRes, setExportRes] = useState<ExportResult | null>(null);
@@ -86,10 +89,82 @@ export default function RecapStudioPage() {
   const [videoSyncMode, setVideoSyncMode] = useState<'smart' | 'slowmo' | 'loop'>('smart');
   const [partCount, setPartCount] = useState(1);
 
+  // Custom VoxCPM2 narrator voice clone
+  const [narratorVoice, setNarratorVoice] = useState<{
+    configured: boolean;
+    voxcpmAvailable?: boolean;
+    fileName?: string;
+  }>({ configured: false });
+  const [uploadingVoice, setUploadingVoice] = useState(false);
+
   // Per-part TTS preview
   const [ttsPlayingIdx, setTtsPlayingIdx] = useState<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const voiceInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ ok?: boolean; configured?: boolean; voxcpmAvailable?: boolean; fileName?: string }>(
+      '/api/jobs/novel-voice-status'
+    )
+      .then((res) => {
+        if (res) {
+          setNarratorVoice({
+            configured: Boolean(res.configured),
+            voxcpmAvailable: res.voxcpmAvailable,
+            fileName: res.fileName
+          });
+          if (res.configured) setVoiceEngine('voxcpm');
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleUploadNarratorVoice = async (file: File) => {
+    setUploadingVoice(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/jobs/novel-upload-voice?fileName=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+      });
+      if (!res.ok) {
+        let msg = `Voice upload failed (${res.status})`;
+        try {
+          const j = await res.json();
+          if (j?.message || j?.error) msg = String(j.message || j.error);
+        } catch {}
+        throw new Error(msg);
+      }
+      const data = await res.json();
+      setNarratorVoice({
+        configured: Boolean(data.configured),
+        voxcpmAvailable: data.voxcpmAvailable,
+        fileName: data.fileName || file.name
+      });
+      if (data.configured) setVoiceEngine('voxcpm');
+    } catch (err: any) {
+      setError(err?.message || 'Could not upload narrator voice sample');
+    } finally {
+      setUploadingVoice(false);
+    }
+  };
+
+  const handleClearNarratorVoice = async () => {
+    try {
+      const data = await apiRequest<{ configured?: boolean; voxcpmAvailable?: boolean }>('/api/jobs/novel-voice', {
+        method: 'DELETE'
+      });
+      setNarratorVoice({
+        configured: Boolean(data?.configured),
+        voxcpmAvailable: data?.voxcpmAvailable
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Could not remove narrator voice');
+    }
+  };
 
   const handleFetchYoutubeMeta = async () => {
     const url = youtubeUrl.trim();
@@ -168,7 +243,16 @@ export default function RecapStudioPage() {
           previewPath: previewPath || undefined
         }
       });
-      setResult(data);
+      const mergedText = Array.isArray(data?.narrationScript)
+        ? data.narrationScript
+            .map((p) => String(p?.text || '').trim())
+            .filter(Boolean)
+            .join('\n\n')
+        : '';
+      setResult({
+        ...data,
+        narrationScript: mergedText ? [{ text: mergedText }] : []
+      });
     } catch (err: any) {
       setError(err?.message || 'Failed to generate recap script');
     } finally {
@@ -200,6 +284,30 @@ export default function RecapStudioPage() {
       setError(err?.message || 'Voice preview failed');
     } finally {
       setTtsPlayingIdx(null);
+    }
+  };
+
+  const handleExportAudio = async () => {
+    if (!result?.narrationScript?.length) return;
+    setExportingAudio(true);
+    setError('');
+    try {
+      const res = await apiRequest<ExportResult>('/api/jobs/novel-export-audio', {
+        method: 'POST',
+        body: {
+          narrationScript: result.narrationScript,
+          novelTitle: result.novelTitle,
+          chapterLabel: result.chapterLabel,
+          voiceGender,
+          voiceEngine,
+          partCount
+        }
+      });
+      setExportRes(res);
+    } catch (err: any) {
+      setError(err?.message || 'Recap MP3 export failed');
+    } finally {
+      setExportingAudio(false);
     }
   };
 
@@ -238,14 +346,20 @@ export default function RecapStudioPage() {
     }
   };
 
+  const fullNarrationText = result?.narrationScript
+    ? result.narrationScript
+        .map((p) => String(p?.text || '').trim())
+        .filter(Boolean)
+        .join('\n\n')
+    : '';
+
   const handleCopyFullScript = async () => {
     if (!result) return;
     const full = [
       result.hookTitle,
       result.novelChapterRange ? `(${result.novelChapterRange})` : '',
-      '',
-      ...result.narrationScript.map((p) => `${p.part ? `[${p.part}]\n` : ''}${p.text}`),
-      result.nextPreviewTease ? `\n[Teaser]\n${result.nextPreviewTease}` : ''
+      fullNarrationText,
+      result.nextPreviewTease || ''
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -465,6 +579,55 @@ export default function RecapStudioPage() {
             </button>
           </div>
 
+          <div className="space-y-1.5 rounded-lg border border-teal-500/25 bg-teal-500/5 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-teal-200 inline-flex items-center gap-1.5">
+                <Mic className="w-3.5 h-3.5" />
+                My Narrator Voice (VoxCPM2 Clone)
+              </label>
+              {narratorVoice.configured && (
+                <button
+                  type="button"
+                  onClick={handleClearNarratorVoice}
+                  title="Remove custom voice"
+                  className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-rose-300"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              )}
+            </div>
+            <input
+              ref={voiceInputRef}
+              type="file"
+              accept=".wav,.mp3,.m4a,.ogg,.webm,.flac"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleUploadNarratorVoice(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={uploadingVoice}
+              onClick={() => voiceInputRef.current?.click()}
+              className="w-full rounded-lg border border-dashed border-teal-500/40 hover:border-teal-300 bg-[#0f1115] px-3 py-2 text-xs text-zinc-200 flex items-center justify-center gap-2 transition-colors"
+            >
+              {uploadingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-300" /> : <Mic className="w-3.5 h-3.5 text-teal-300" />}
+              <span className="truncate font-khmer">
+                {uploadingVoice
+                  ? 'កំពុងរៀបចំសំឡេង...'
+                  : narratorVoice.configured
+                  ? `Active: ${narratorVoice.fileName} (ចុចដើម្បីប្តូរ)`
+                  : 'Upload សំឡេងអ្នក ១០–២៥ វិនាទី (WAV/MP3/M4A)'}
+              </span>
+            </button>
+            <p className="text-[11px] text-zinc-400 font-khmer leading-snug">
+              ពេល Upload រួច VoxCPM2 នឹងប្រើសំឡេងអ្នកដោយស្វ័យប្រវត្តិលើគ្រប់វគ្គសម្រាយរឿង (Listen, MP3 និង MP4)។
+            </p>
+          </div>
+
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-300">Viewer Question Hook (Optional)</label>
             <input
@@ -539,51 +702,43 @@ export default function RecapStudioPage() {
                 </button>
               </div>
 
-              {/* Narration Parts */}
-              <div className="space-y-3">
-                {result.narrationScript.map((part, idx) => (
-                  <div key={idx} className="rounded-lg border border-[#2a2e37] bg-[#0f1115] p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs font-semibold text-teal-300 font-khmer truncate">
-                          {part.part || `វគ្គទី ${idx + 1}`}
-                        </span>
-                        {part.previewTimestamp && (
-                          <span className="font-mono text-[10px] text-zinc-400 bg-[#1b1e25] px-1.5 py-0.5 rounded">
-                            {part.previewTimestamp}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={ttsPlayingIdx !== null}
-                        onClick={() => handlePreviewVoice(part.text, idx)}
-                        className="inline-flex items-center gap-1 rounded border border-[#2a2e37] bg-[#1b1e25] px-2 py-1 text-[11px] text-zinc-300 hover:border-teal-400 hover:text-teal-200 disabled:opacity-40"
-                      >
-                        {ttsPlayingIdx === idx ? <Loader2 className="w-3 h-3 animate-spin" /> : <Volume2 className="w-3 h-3" />}
-                        Listen
-                      </button>
-                    </div>
-                    <textarea
-                      rows={4}
-                      value={part.text}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setResult((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                narrationScript: prev.narrationScript.map((item, i) =>
-                                  i === idx ? { ...item, text: val } : item
-                                )
-                              }
-                            : prev
-                        );
-                      }}
-                      className="w-full rounded border border-[#2a2e37] bg-[#15171c] p-2.5 text-sm font-khmer leading-[1.8] text-zinc-100 focus:border-teal-400 focus:outline-none"
-                    />
+              {/* Unified Full Continuous Narration Script */}
+              <div className="rounded-lg border border-[#2a2e37] bg-[#0f1115] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold text-teal-300 font-khmer truncate">
+                      ស្គ្រីបសម្រាយរឿងទាំងមូល (Full Script)
+                    </span>
+                    <span className="font-mono text-[10px] text-zinc-400 bg-[#1b1e25] px-1.5 py-0.5 rounded">
+                      {fullNarrationText.length.toLocaleString()} chars
+                    </span>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    disabled={ttsPlayingIdx !== null || !fullNarrationText.trim()}
+                    onClick={() => handlePreviewVoice(fullNarrationText, 0)}
+                    className="inline-flex items-center gap-1 rounded border border-[#2a2e37] bg-[#1b1e25] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-teal-400 hover:text-teal-200 disabled:opacity-40"
+                  >
+                    {ttsPlayingIdx === 0 ? <Loader2 className="w-3 h-3 animate-spin" /> : <Volume2 className="w-3 h-3" />}
+                    Listen
+                  </button>
+                </div>
+                <textarea
+                  rows={14}
+                  value={fullNarrationText}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setResult((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            narrationScript: [{ text: val }]
+                          }
+                        : prev
+                    );
+                  }}
+                  className="w-full rounded border border-[#2a2e37] bg-[#15171c] p-3 text-sm font-khmer leading-[1.9] text-zinc-100 focus:border-teal-400 focus:outline-none"
+                />
               </div>
 
               {/* Characters & Next Preview Tease */}
@@ -679,20 +834,37 @@ export default function RecapStudioPage() {
                       className="w-14 rounded border border-[#2a2e37] bg-[#0f1115] px-2 py-1 text-zinc-100"
                     />
                   </label>
-                  <button
-                    type="button"
-                    disabled={exporting || !previewPath}
-                    onClick={handleExportVideo}
-                    className="inline-flex items-center gap-2 rounded-lg bg-teal-400 hover:bg-teal-300 text-zinc-950 font-semibold px-4 py-2 text-xs disabled:opacity-40"
-                  >
-                    {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    {exporting ? 'Rendering MP4...' : 'Export Recap MP4'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={exportingAudio || exporting}
+                      onClick={handleExportAudio}
+                      className="inline-flex items-center gap-2 rounded-lg border border-teal-400/50 bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 font-semibold px-3.5 py-2 text-xs disabled:opacity-40"
+                    >
+                      {exportingAudio ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
+                      {exportingAudio ? 'Rendering MP3...' : 'Export Recap MP3'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exporting || exportingAudio || !previewPath}
+                      title={!previewPath ? 'Upload a local preview video clip first to export MP4' : 'Render full Recap MP4 video'}
+                      onClick={handleExportVideo}
+                      className="inline-flex items-center gap-2 rounded-lg bg-teal-400 hover:bg-teal-300 text-zinc-950 font-semibold px-4 py-2 text-xs disabled:opacity-40"
+                    >
+                      {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      {exporting ? 'Rendering MP4...' : 'Export Recap MP4'}
+                    </button>
+                  </div>
                 </div>
+                {!previewPath && (
+                  <p className="text-[11px] text-amber-300/90 font-khmer">
+                    ចំណាំ៖ លីង YouTube គ្រាន់តែទាញឈ្មោះរឿង និងលេខភាគប៉ុណ្ណោះ។ អ្នកអាចចុច Export Recap MP3 ភ្លាមៗបាន ឬ upload វីដេអូ preview (.mp4) ដើម្បី Export Recap MP4។
+                  </p>
+                )}
 
                 {exportRes?.ok && (
                   <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200 space-y-1.5">
-                    <div className="font-semibold">Recap video exported! ({exportRes.fileName})</div>
+                    <div className="font-semibold">Recap exported! ({exportRes.fileName})</div>
                     {exportRes.downloadUrl && (
                       <a href={exportRes.downloadUrl} download className="inline-flex items-center gap-1 underline text-teal-200">
                         <Download className="w-3.5 h-3.5" /> Download {exportRes.fileName}

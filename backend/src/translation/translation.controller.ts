@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body, ConflictException,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   HttpException,
@@ -343,6 +344,11 @@ export class TranslationController {
     return this.translationService.clearJobs();
   }
 
+  @Get('novel-voice-status')
+  getNovelVoiceStatus() {
+    return this.translationService.getNarratorVoiceStatus();
+  }
+
   @Get(':jobId')
   getJob(@Param('jobId') jobId: string) {
     const safeId = validateJobId(jobId);
@@ -586,6 +592,33 @@ export class TranslationController {
     }
   }
 
+  @Post('novel-upload-voice')
+  async uploadNovelVoice(
+    @Req() req: any,
+    @Query('fileName') rawFileName?: string,
+    @Query('refText') rawRefText?: string
+  ) {
+    try {
+      const fileName = path.basename(safeDecodeParam(rawFileName, 'narrator.wav'));
+      const refText = rawRefText ? safeDecodeParam(rawRefText, '') : '';
+      const file = await this.translationService.streamUpload(req, fileName);
+      try {
+        return this.translationService.saveNarratorVoice(file.path, fileName, refText);
+      } finally {
+        try {
+          if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch (_) {}
+      }
+    } catch (err: any) {
+      throwUploadHttpException(err, 'Narrator voice upload failed');
+    }
+  }
+
+  @Delete('novel-voice')
+  deleteNovelVoice() {
+    return this.translationService.removeNarratorVoice();
+  }
+
   @Post('novel-upload-preview')
   async uploadNovelPreview(@Req() req: any, @Query('fileName') rawFileName?: string) {
     try {
@@ -676,6 +709,36 @@ export class TranslationController {
     } catch (err: any) {
       if (typeof err?.getStatus === 'function') throw err;
       throw new BadRequestException(sanitizeErrorMessage(err, 'Novel video export failed'));
+    }
+  }
+
+  @Post('novel-export-audio')
+  async exportNovelAudio(
+    @Req() req: any,
+    @Body()
+    body: {
+      narrationScript: Array<{ part?: string; text: string }>;
+      novelTitle?: string;
+      chapterLabel?: string;
+      voiceGender?: 'male' | 'female';
+      voiceEngine?: 'edge' | 'voxcpm';
+      partCount?: number;
+      outputDir?: string;
+    }
+  ) {
+    try {
+      const isLocal = isDirectLoopbackRequest(req);
+      if (!isLocal && body?.outputDir) {
+        throw new ForbiddenException('Custom host output directories are only allowed from trusted local sessions');
+      }
+      if (!Array.isArray(body?.narrationScript) || body.narrationScript.length === 0) {
+        throw new BadRequestException('Narration script is empty');
+      }
+      const res = await this.translationService.exportNovelAudio(body);
+      return stripAbsolutePathsForRemote(res, isLocal);
+    } catch (err: any) {
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Novel MP3 export failed'));
     }
   }
 

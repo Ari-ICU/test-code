@@ -15,8 +15,13 @@ import traceback
 MODEL_ID = os.environ.get("VOXCPM_MODEL", "mlx-community/VoxCPM2-8bit")
 
 VOICE_DESIGN = {
-    "male": "A warm, deep middle-aged Cambodian male storyteller, clear, expressive and steady pace",
-    "female": "A clear, warm young Cambodian female storyteller, gentle, expressive and steady pace",
+    "male": "A warm, expressive Cambodian male Donghua storyteller with natural human tone, lively emotional inflection, clear pronunciation, and engaging pacing",
+    "female": "A warm, expressive Cambodian female Donghua storyteller with natural human tone, lively emotional inflection, clear pronunciation, and engaging pacing",
+}
+
+REF_STYLE_INSTRUCT = {
+    "male": "Expressive Cambodian Donghua storyteller, natural human tone with warm rise-and-fall intonation, lively emotional emphasis, and smooth conversational pacing",
+    "female": "Expressive Cambodian Donghua storyteller, natural human tone with warm rise-and-fall intonation, lively emotional emphasis, and smooth conversational pacing",
 }
 
 
@@ -55,16 +60,27 @@ def main():
             if not text or not out_path:
                 raise ValueError("text and out are required")
             gender = "female" if req.get("gender") == "female" else "male"
-            instruct = req.get("instruct") or VOICE_DESIGN[gender]
+            ref_audio = req.get("refAudio") or req.get("ref_audio")
+            ref_text = req.get("refText") or req.get("ref_text")
+            has_ref = bool(ref_audio and os.path.isfile(str(ref_audio)))
+            instruct = req.get("instruct") or (REF_STYLE_INSTRUCT[gender] if has_ref else VOICE_DESIGN[gender])
+
+            gen_kwargs = {
+                "text": text,
+                "inference_timesteps": int(req.get("steps") or 14),
+                "cfg_value": float(req.get("cfg") or (2.4 if has_ref else 2.0)),
+            }
+            if has_ref:
+                gen_kwargs["ref_audio"] = str(ref_audio)
+                gen_kwargs["warmup_patches"] = 2
+                if ref_text:
+                    gen_kwargs["ref_text"] = str(ref_text).strip()
+            if instruct:
+                gen_kwargs["instruct"] = instruct
 
             chunks = []
             sr = int(model.sample_rate)
-            for result in model.generate(
-                text=text,
-                instruct=instruct,
-                inference_timesteps=int(req.get("steps") or 10),
-                cfg_value=float(req.get("cfg") or 2.0),
-            ):
+            for result in model.generate(**gen_kwargs):
                 chunks.append(np.array(result.audio, dtype=np.float32).reshape(-1))
                 sr = int(getattr(result, "sample_rate", sr) or sr)
             if not chunks:

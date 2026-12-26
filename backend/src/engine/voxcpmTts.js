@@ -16,6 +16,9 @@ const { buildVoxcpmInstruct } = require('./speakerDiarizer');
 const BACKEND_ROOT = path.resolve(__dirname, '..', '..');
 const VENV_PYTHON = process.env.VOXCPM_PYTHON || path.join(BACKEND_ROOT, '.venv-voxcpm', 'bin', 'python');
 const WORKER_SCRIPT = path.join(BACKEND_ROOT, 'scripts', 'voxcpm_worker.py');
+const VOICES_DIR = path.join(BACKEND_ROOT, 'data', 'voices');
+const NARRATOR_VOICE_PATH = path.join(VOICES_DIR, 'narrator.wav');
+const NARRATOR_META_PATH = path.join(VOICES_DIR, 'narrator.json');
 const LOAD_TIMEOUT_MS = Number(process.env.VOXCPM_LOAD_TIMEOUT_MS || 20 * 60 * 1000);
 const REQUEST_TIMEOUT_MS = Number(process.env.VOXCPM_REQUEST_TIMEOUT_MS || 3 * 60 * 1000);
 const IDLE_SHUTDOWN_MS = Number(process.env.VOXCPM_IDLE_MS || 10 * 60 * 1000);
@@ -29,6 +32,89 @@ let idleTimer = null;
 
 function isVoxcpmAvailable() {
   return fs.existsSync(VENV_PYTHON) && fs.existsSync(WORKER_SCRIPT);
+}
+
+function getNarratorVoiceInfo() {
+  if (!fs.existsSync(NARRATOR_VOICE_PATH)) {
+    return { configured: false, voxcpmAvailable: isVoxcpmAvailable() };
+  }
+  const stat = fs.statSync(NARRATOR_VOICE_PATH);
+  let meta = {};
+  try {
+    if (fs.existsSync(NARRATOR_META_PATH)) {
+      meta = JSON.parse(fs.readFileSync(NARRATOR_META_PATH, 'utf8'));
+    }
+  } catch (_) {}
+  return {
+    configured: true,
+    voxcpmAvailable: isVoxcpmAvailable(),
+    path: NARRATOR_VOICE_PATH,
+    fileName: meta.originalName || 'narrator.wav',
+    refText: meta.refText || '',
+    sizeBytes: stat.size,
+    mtimeMs: Math.round(stat.mtimeMs),
+    updatedAt: meta.updatedAt || new Date(stat.mtimeMs).toISOString()
+  };
+}
+
+function saveNarratorVoiceFromFile(srcPath, originalName = 'narrator.wav', refText = '') {
+  if (!srcPath || !fs.existsSync(srcPath)) {
+    throw new Error('Uploaded voice sample file not found');
+  }
+  fs.mkdirSync(VOICES_DIR, { recursive: true });
+  const tmpOut = path.join(VOICES_DIR, `narrator_tmp_${Date.now()}.wav`);
+  try {
+    // Clean studio vocal chain: strip headset mic plosives ("phuk-phuk"), clicks, room noise & dead pauses,
+    // and cap to a crisp 12s 24kHz mono WAV for artifact-free VoxCPM2 zero-shot voice cloning.
+    const cleanFilter = [
+      'highpass=f=115',
+      'lowpass=f=9500',
+      'adeclick=w=55:o=75',
+      'afftdn=nf=-25:tn=1',
+      'silenceremove=start_periods=1:start_silence=0.1:start_threshold=-35dB:stop_periods=-1:stop_duration=0.35:stop_threshold=-35dB',
+      'acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120',
+      'loudnorm=I=-16:TP=-1.5:LRA=9'
+    ].join(',');
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y',
+        '-v', 'error',
+        '-i', srcPath,
+        '-vn',
+        '-af', cleanFilter,
+        '-t', '12',
+        '-ar', '24000',
+        '-ac', '1',
+        '-c:a', 'pcm_s16le',
+        tmpOut
+      ],
+      { maxBuffer: 20 * 1024 * 1024 }
+    );
+    fs.renameSync(tmpOut, NARRATOR_VOICE_PATH);
+    const meta = {
+      originalName: path.basename(originalName || 'narrator.wav'),
+      refText: String(refText || '').trim(),
+      updatedAt: new Date().toISOString()
+    };
+    fs.writeFileSync(NARRATOR_META_PATH, JSON.stringify(meta, null, 2), 'utf8');
+    return getNarratorVoiceInfo();
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+    } catch (_) {}
+    throw err;
+  }
+}
+
+function clearNarratorVoice() {
+  try {
+    if (fs.existsSync(NARRATOR_VOICE_PATH)) fs.unlinkSync(NARRATOR_VOICE_PATH);
+  } catch (_) {}
+  try {
+    if (fs.existsSync(NARRATOR_META_PATH)) fs.unlinkSync(NARRATOR_META_PATH);
+  } catch (_) {}
+  return { configured: false, voxcpmAvailable: isVoxcpmAvailable() };
 }
 
 function resetIdleTimer() {
@@ -165,24 +251,38 @@ function synthesizeVoxcpm(text, gender = 'male', options = {}) {
     resetIdleTimer();
     const tmpWav = path.join(os.tmpdir(), `voxcpm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.wav`);
     try {
-      const instruct =
-        options.instruct ||
-        (options.emotion || options.profile
-          ? buildVoxcpmInstruct(
-              { gender: gender === 'female' ? 'female' : 'male', ...(options.profile || {}) },
-              options.emotion || options.profile?.emotion || 'neutral'
-            )
-          : undefined);
+      const refAudio =
+        options.refAudio && fs.existsSync(options.refAudio) ? options.refAudio : undefined;
+      const instruct = refAudio
+        ? options.instruct || undefined
+        : options.instruct ||
+          (options.emotion || options.profile
+            ? buildVoxcpmInstruct(
+                { gender: gender === 'female' ? 'female' : 'male', ...(options.profile || {}) },
+                options.emotion || options.profile?.emotion || 'neutral'
+              )
+            : undefined);
       await sendRequest({
         text: clean,
         gender: gender === 'female' ? 'female' : 'male',
         out: tmpWav,
         instruct,
+        refAudio,
+        refText: refAudio ? options.refText : undefined,
         steps: options.steps
       });
       return execFileSync(
         'ffmpeg',
-        ['-v', 'error', '-i', tmpWav, '-ac', '1', '-ar', '44100', '-b:a', '160k', '-f', 'mp3', 'pipe:1'],
+        [
+          '-v', 'error',
+          '-i', tmpWav,
+          '-af', 'highpass=f=90,adeclick=w=45:o=75',
+          '-ac', '1',
+          '-ar', '44100',
+          '-b:a', '192k',
+          '-f', 'mp3',
+          'pipe:1'
+        ],
         { maxBuffer: 50 * 1024 * 1024 }
       );
     } finally {
@@ -199,5 +299,9 @@ function synthesizeVoxcpm(text, gender = 'male', options = {}) {
 module.exports = {
   isVoxcpmAvailable,
   synthesizeVoxcpm,
-  shutdownVoxcpm
+  shutdownVoxcpm,
+  getNarratorVoiceInfo,
+  saveNarratorVoiceFromFile,
+  clearNarratorVoice,
+  NARRATOR_VOICE_PATH
 };
