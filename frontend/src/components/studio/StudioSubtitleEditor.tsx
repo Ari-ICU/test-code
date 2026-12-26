@@ -7,9 +7,11 @@ import {Dropdown} from '../ui/dropdown';
 import { studyCue, pronunciation, searchReading } from './pronunciation';
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   Captions, Lock, Unlock, Check, AlertTriangle,
   CheckCircle2,
   FileText,
+  Loader2,
   Play,
   Search,
   Sparkles,
@@ -19,6 +21,7 @@ import {
   Zap
 } from 'lucide-react';
 import { StudioCue, formatMsToSrtShort, parseSrtTimestampToMs } from './types';
+import { jobsService } from '../../services/jobsService';
 
 export type AutomatedReport = {
   errorCount:number; warningCount:number; score:number;
@@ -54,6 +57,8 @@ interface StudioSubtitleEditorProps {
   onCueBlur?: () => void;
   onRetranslateCue: (idx: number, styleOverride?: string) => void;
   onDeleteCue: (idx: number) => void;
+  jobId?: string;
+  onSaveGlossaryTerm?: (source: string, khmer: string) => Promise<void> | void;
 }
 
 type FilterMode = 'pending' | 'all' | 'untranslated' | 'issues';
@@ -85,9 +90,58 @@ export function StudioSubtitleEditor({
   onCueTimestampChange,
   onCueBlur,
   onRetranslateCue,
-  onDeleteCue
+  onDeleteCue,
+  jobId,
+  onSaveGlossaryTerm
 }: StudioSubtitleEditorProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [ttsLoadingIdx, setTtsLoadingIdx] = useState<number | null>(null);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [glossaryDraft, setGlossaryDraft] = useState<{ idx: number; source: string; khmer: string; saving: boolean } | null>(null);
+
+  const handlePreviewDub = async (cue: StudioCue, idx: number) => {
+    const text = (cue.translatedText || '').trim();
+    if (!text) return;
+    setTtsError(null);
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current = null;
+    }
+    setTtsLoadingIdx(idx);
+    try {
+      const blob = await jobsService.synthesizeTts({
+        text,
+        lang: 'km',
+        jobId,
+        cueIndex: cue.index
+      });
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      ttsAudioRef.current = audio;
+      audio.onended = () => URL.revokeObjectURL(url);
+      audio.onerror = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (err: any) {
+      setTtsError(err?.message || 'Dubbing preview failed');
+    } finally {
+      setTtsLoadingIdx(null);
+    }
+  };
+
+  const handleSaveGlossary = async () => {
+    if (!glossaryDraft || !onSaveGlossaryTerm) return;
+    const src = glossaryDraft.source.trim();
+    const km = glossaryDraft.khmer.trim();
+    if (!src || !km) return;
+    setGlossaryDraft((d) => (d ? { ...d, saving: true } : null));
+    try {
+      await onSaveGlossaryTerm(src, km);
+      setGlossaryDraft(null);
+    } catch {
+      setGlossaryDraft((d) => (d ? { ...d, saving: false } : null));
+    }
+  };
 
   // One undo entry per editing session, so an IME composition is never
   // replayed character by character. A later provider edit invalidates it.
@@ -371,6 +425,38 @@ export function StudioSubtitleEditor({
                   <div className="flex items-center gap-1 flex-shrink-0">
                     <button
                       type="button"
+                      onClick={() => handlePreviewDub(cue, idx)}
+                      disabled={ttsLoadingIdx !== null || !(cue.translatedText || '').trim()}
+                      title="Preview Khmer dubbing voice for this line"
+                      aria-label={`Preview Khmer voice #${idx + 1}`}
+                      className="p-1 rounded text-zinc-400 hover:text-teal-300 hover:bg-[#2a2e37] disabled:opacity-35 transition-colors"
+                    >
+                      {ttsLoadingIdx === idx ? <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+                    </button>
+                    {onSaveGlossaryTerm && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGlossaryDraft((prev) =>
+                            prev?.idx === idx
+                              ? null
+                              : { idx, source: (cue.text || '').trim(), khmer: (cue.translatedText || '').trim(), saving: false }
+                          )
+                        }
+                        disabled={!(cue.text || '').trim() || !(cue.translatedText || '').trim()}
+                        title="Save term or character name to Glossary"
+                        aria-label={`Save glossary from #${idx + 1}`}
+                        className={`p-1 rounded transition-colors disabled:opacity-35 ${
+                          glossaryDraft?.idx === idx
+                            ? 'text-teal-300 bg-teal-500/20'
+                            : 'text-zinc-400 hover:text-teal-300 hover:bg-[#2a2e37]'
+                        }`}
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
                       onClick={() => onRetranslateCue(idx)}
                       disabled={isRetranslating || protectedLine}
                       title="Re-translate and refine Khmer phrasing"
@@ -401,6 +487,53 @@ export function StudioSubtitleEditor({
                     </button>
                   </div>
                 </div>
+
+                {glossaryDraft?.idx === idx && (
+                  <div className="rounded border border-teal-500/30 bg-[#121316] p-2 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between text-teal-300 font-medium">
+                      <span>Save to Glossary</span>
+                      <button type="button" onClick={() => setGlossaryDraft(null)} className="text-zinc-400 hover:text-white">
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={glossaryDraft.source}
+                        onChange={(e) => setGlossaryDraft((d) => (d ? { ...d, source: e.target.value } : null))}
+                        placeholder="Chinese term (e.g. 林风)"
+                        className="bg-[#1b1e25] border border-[#2a2e37] rounded px-2 py-1 text-zinc-100 focus:outline-none focus:border-teal-500/60"
+                      />
+                      <input
+                        type="text"
+                        value={glossaryDraft.khmer}
+                        onChange={(e) => setGlossaryDraft((d) => (d ? { ...d, khmer: e.target.value } : null))}
+                        placeholder="Khmer spelling"
+                        className="font-khmer bg-[#1b1e25] border border-[#2a2e37] rounded px-2 py-1 text-zinc-100 focus:outline-none focus:border-teal-500/60"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setGlossaryDraft(null)}
+                        className="px-2 py-0.5 rounded bg-[#1f2229] text-zinc-300 hover:text-white"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={glossaryDraft.saving || !glossaryDraft.source.trim() || !glossaryDraft.khmer.trim()}
+                        onClick={handleSaveGlossary}
+                        className="px-2.5 py-0.5 rounded bg-teal-500 text-black font-medium hover:bg-teal-400 disabled:opacity-40"
+                      >
+                        {glossaryDraft.saving ? 'Saving...' : 'Save Term'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {ttsError && active && (
+                  <div className="text-[11px] text-amber-300">{ttsError}</div>
+                )}
 
                 <label className="cue-language"><span>ZH</span>
                 {/* Original Chinese Source Input */}

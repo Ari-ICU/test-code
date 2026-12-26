@@ -1,4 +1,5 @@
 import { sanitizeErrorMessage } from '../security/path-safety';
+import { dispatchExternalAlert } from './notifier';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Server } from 'http';
 import { Socket } from 'net';
@@ -331,6 +332,19 @@ export class WsHubService implements OnModuleDestroy {
     }
     for (const socket of Array.from(this.clients.keys())) {
       this.writeFrame(socket, frame, options);
+    }
+
+    if (type === 'job_update' && payload && typeof payload === 'object') {
+      const status = String(payload.status || '');
+      if (status === 'completed' || status === 'failed' || status === 'error') {
+        void dispatchExternalAlert({
+          event: `job_${status}`,
+          jobId: payload.id ? String(payload.id) : undefined,
+          title: status === 'completed' ? 'Translation Completed' : 'Translation Failed',
+          message: String(payload.filename || payload.fileName || payload.message || payload.id || 'Studio job update'),
+          severity: status === 'completed' ? 'success' : 'error'
+        });
+      }
     }
   }
 }

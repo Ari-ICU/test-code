@@ -352,3 +352,49 @@ test('A delayed subtitle worker commits its batch before failure is reported',as
   await translateSubtitleCuesViaBrowser(cues,router,{batchSize:1});
   assert.deepEqual(calls,['A','B','A']);
 });
+
+test('Project memory recall matches high-similarity Chinese variants while enforcing context guards',()=>{
+  const {memoryContext,recall}=require('../src/projects/knowledge');
+  const baseSettings={speaker:'林风',listener:'师父',genre:'xianxia',mode:'dialogue'};
+  const p:any={
+    id:'project_00000000-0000-0000-0000-000000000001',
+    title:'Test',
+    format:'txt',
+    settings:baseSettings,
+    knowledge:[],
+    chapters:[{id:'c1',title:'Ch 1',settings:{}}],
+    segments:[
+      {id:'s1',chapter:0,source:'师父，弟子一定会突破金丹境界！',target:'លោកគ្រូ សិស្សពិតជានឹងទម្លុះដល់កម្រិតជីនតាន!',stage:'approved',status:'reviewed',settings:{},versions:{approved:{at:'2026-12-26T00:00:00Z'}}},
+      {id:'s2',chapter:0,source:'师父，弟子一定会突破金丹境界的',target:'',stage:'draft',status:'pending',settings:{}},
+      {id:'s3',chapter:0,source:'今天天气真不错啊',target:'',stage:'draft',status:'pending',settings:{}}
+    ]
+  };
+  p.segments[0].memoryContext=memoryContext(p,p.segments[0]);
+  const found=recall(p,[p.segments[1],p.segments[2]],1);
+  assert.equal(found.length,1);
+  assert.equal(found[0].from,'s1');
+  assert.equal(found[0].exact,false);
+  assert.ok(found[0].similarity>=0.65);
+
+  const mismatched={...p.segments[1],settings:{speaker:'外人'}};
+  assert.equal(recall(p,[mismatched],1).length,0);
+});
+
+test('External alert dispatcher deduplicates repeated alerts and skips cleanly when unconfigured',async()=>{
+  const {shouldDispatchAlert,clearAlertDeduplicationForTest,dispatchExternalAlert}=require('../src/events/notifier');
+  clearAlertDeduplicationForTest();
+  assert.equal(shouldDispatchAlert('job_completed:j1:Done',1000),true);
+  assert.equal(shouldDispatchAlert('job_completed:j1:Done',5000),false);
+  assert.equal(shouldDispatchAlert('job_completed:j1:Done',35000),true);
+  const prevTok=process.env.TELEGRAM_BOT_TOKEN, prevChat=process.env.TELEGRAM_CHAT_ID, prevHook=process.env.STUDIO_NOTIFICATION_WEBHOOK_URL;
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  delete process.env.TELEGRAM_CHAT_ID;
+  delete process.env.STUDIO_NOTIFICATION_WEBHOOK_URL;
+  try {
+    assert.equal(await dispatchExternalAlert({event:'job_completed',title:'Done',message:'ok',jobId:'j1'}),false);
+  } finally {
+    if (prevTok!==undefined) process.env.TELEGRAM_BOT_TOKEN=prevTok;
+    if (prevChat!==undefined) process.env.TELEGRAM_CHAT_ID=prevChat;
+    if (prevHook!==undefined) process.env.STUDIO_NOTIFICATION_WEBHOOK_URL=prevHook;
+  }
+});

@@ -162,19 +162,63 @@ export function memoryContext(p: Project, s: Segment) {
   };
 }
 const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '');
+const stripPunct = (s: string) => s.normalize('NFKC').replace(/[\s\p{P}]/gu, '');
+function bigrams(text: string): Set<string> {
+  const chars = Array.from(stripPunct(text));
+  return new Set(chars.slice(1).map((c, i) => chars[i] + c));
+}
+function bigramSimilarity(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let overlap = 0;
+  for (const gram of a) if (b.has(gram)) overlap++;
+  return (2 * overlap) / (a.size + b.size);
+}
 export function recall(p: Project, selected: Segment[], start: number) {
-  const wanted = new Map(selected.map((s) => [normalize(s.source), s]));
+  const prepared = selected.map((s) => ({
+    segment: s,
+    key: normalize(s.source),
+    grams: bigrams(s.source)
+  }));
+  const wanted = new Map(prepared.map((item) => [item.key, item]));
   const matches: any[] = [];
   const seen = new Set<string>();
   for (let i = start - 1; i >= 0 && matches.length < 8; i--) {
     const prior = p.segments[i];
     if (prior.stage !== 'approved' || prior.status !== 'reviewed' || !prior.memoryContext) continue;
-    const key = normalize(prior.source),
-      current = wanted.get(key);
-    if (!current || seen.has(key)) continue;
+    const key = normalize(prior.source);
+    if (seen.has(key)) continue;
+
+    let current: Segment | undefined = wanted.get(key)?.segment;
+    let similarity = current ? 1 : 0;
+
+    if (!current) {
+      const priorGrams = bigrams(prior.source);
+      if (priorGrams.size >= 2) {
+        let bestSim = 0;
+        let bestSeg: Segment | undefined;
+        for (const item of prepared) {
+          if (item.grams.size < 2) continue;
+          const sim = bigramSimilarity(priorGrams, item.grams);
+          if (sim >= 0.65 && sim > bestSim) {
+            bestSim = sim;
+            bestSeg = item.segment;
+          }
+        }
+        if (bestSeg) {
+          current = bestSeg;
+          similarity = bestSim;
+        }
+      }
+    }
+
+    if (!current) continue;
     const profile = memoryContext(p, current);
     if (JSON.stringify(profile) !== JSON.stringify(prior.memoryContext)) continue;
-    if ((profile.mode === 'dialogue' || /[你您我他她]/.test(key)) && (!profile.speaker || !profile.listener))
+    const currentKey = normalize(current.source);
+    if (
+      (profile.mode === 'dialogue' || /[你您我他她]/.test(key) || /[你您我他她]/.test(currentKey)) &&
+      (!profile.speaker || !profile.listener)
+    )
       continue;
     if (!profile.speaker && profile.genre === 'unknown' && !profile.terms.length) continue;
     matches.push({
@@ -183,9 +227,10 @@ export function recall(p: Project, selected: Segment[], start: number) {
       from: prior.id,
       chapter: prior.chapter + 1,
       exact: prior.source === current.source,
+      similarity: Number(similarity.toFixed(3)),
       approval: prior.versions?.approved?.at
     });
     seen.add(key);
   }
-  return matches.sort((a, b) => Number(b.exact) - Number(a.exact));
+  return matches.sort((a, b) => Number(b.exact) - Number(a.exact) || b.similarity - a.similarity);
 }

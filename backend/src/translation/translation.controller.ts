@@ -275,6 +275,52 @@ export class TranslationController {
     };
   }
 
+  @Get('batch-queue')
+  getBatchQueue() {
+    return this.translationService.getBatchQueueState();
+  }
+
+  @Post('batch-queue')
+  startBatchQueue(@Req() req: any, @Body() body: any) {
+    if (!isDirectLoopbackRequest(req)) {
+      throw new ForbiddenException('Batch local path processing is only available from trusted local sessions');
+    }
+    const rawPaths = Array.isArray(body?.filePaths) ? body.filePaths : [];
+    if (!rawPaths.length || rawPaths.length > 50) {
+      throw new BadRequestException('Provide between 1 and 50 local media file paths');
+    }
+    const safePaths = rawPaths.map((fp: unknown) => {
+      const safe = assertSafePath(String(fp || ''), getApprovedMediaRoots(this.rootDir), {
+        allowTilde: true,
+        label: 'media file'
+      });
+      if (!fs.existsSync(safe) || !fs.statSync(safe).isFile()) {
+        throw new BadRequestException(`Media file not found: ${path.basename(safe)}`);
+      }
+      return safe;
+    });
+    const targetLanguage = body.targetLanguage || 'km';
+    return this.translationService.enqueueEpisodeBatch({
+      filePaths: safePaths,
+      seriesId: body.seriesId,
+      startEpisode: Number(body.startEpisode) || 1,
+      targetLanguage,
+      translationStyle: body.translationStyle || 'modern',
+      movieContext: body.movieContext || '',
+      model: body.model || 'auto',
+      batchSize: Number(body.batchSize) || 25,
+      videoMode: body.videoMode || (body.forceAudioMode ? 'audio' : 'auto'),
+      forceAudioMode: Boolean(body.forceAudioMode),
+      audioChunkDurationSec: Number(body.audioChunkDurationSec) || 150,
+      autoMode: body.autoMode !== undefined ? Boolean(body.autoMode) : targetLanguage === 'km'
+    });
+  }
+
+  @Post('batch-queue/cancel')
+  cancelBatchQueue() {
+    return this.translationService.cancelBatchQueue();
+  }
+
   @Get('archives')
   archives() { return this.translationService.checkpoints.archives(); }
 

@@ -3083,4 +3083,131 @@ export class TranslationService {
       ...(partsWithUrl ? { parts: partsWithUrl } : {})
     };
   }
+
+  private batchQueue: {
+    id: string;
+    active: boolean;
+    cancelled: boolean;
+    seriesId?: string;
+    currentIndex: number;
+    items: Array<{
+      filePath: string;
+      fileName: string;
+      episodeId?: string;
+      jobId?: string;
+      status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+      error?: string;
+    }>;
+  } | null = null;
+
+  getBatchQueueState() {
+    if (!this.batchQueue) {
+      return { active: false, queueId: null, currentIndex: -1, items: [] };
+    }
+    return {
+      active: this.batchQueue.active,
+      queueId: this.batchQueue.id,
+      seriesId: this.batchQueue.seriesId,
+      currentIndex: this.batchQueue.currentIndex,
+      items: this.batchQueue.items.map((item) => ({ ...item }))
+    };
+  }
+
+  cancelBatchQueue() {
+    if (!this.batchQueue || !this.batchQueue.active) {
+      return { ok: true, cancelled: false };
+    }
+    this.batchQueue.cancelled = true;
+    for (const item of this.batchQueue.items) {
+      if (item.status === 'pending') item.status = 'cancelled';
+    }
+    this.wsHub.broadcast('batch_queue_update', this.getBatchQueueState());
+    return { ok: true, cancelled: true, state: this.getBatchQueueState() };
+  }
+
+  enqueueEpisodeBatch(params: {
+    filePaths: string[];
+    seriesId?: string;
+    startEpisode?: number;
+    targetLanguage?: string;
+    translationStyle?: string;
+    movieContext?: string;
+    model?: string;
+    batchSize?: number;
+    videoMode?: string;
+    forceAudioMode?: boolean;
+    audioChunkDurationSec?: number;
+    autoMode?: boolean;
+  }) {
+    if (this.batchQueue?.active) {
+      throw new BadRequestException('A multi-episode batch queue is already running');
+    }
+    const startEp = Math.max(1, Math.floor(Number(params.startEpisode) || 1));
+    const queue: NonNullable<TranslationService['batchQueue']> = {
+      id: 'queue_' + crypto.randomUUID(),
+      active: true,
+      cancelled: false,
+      seriesId: params.seriesId || undefined,
+      currentIndex: 0,
+      items: params.filePaths.map((fp, idx) => ({
+        filePath: fp,
+        fileName: path.basename(fp),
+        episodeId: params.seriesId ? `Ep ${startEp + idx}` : undefined,
+        status: 'pending'
+      }))
+    };
+    this.batchQueue = queue;
+    this.wsHub.broadcast('batch_queue_update', this.getBatchQueueState());
+
+    void (async () => {
+      try {
+        for (let i = 0; i < queue.items.length; i++) {
+          if (queue.cancelled) break;
+          queue.currentIndex = i;
+          const item = queue.items[i];
+          item.status = 'running';
+          this.wsHub.broadcast('batch_queue_update', this.getBatchQueueState());
+          try {
+            const job = this.createAndStartJob({
+              fileName: item.fileName,
+              filePath: item.filePath,
+              seriesId: queue.seriesId,
+              episodeId: item.episodeId,
+              targetLanguage: params.targetLanguage || 'km',
+              translationStyle: params.translationStyle || 'modern',
+              movieContext: params.movieContext || '',
+              model: params.model || 'auto',
+              batchSize: params.batchSize,
+              videoMode: params.videoMode,
+              forceAudioMode: params.forceAudioMode,
+              audioChunkDurationSec: params.audioChunkDurationSec,
+              autoMode: params.autoMode
+            });
+            item.jobId = job.id;
+            this.wsHub.broadcast('batch_queue_update', this.getBatchQueueState());
+
+            while (!queue.cancelled) {
+              const live = this.getJob(job.id);
+              const st = live?.status;
+              if (!live || st === 'completed' || st === 'failed' || st === 'error' || st === 'cancelled') {
+                item.status = st === 'completed' ? 'completed' : st === 'cancelled' ? 'cancelled' : 'failed';
+                if (live?.error || live?.message) item.error = String(live.error || live.message);
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+          } catch (err: any) {
+            item.status = 'failed';
+            item.error = err?.message || 'Episode failed to start';
+          }
+          this.wsHub.broadcast('batch_queue_update', this.getBatchQueueState());
+        }
+      } finally {
+        queue.active = false;
+        this.wsHub.broadcast('batch_queue_update', this.getBatchQueueState());
+      }
+    })();
+
+    return this.getBatchQueueState();
+  }
 }

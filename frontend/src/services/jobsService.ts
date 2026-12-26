@@ -34,6 +34,21 @@ export const jobsService = {
     });
   },
 
+  startBatchQueue<T = any>(body: Record<string, unknown>) {
+    return apiRequest<T>('/api/jobs/batch-queue', {
+      method: 'POST',
+      body
+    });
+  },
+
+  getBatchQueue<T = any>() {
+    return apiRequest<T>('/api/jobs/batch-queue', { method: 'GET' });
+  },
+
+  cancelBatchQueue<T = any>() {
+    return apiRequest<T>('/api/jobs/batch-queue/cancel', { method: 'POST' });
+  },
+
   loadWithSrt<T = any>(body: Record<string, unknown>) {
     return apiRequest<T>('/api/jobs/load-with-srt', {
       method: 'POST',

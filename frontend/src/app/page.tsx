@@ -5,7 +5,8 @@ import { ReelPreview } from '@/components/studio/ReelPreview';
 import {SyncDashboard, type SyncReport} from '@/components/studio/SyncDashboard';
 import {RealTimeQualityDashboard, type LiveQualityMetrics} from '@/components/studio/RealTimeQualityDashboard';
 import { buildCueIndex, followVideoFrames } from '@/components/studio/timelineTiming';
-import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard } from 'lucide-react';
+import { PanelsTopLeft, FolderKanban, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard, Bell, BellOff } from 'lucide-react';
+import { useStudioNotifications } from '@/components/studio/useStudioNotifications';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getWebSocketUrl } from '@/services/apiClient';
@@ -266,6 +267,41 @@ export default function DashboardPage() {
   // Active Job State
   const [currentJob, setCurrentJob] = useState<TranslationJob | null>(null);
   const [selection,setSelection] = useState({seriesId:'',episodeId:''});
+  const studioAlerts = useStudioNotifications();
+  const prevJobStatusRef = useRef<{ id?: string; status?: string }>({});
+
+  useEffect(() => {
+    const prev = prevJobStatusRef.current;
+    if (currentJob?.id && prev.id === currentJob.id && prev.status && prev.status !== currentJob.status) {
+      if (currentJob.status === 'completed') {
+        studioAlerts.notify(`done:${currentJob.id}`, 'Translation Completed', currentJob.fileName || currentJob.id);
+      } else if (currentJob.status === 'error') {
+        studioAlerts.notify(`fail:${currentJob.id}`, 'Translation Error', currentJob.message || currentJob.fileName || currentJob.id);
+      }
+    }
+    prevJobStatusRef.current = { id: currentJob?.id, status: currentJob?.status };
+  }, [currentJob?.id, currentJob?.status, currentJob?.fileName, currentJob?.message, studioAlerts]);
+
+  const handleSaveGlossaryTerm = async (source: string, khmer: string) => {
+    const activeSeriesId = currentJob?.seriesId || selection.seriesId;
+    if (activeSeriesId) {
+      const latest = await apiRequest<{ revision: number }>(`/api/jobs/series/${encodeURIComponent(activeSeriesId)}`);
+      await apiRequest('/api/jobs/series', {
+        method: 'POST',
+        body: {
+          id: activeSeriesId,
+          revision: latest.revision,
+          action: 'import',
+          terms: [{ source, khmer, scope: 'series', category: 'Editor' }]
+        }
+      });
+      return;
+    }
+    setMovieContext((prev) => {
+      const line = `${source} -> ${khmer}`;
+      return prev.includes(line) ? prev : prev.trim() ? `${prev.trim()}\n${line}` : line;
+    });
+  };
   const [cast,setCast] = useState<{id:string;chinese:string;khmer:string}[]>([]);
   const visibleId = useRef<string | undefined>(undefined);
   visibleId.current = currentJob?.id;
@@ -2131,6 +2167,21 @@ export default function DashboardPage() {
           )}
 
           <SeriesLibrary selection={selection} select={setSelection} currentId={currentJob?.id} openJob={openSaved}/>
+          {studioAlerts.supported && (
+            <button
+              type="button"
+              onClick={() => void studioAlerts.toggle()}
+              title={studioAlerts.enabled ? 'Desktop alerts enabled (click to disable)' : 'Enable desktop alerts when jobs finish'}
+              aria-label="Toggle desktop alerts"
+              className={`h-7 px-2 rounded border text-xs inline-flex items-center gap-1 transition-colors ${
+                studioAlerts.enabled
+                  ? 'bg-teal-500/20 border-teal-500/40 text-teal-200'
+                  : 'bg-[#1f2229] border-[#2a2e37] text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              {studioAlerts.enabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+            </button>
+          )}
           {jobRunning && (
             <button
               type="button"
@@ -2846,6 +2897,8 @@ export default function DashboardPage() {
           ) : !showReelPanel ? (
             <StudioSubtitleEditor
               key={currentJob?.id || 'preview'}
+              jobId={currentJob?.id}
+              onSaveGlossaryTerm={handleSaveGlossaryTerm}
               review={currentJob ? workforceSnapshot?.jobs[currentJob.id] : undefined}
               cuesVersion={currentJob?.cuesVersion}
               report={currentJob?.qualityReport}

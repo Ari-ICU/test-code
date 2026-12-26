@@ -1,6 +1,7 @@
 'use client';
 
 import React, {useEffect, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {apiRequest, jobsService} from '@/services';
 import {JobArchives} from './JobArchives';
 import {Library, X} from 'lucide-react';
@@ -92,7 +93,7 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
     <button className="inline-flex items-center gap-1.5 rounded border border-zinc-700 px-2 py-1 text-xs hover:text-amber-300" onClick={()=>setOpen(true)}>
       <Library size={15}/>Library{selection.seriesId && <span className="text-amber-300"> · {selection.episodeId || 'Selected'}</span>}
     </button>
-    {open && <div className="fixed inset-0 z-[120] bg-black/70 flex items-center justify-center p-4 text-xs text-zinc-200 whitespace-normal">
+    {open && typeof document !== 'undefined' && createPortal(<div className="fixed inset-0 z-[120] bg-black/70 flex items-center justify-center p-4 text-xs text-zinc-200 whitespace-normal">
       <section role="dialog" aria-modal="true" aria-label="Localization library" className="w-full max-w-4xl max-h-[90vh] overflow-auto bg-[#181a1f] border border-zinc-700 rounded-xl shadow-xl">
         <header className="flex justify-between items-center border-b border-zinc-700 p-4">
           <h2 className="text-base font-semibold">Localization library</h2>
@@ -103,8 +104,9 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
             <button className={button} onClick={()=>load('')}>+ New series or movie</button>
             {list.map(s=><button key={s.id} onClick={()=>load(s.id).catch(fail)} className={'block text-left break-all '+(series?.id===s.id?'text-amber-300':'text-zinc-300')}>{s.title} · v{s.version}</button>)}
             <h3 className="border-t border-zinc-700 pt-4 text-zinc-400 uppercase tracking-wide">Saved jobs</h3>
-            {jobs.map(j=><button key={j.id} className={'block text-left w-full '+(currentId===j.id?'text-amber-300':'')} onClick={()=>openJob(j.id).then(()=>setOpen(false)).catch(fail)}>
-              <span className="block truncate">{j.fileName}</span><small>{j.episodeId} · {j.status} · {j.percent}%</small>
+            {jobs.map(j=><button key={j.id} className={'block text-left w-full py-1 rounded hover:bg-zinc-800/60 px-1.5 '+(currentId===j.id?'text-amber-300':'text-zinc-200')} onClick={()=>openJob(j.id).then(()=>setOpen(false)).catch(fail)}>
+              <span className="block truncate font-medium">{j.fileName || j.filename || j.id}</span>
+              <small className="text-zinc-400">{[j.episodeId, j.status, `${j.percent ?? 0}%`].filter(Boolean).join(' · ')}</small>
             </button>)}
           </aside>
           <main className="p-5 min-w-0 space-y-4">
@@ -192,6 +194,6 @@ export function SeriesLibrary({selection, select, currentId, openJob}: Props) {
           </main>
         </div>
       </section>
-    </div>}
+    </div>, document.body)}
   </>;
 }

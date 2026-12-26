@@ -3,10 +3,11 @@
 import { NameReader } from './NameReader';
 import type { StudyData } from './StudyCards';
 import { studyCue, pronunciation } from './pronunciation';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Layers,
   Maximize,
   Pause,
   Play,
@@ -42,6 +43,14 @@ interface StudioVideoPlayerProps {
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SUB_STYLE_KEY = 'studio_subtitle_preview_style_v1';
+type SubFontSize = 'sm' | 'md' | 'lg' | 'xl';
+const FONT_SIZE_CLASSES: Record<SubFontSize, string> = {
+  sm: 'text-sm sm:text-base lg:text-lg',
+  md: 'text-base sm:text-lg lg:text-xl',
+  lg: 'text-lg sm:text-xl lg:text-2xl',
+  xl: 'text-xl sm:text-2xl lg:text-3xl'
+};
 
 export function StudioVideoPlayer({
   videoRef,
@@ -70,6 +79,34 @@ export function StudioVideoPlayer({
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [showStylePanel, setShowStylePanel] = useState(false);
+  const [subFontSize, setSubFontSize] = useState<SubFontSize>('md');
+  const [hardsubMask, setHardsubMask] = useState(false);
+  const [maskOpacity, setMaskOpacity] = useState(0.85);
+  const [maskHeight, setMaskHeight] = useState(52);
+  const [maskBottom, setMaskBottom] = useState(16);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(SUB_STYLE_KEY);
+      if (!saved) return;
+      const parsed = JSON.parse(saved);
+      if (parsed.subFontSize && FONT_SIZE_CLASSES[parsed.subFontSize as SubFontSize]) setSubFontSize(parsed.subFontSize);
+      if (typeof parsed.hardsubMask === 'boolean') setHardsubMask(parsed.hardsubMask);
+      if (typeof parsed.maskOpacity === 'number') setMaskOpacity(parsed.maskOpacity);
+      if (typeof parsed.maskHeight === 'number') setMaskHeight(parsed.maskHeight);
+      if (typeof parsed.maskBottom === 'number') setMaskBottom(parsed.maskBottom);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SUB_STYLE_KEY,
+        JSON.stringify({ subFontSize, hardsubMask, maskOpacity, maskHeight, maskBottom })
+      );
+    } catch {}
+  }, [subFontSize, hardsubMask, maskOpacity, maskHeight, maskBottom]);
 
   const togglePlay = () => {
     const v = videoRef.current;
@@ -150,6 +187,18 @@ export function StudioVideoPlayer({
             />
 
             {selecting && <NameReader videoRef={videoRef} data={study || {}} close={closeReader}/>}
+            {/* Optional Hardsub Blur/Box Mask Preview */}
+            {!selecting && hardsubMask && (
+              <div
+                aria-label="Hardsub mask preview"
+                className="absolute inset-x-0 pointer-events-none z-[5] backdrop-blur-md transition-all"
+                style={{
+                  bottom: `${maskBottom}px`,
+                  height: `${maskHeight}px`,
+                  backgroundColor: `rgba(0, 0, 0, ${maskOpacity})`
+                }}
+              />
+            )}
             {/* Readable Khmer Subtitle Overlay */}
             {!selecting && activeSubtitles.length>0 && (
               <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">
@@ -158,7 +207,7 @@ export function StudioVideoPlayer({
                     const activeSubtitle = studyCue(raw);
                     const reading = showPinyin && !namesOnly && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
                     return <div key={raw.index} className="whitespace-pre-line">
-                      <div className="font-khmer text-white font-medium text-base sm:text-lg lg:text-xl leading-[1.7]">
+                      <div className={`font-khmer text-white font-medium leading-[1.7] ${FONT_SIZE_CLASSES[subFontSize]}`}>
                         {activeSubtitle.translatedText || activeSubtitle.text}
                       </div>
                       {showBilingualOverlay &&
@@ -192,7 +241,65 @@ export function StudioVideoPlayer({
       </div>
 
       {/* NLE Transport & Scrubber Bar */}
-      <div className="bg-[#15171c] border-t border-[#2a2e37] px-3 py-2 flex flex-col gap-1.5 flex-shrink-0">
+      <div className="relative bg-[#15171c] border-t border-[#2a2e37] px-3 py-2 flex flex-col gap-1.5 flex-shrink-0">
+        {showStylePanel && (
+          <div className="absolute bottom-full right-3 mb-2 z-30 w-64 rounded-lg border border-[#2a2e37] bg-[#15171c]/95 backdrop-blur p-3 shadow-2xl text-xs space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-zinc-200">Khmer Style & Hardsub Mask</span>
+              <button
+                type="button"
+                onClick={() => setShowStylePanel(false)}
+                className="text-zinc-400 hover:text-white text-[11px]"
+              >
+                Close
+              </button>
+            </div>
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">Subtitle Size</div>
+              <div className="grid grid-cols-4 gap-1">
+                {(['sm', 'md', 'lg', 'xl'] as SubFontSize[]).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setSubFontSize(sz)}
+                    className={`py-1 rounded uppercase text-[10px] font-mono border ${
+                      subFontSize === sz
+                        ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                        : 'bg-[#1f2229] border-[#2a2e37] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-2 pt-1 border-t border-[#2a2e37] cursor-pointer">
+              <span className="text-[11px] text-zinc-300">Cover Chinese Hardsub</span>
+              <input
+                type="checkbox"
+                checked={hardsubMask}
+                onChange={(e) => setHardsubMask(e.target.checked)}
+                className="accent-teal-500"
+              />
+            </label>
+            {hardsubMask && (
+              <div className="space-y-2 pt-1 text-[11px] text-zinc-400">
+                <label className="block">
+                  <div className="flex justify-between"><span>Mask Opacity</span><span>{Math.round(maskOpacity * 100)}%</span></div>
+                  <input type="range" min={0.3} max={1} step={0.05} value={maskOpacity} onChange={(e) => setMaskOpacity(Number(e.target.value))} className="w-full accent-teal-500 h-1" />
+                </label>
+                <label className="block">
+                  <div className="flex justify-between"><span>Mask Height</span><span>{maskHeight}px</span></div>
+                  <input type="range" min={28} max={120} step={4} value={maskHeight} onChange={(e) => setMaskHeight(Number(e.target.value))} className="w-full accent-teal-500 h-1" />
+                </label>
+                <label className="block">
+                  <div className="flex justify-between"><span>Bottom Offset</span><span>{maskBottom}px</span></div>
+                  <input type="range" min={0} max={96} step={4} value={maskBottom} onChange={(e) => setMaskBottom(Number(e.target.value))} className="w-full accent-teal-500 h-1" />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
         {/* Precision Seek Bar */}
         <div
           className="group relative h-3 flex items-center cursor-pointer"
@@ -308,6 +415,19 @@ export function StudioVideoPlayer({
                 aria-label="Volume"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowStylePanel((v) => !v)}
+              title="Khmer subtitle size & hardsub mask preview"
+              className={`p-1 rounded border transition-colors ${
+                showStylePanel || hardsubMask
+                  ? 'bg-teal-500/20 border-teal-500/40 text-teal-300'
+                  : 'border-transparent text-zinc-400 hover:text-white hover:bg-[#262a33]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+            </button>
 
             <button
               type="button"

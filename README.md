@@ -12,7 +12,7 @@ Run `npm run dev` and open [Projects](http://localhost:3000/projects) to import 
 
 **Human quality remains unverified.** For the V4 baseline see the [implementation report](docs/v4/RELEASE-NOTES.md), [checks](docs/v4/TEST-REPORT.md) and [limitations](docs/v4/KNOWN-LIMITATIONS.md). Read [migration and backup](docs/v4/DATA-SAFETY.md) before upgrading. The backend defaults to loopback. Use one backend process.
 
-- [Architecture](docs/v4/ARCHITECTURE.md), [prompt contract](docs/v4/PROMPT-SPECIFICATION.md) and [Khmer editorial standard](docs/v4/KHMER-LINGUISTIC-STANDARD.md)
+- [Architecture](docs/v4/ARCHITECTURE.md), [pipeline architecture diagram](architecture-diagrams/pipeline_architecture_diagram.md), [prompt contract](docs/v4/PROMPT-SPECIFICATION.md) and [Khmer editorial standard](docs/v4/KHMER-LINGUISTIC-STANDARD.md)
 - [Novel workflow](docs/v4/NOVEL-WORKFLOW.md) and [provider recovery](docs/v4/BROWSER-RELIABILITY.md)
 - [Human benchmark import](docs/v4/BENCHMARK-METHODOLOGY.md) and [results](docs/v4/BENCHMARK-RESULTS.md)
 
@@ -58,11 +58,12 @@ gemini-router/
 ├── frontend/                         # Next.js App Router + Tailwind + Framer Motion (:3000)
 │   └── src/
 │       ├── app/
-│       │   ├── page.tsx              # Studio Workspace (player, timeline, subtitle editor, exports)
-│       │   ├── workforce/page.tsx    # 3-Room AI Workforce dashboard & human QA approval UI
+│       │   ├── page.tsx              # Studio Workspace (redesigned import workspace, translation options, player, timeline, subtitle editor, exports)
+│       │   ├── workforce/page.tsx    # 3-Room AI Workforce dashboard & human QA approval UI (single & batch approve)
 │       │   └── accounts/page.tsx     # Gemini & ChatGPT Chrome account pool manager
-│       ├── components/studio/        # WorkforceOfficeScene (3 rooms), SubtitleEditor, Timeline
+│       ├── components/studio/        # WorkforceOfficeScene (3 rooms), SubtitleEditor, Timeline, SyncDashboard, DuplicateReview
 │       └── services/                 # Centralized API client (auth, accounts, browser, workforce, jobs)
+├── architecture-diagrams/            # End-to-end pipeline & benchmark diagrams (pipeline_architecture_diagram.md)
 ├── data/
 │   ├── chrome-profile/               # Persistent Gemini Chrome profile (default port 9223)
 │   └── chrome-profiles/<accountId>/  # Isolated persistent Chrome profiles for ChatGPT accounts (port 9226+)
@@ -111,7 +112,7 @@ gemini-router/
   - Preserves intentional English technical terms (`DEFAULT_ALLOWED_ENGLISH_TERMS` + configurable `options.allowedEnglishTerms`) and configured `allowedChineseTerms`.
 - **Cue Data Protection (`backend/src/workforce/review-validator.ts`)**:
   - Keeps `originalChinese`, `originalTranslation`, `geminiSuggestion`, `chatgptSuggestion`, `approvedCorrection`, `finalTranslation`, and `revisionHistory` separate on every cue.
-  - Supports human **Approve** (`POST /api/workforce/jobs/:jobId/findings/:findingId/approve`) and **Revert** (`.../revert`) in `/workforce`.
+  - Supports human **Approve** (`POST /api/workforce/jobs/:jobId/findings/:findingId/approve`), **Batch Approve All** (`POST /api/workforce/jobs/:jobId/findings/approve-all`), and **Revert** (`.../revert`) in `/workforce`.
   - Human-approved lines (`humanApproved: true`) are protected and will not be overwritten by later automated AI passes.
 
 ---

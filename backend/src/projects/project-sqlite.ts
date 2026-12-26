@@ -23,6 +23,7 @@ export class ProjectSqlite {
     if (!fs.existsSync(file)) return undefined;
     const {DatabaseSync} = require('node:sqlite');
     const db = new DatabaseSync(file);
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
     db.prepare('SELECT id, revision, current, backup FROM projects LIMIT 0').all();
     return new ProjectSqlite(db);
   }
