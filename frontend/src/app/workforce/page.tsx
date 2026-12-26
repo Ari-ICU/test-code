@@ -313,7 +313,6 @@ export default function WorkforcePage() {
             >
               Workspace
             </Link>
-            <Link href="/projects" className="px-2 py-1 text-zinc-400 hover:text-white">Projects</Link>
             <span className="px-2.5 py-1.5 rounded-md bg-teal-400/10 text-teal-300 font-medium inline-flex items-center gap-1.5">
               <Bot className="w-3.5 h-3.5" />
               AI Workforce
