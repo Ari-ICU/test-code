@@ -1430,6 +1430,7 @@ async function extractEpisodeGlossaryViaBrowser(sourceLines, geminiBrowser, opti
     `   - Following lines: SOURCE -> KHMER for people, places, organizations and specialist terminology.\n` +
     `RULES:\n` +
     `- Respect the project glossary. Choose natural ${targetName} forms for this context. Keep approved technical spellings.\n` +
+    `- CRITICAL PROPER NOUN RULE: NEVER translate character names or place/city/clan proper names literally by their dictionary meaning (e.g., 清水 as a name/place MUST be transliterated phonetically as ឈីងស៊ួយ, NEVER literally as ទឹកថ្លា). Always transliterate proper names phonetically into ${targetName}.\n` +
     `- Output ONLY the SERIES line + compact "SOURCE -> KHMER" lines inside one code block (max 40 most important entries). No explanations.\n` +
     fileHint +
     userNotes +

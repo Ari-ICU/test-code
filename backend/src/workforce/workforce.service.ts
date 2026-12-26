@@ -3455,7 +3455,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
                   `You are a professional Chinese-to-Khmer translator.\n` +
                   JSON.stringify(guidance(numberedLines)) + '\n' + getTranslationStyleGuide('km', job.translationStyle || 'natural') + '\n' +
                   (this.translationService.localizationContext?.(job,slice) || '') + '\n' +
-                  `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms. Do NOT leave untranslated Chinese/Thai/Lao characters or copy the source.\n` +
+                  `Translate each numbered Chinese line into natural spoken Khmer. Preserve exact IDs ${ids.map(id=>'['+id+']').join(', ')}, character names, and context-specific terms. NEVER translate Chinese character names or place names literally by meaning (e.g., 清水 -> ឈីងស៊ួយ, NEVER ទឹកថ្លា); always transliterate proper names phonetically into Khmer or use the glossary spelling. Do NOT leave untranslated Chinese/Thai/Lao characters or copy the source.\n` +
                   (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
                   sceneContext(job.cues,batch.startCueIndex,batch.endCueIndex) + '\n' +
                   (qualityHint ? `${qualityHint}\n` : '') +
@@ -4130,7 +4130,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             reviewContext +
             (requireDetails ? '' : `For each review include scores as an object with these keys: ${semanticDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n`) +
             `Verify any proposedEditForVerification against Chinese before adopting it in correctedKhmer. Compare against Chinese directly. Check missing or invented meaning, negation, agent and patient, pronouns, speaker relationships, ranks, names, terminology, idioms and cultural accuracy. Suggest only targeted fixes.\n` +
-            `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
+            `Review every item in this batch. Preserve intentional English technical terms and approved glossary context-specific terms/character names. Flag and fix any Chinese character name or place name that was translated literally by dictionary meaning (e.g., 清水 translated as ទឹកថ្លា instead of phonetic ឈីងស៊ួយ) back to phonetic Khmer transliteration. Do NOT rewrite already-good Khmer lines. NEVER change or invent subtitle IDs, NEVER merge unrelated lines, and NEVER modify timestamps during linguistic correction.\n` +
             'For timing suggestions include proposedStartMs, proposedEndMs and timestampEvidence.\n' +
             (requireDetails ? compactReviewFormat : reviewFormat)(semanticDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
@@ -4520,7 +4520,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
             reviewContext +
             (requireDetails ? '' : `For each review include scores as an object with these keys: ${languageDimensions.join(', ')}. Rate 1 (poor) to 5 (excellent), integers only.\n`) +
             `Act as a native Cambodian movie subtitle editor. Check naturalness, grammar, dialogue flow, personality, emotion, readability and speakability separately. Compare every suggestion to the Chinese and preserve its precise meaning.\n` +
-            `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, or mixed-script leftovers. Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary context-specific terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
+            `Only suggest a correction if a Khmer line still has grammar defects, awkward phrasing, wrong tone, mixed-script leftovers, or a character/place proper name translated literally by meaning (e.g., 清水 -> ទឹកថ្លា instead of phonetic ឈីងស៊ួយ). Keep already-good Khmer lines approved unchanged. Preserve intentional English technical terms and approved glossary context-specific terms/character names. NEVER change or invent subtitle IDs, and NEVER modify timestamps.\n` +
             (requireDetails ? compactReviewFormat : reviewFormat)(languageDimensions) +
             (!job.seriesId && job.episodeGlossary ? `Glossary:\n${job.episodeGlossary}\n` : '') +
             (hint ? hint + '\n' : '') +

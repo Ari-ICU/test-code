@@ -398,3 +398,11 @@ test('External alert dispatcher deduplicates repeated alerts and skips cleanly w
     if (prevHook!==undefined) process.env.STUDIO_NOTIFICATION_WEBHOOK_URL=prevHook;
   }
 });
+
+test('Translation rules explicitly prohibit literal meaning-translation of character and place proper nouns',()=>{
+  const {rules}=require('../src/projects/rules');
+  const text=rules('natural',true);
+  assert.match(text,/NEVER translate Chinese character names or place/i);
+  assert.match(text,/清水/);
+  assert.match(text,/ឈីងស៊ួយ/);
+});
