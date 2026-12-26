@@ -5,7 +5,7 @@ import { ReelPreview } from '@/components/studio/ReelPreview';
 import {SyncDashboard, type SyncReport} from '@/components/studio/SyncDashboard';
 import {RealTimeQualityDashboard, type LiveQualityMetrics} from '@/components/studio/RealTimeQualityDashboard';
 import { buildCueIndex, followVideoFrames } from '@/components/studio/timelineTiming';
-import { PanelsTopLeft, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard, Bell, BellOff } from 'lucide-react';
+import { PanelsTopLeft, UsersRound, Scan, Shrink, MonitorPlay, Clapperboard, Bell, BellOff, BookOpen } from 'lucide-react';
 import { useStudioNotifications } from '@/components/studio/useStudioNotifications';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -2118,6 +2118,12 @@ export default function DashboardPage() {
             <span className="px-2 py-1 rounded bg-[#232730] text-zinc-100 font-medium">
               <PanelsTopLeft /> Workspace
             </span>
+            <Link
+              href="/recap"
+              className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
+            >
+              <BookOpen /> Recap
+            </Link>
             <Link
               href="/workforce"
               className="px-2 py-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#1f2229] transition-colors"
