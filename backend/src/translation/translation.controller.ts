@@ -537,6 +537,55 @@ export class TranslationController {
     });
   }
 
+  @Post('novel-youtube-meta')
+  async fetchNovelYoutubeMeta(@Body() body: { url?: string }) {
+    const rawUrl = String(body?.url || '').trim();
+    if (!rawUrl) throw new BadRequestException('YouTube URL is required');
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new BadRequestException('Invalid URL format');
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (host !== 'youtube.com' && host !== 'm.youtube.com' && host !== 'youtu.be') {
+      throw new BadRequestException('Only youtube.com or youtu.be URLs are supported');
+    }
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(rawUrl)}&format=json`;
+      const res = await fetch(oembedUrl, { signal: AbortSignal.timeout(6000) });
+      if (!res.ok) throw new BadRequestException(`Could not fetch YouTube metadata (HTTP ${res.status})`);
+      const data: any = await res.json();
+      const title = String(data?.title || '').trim();
+      const epMatch = title.match(/(?:EP|Episode|第)\s*0*(\d{1,4})/i);
+      const isPreview = /preview|trailer|\bPV\b|预告|搶先看|抢先看/i.test(title);
+      const chapter = epMatch
+        ? `EP ${epMatch[1]}${isPreview ? ' Preview' : ''}`
+        : isPreview
+        ? 'Latest Preview'
+        : 'Latest Episode';
+      const cleanedTitle = title
+        .replace(/\[[^\]]*\]|【[^】]*】/g, ' ')
+        .replace(/(?:EP|Episode|第)\s*0*\d{1,4}\s*[集话話]?/gi, ' ')
+        .replace(/\b(?:preview|trailer|pv|eng\s*sub|multi\s*sub|4k|1080p|hd|full|donghua|anime)\b/gi, ' ')
+        .replace(/[|｜/\-–—]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return {
+        ok: true,
+        rawTitle: title,
+        authorName: String(data?.author_name || '').trim(),
+        thumbnailUrl: String(data?.thumbnail_url || '').trim(),
+        novelTitle: cleanedTitle || title,
+        chapter,
+        contentType: isPreview ? 'preview' : 'episode'
+      };
+    } catch (err: any) {
+      if (typeof err?.getStatus === 'function') throw err;
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Failed to fetch YouTube metadata'));
+    }
+  }
+
   @Post('novel-upload-preview')
   async uploadNovelPreview(@Req() req: any, @Query('fileName') rawFileName?: string) {
     try {

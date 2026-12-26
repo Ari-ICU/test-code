@@ -60,6 +60,9 @@ const PRESET_SERIES = [
 export default function RecapStudioPage() {
   const [novelTitle, setNovelTitle] = useState('Renegade Immortal (仙逆)');
   const [chapter, setChapter] = useState('Latest Preview');
+  const [youtubeUrl, setYoutubeUrl] = useState('');
+  const [fetchingMeta, setFetchingMeta] = useState(false);
+  const [metaSourceNote, setMetaSourceNote] = useState('');
   const [contentType, setContentType] = useState<'preview' | 'episode' | 'novel_chapter'>('preview');
   const [recapStyle, setRecapStyle] = useState<'full' | 'qa_story' | 'reel' | 'breakdown'>('full');
   const [viewerQuestion, setViewerQuestion] = useState('');
@@ -87,6 +90,34 @@ export default function RecapStudioPage() {
   const [ttsPlayingIdx, setTtsPlayingIdx] = useState<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFetchYoutubeMeta = async () => {
+    const url = youtubeUrl.trim();
+    if (!url) return;
+    setFetchingMeta(true);
+    setError('');
+    setMetaSourceNote('');
+    try {
+      const meta = await apiRequest<{
+        ok?: boolean;
+        rawTitle?: string;
+        novelTitle?: string;
+        chapter?: string;
+        contentType?: 'preview' | 'episode';
+      }>('/api/jobs/novel-youtube-meta', {
+        method: 'POST',
+        body: { url }
+      });
+      if (meta?.novelTitle) setNovelTitle(meta.novelTitle);
+      if (meta?.chapter) setChapter(meta.chapter);
+      if (meta?.contentType) setContentType(meta.contentType);
+      if (meta?.rawTitle) setMetaSourceNote(`Detected: ${meta.rawTitle}`);
+    } catch (err: any) {
+      setError(err?.message || 'Could not fetch YouTube metadata');
+    } finally {
+      setFetchingMeta(false);
+    }
+  };
 
   const handleUploadPreview = async (file: File) => {
     setUploadingPreview(true);
@@ -283,6 +314,30 @@ export default function RecapStudioPage() {
               {error}
             </div>
           )}
+
+          <div className="space-y-1.5 rounded-lg border border-[#2a2e37] bg-[#0f1115] p-2.5">
+            <label className="text-[11px] font-medium text-teal-300">
+              YouTube Preview URL (Metadata Only · Copyright Safe)
+            </label>
+            <div className="flex gap-1.5">
+              <input
+                type="url"
+                value={youtubeUrl}
+                onChange={(e) => setYoutubeUrl(e.target.value)}
+                placeholder="https://www.youtube.com/watch?v=..."
+                className="flex-1 min-w-0 rounded border border-[#2a2e37] bg-[#15171c] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-teal-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={fetchingMeta || !youtubeUrl.trim()}
+                onClick={handleFetchYoutubeMeta}
+                className="rounded bg-teal-500/20 border border-teal-500/40 px-2.5 py-1.5 text-xs font-medium text-teal-200 hover:bg-teal-500/30 disabled:opacity-40 shrink-0"
+              >
+                {fetchingMeta ? 'Reading...' : 'Auto-Fill'}
+              </button>
+            </div>
+            {metaSourceNote && <p className="text-[10px] text-emerald-300 truncate">{metaSourceNote}</p>}
+          </div>
 
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-zinc-300">Series / Novel Title</label>
