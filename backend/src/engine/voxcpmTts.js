@@ -17,6 +17,8 @@ const BACKEND_ROOT = path.resolve(__dirname, '..', '..');
 const VENV_PYTHON = process.env.VOXCPM_PYTHON || path.join(BACKEND_ROOT, '.venv-voxcpm', 'bin', 'python');
 const WORKER_SCRIPT = path.join(BACKEND_ROOT, 'scripts', 'voxcpm_worker.py');
 const VOICES_DIR = path.join(BACKEND_ROOT, 'data', 'voices');
+const VOICES_PROFILES_DIR = path.join(VOICES_DIR, 'profiles');
+const PROFILES_INDEX_PATH = path.join(VOICES_DIR, 'profiles.json');
 const NARRATOR_VOICE_PATH = path.join(VOICES_DIR, 'narrator.wav');
 const NARRATOR_META_PATH = path.join(VOICES_DIR, 'narrator.json');
 const LOAD_TIMEOUT_MS = Number(process.env.VOXCPM_LOAD_TIMEOUT_MS || 20 * 60 * 1000);
@@ -34,9 +36,42 @@ function isVoxcpmAvailable() {
   return fs.existsSync(VENV_PYTHON) && fs.existsSync(WORKER_SCRIPT);
 }
 
+function readProfilesIndex() {
+  try {
+    if (fs.existsSync(PROFILES_INDEX_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(PROFILES_INDEX_PATH, 'utf8'));
+      const profiles = Array.isArray(parsed?.profiles)
+        ? parsed.profiles.filter((p) => p && p.id && p.wavPath && fs.existsSync(p.wavPath))
+        : [];
+      return {
+        activeId: parsed?.activeId && profiles.some((p) => p.id === parsed.activeId) ? parsed.activeId : (profiles[0]?.id || null),
+        profiles
+      };
+    }
+  } catch (_) {}
+  return { activeId: null, profiles: [] };
+}
+
+function writeProfilesIndex(index) {
+  fs.mkdirSync(VOICES_DIR, { recursive: true });
+  fs.writeFileSync(PROFILES_INDEX_PATH, JSON.stringify(index, null, 2), 'utf8');
+}
+
 function getNarratorVoiceInfo() {
+  const index = readProfilesIndex();
+  const publicProfiles = index.profiles.map((p) => ({
+    id: p.id,
+    name: p.name || p.originalName || 'Voice',
+    fileName: p.originalName || 'narrator.wav',
+    createdAt: p.createdAt || p.updatedAt || null
+  }));
   if (!fs.existsSync(NARRATOR_VOICE_PATH)) {
-    return { configured: false, voxcpmAvailable: isVoxcpmAvailable() };
+    return {
+      configured: false,
+      voxcpmAvailable: isVoxcpmAvailable(),
+      activeProfileId: null,
+      profiles: publicProfiles
+    };
   }
   const stat = fs.statSync(NARRATOR_VOICE_PATH);
   let meta = {};
@@ -53,15 +88,17 @@ function getNarratorVoiceInfo() {
     refText: meta.refText || '',
     sizeBytes: stat.size,
     mtimeMs: Math.round(stat.mtimeMs),
-    updatedAt: meta.updatedAt || new Date(stat.mtimeMs).toISOString()
+    updatedAt: meta.updatedAt || new Date(stat.mtimeMs).toISOString(),
+    activeProfileId: index.activeId,
+    profiles: publicProfiles
   };
 }
 
-function saveNarratorVoiceFromFile(srcPath, originalName = 'narrator.wav', refText = '') {
+function saveNarratorVoiceFromFile(srcPath, originalName = 'narrator.wav', refText = '', label = '') {
   if (!srcPath || !fs.existsSync(srcPath)) {
     throw new Error('Uploaded voice sample file not found');
   }
-  fs.mkdirSync(VOICES_DIR, { recursive: true });
+  fs.mkdirSync(VOICES_PROFILES_DIR, { recursive: true });
   const tmpOut = path.join(VOICES_DIR, `narrator_tmp_${Date.now()}.wav`);
   try {
     // Clean studio vocal chain: strip headset mic plosives ("phuk-phuk"), clicks, room noise & dead pauses,
@@ -91,13 +128,34 @@ function saveNarratorVoiceFromFile(srcPath, originalName = 'narrator.wav', refTe
       ],
       { maxBuffer: 20 * 1024 * 1024 }
     );
+    const profileId = `voice_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const profileWavPath = path.join(VOICES_PROFILES_DIR, `${profileId}.wav`);
+    const safeOrigName = path.basename(originalName || 'narrator.wav');
+    const cleanLabel = String(label || '').trim() || safeOrigName.replace(/\.[^.]+$/, '').slice(0, 36);
+
+    fs.copyFileSync(tmpOut, profileWavPath);
     fs.renameSync(tmpOut, NARRATOR_VOICE_PATH);
+
+    const nowIso = new Date().toISOString();
     const meta = {
-      originalName: path.basename(originalName || 'narrator.wav'),
+      originalName: safeOrigName,
       refText: String(refText || '').trim(),
-      updatedAt: new Date().toISOString()
+      updatedAt: nowIso
     };
     fs.writeFileSync(NARRATOR_META_PATH, JSON.stringify(meta, null, 2), 'utf8');
+
+    const index = readProfilesIndex();
+    index.profiles.push({
+      id: profileId,
+      name: cleanLabel,
+      originalName: safeOrigName,
+      refText: meta.refText,
+      wavPath: profileWavPath,
+      createdAt: nowIso
+    });
+    index.activeId = profileId;
+    writeProfilesIndex(index);
+
     return getNarratorVoiceInfo();
   } catch (err) {
     try {
@@ -107,14 +165,70 @@ function saveNarratorVoiceFromFile(srcPath, originalName = 'narrator.wav', refTe
   }
 }
 
-function clearNarratorVoice() {
+function selectNarratorVoiceProfile(profileId) {
+  const index = readProfilesIndex();
+  const target = index.profiles.find((p) => p.id === profileId);
+  if (!target || !fs.existsSync(target.wavPath)) {
+    throw new Error('Voice profile not found');
+  }
+  fs.copyFileSync(target.wavPath, NARRATOR_VOICE_PATH);
+  const meta = {
+    originalName: target.originalName || `${target.name}.wav`,
+    refText: target.refText || '',
+    updatedAt: new Date().toISOString()
+  };
+  fs.writeFileSync(NARRATOR_META_PATH, JSON.stringify(meta, null, 2), 'utf8');
+  index.activeId = target.id;
+  writeProfilesIndex(index);
+  return getNarratorVoiceInfo();
+}
+
+function clearNarratorVoice(profileId) {
+  const index = readProfilesIndex();
+  if (profileId) {
+    const target = index.profiles.find((p) => p.id === profileId);
+    if (target) {
+      try {
+        if (target.wavPath && fs.existsSync(target.wavPath)) fs.unlinkSync(target.wavPath);
+      } catch (_) {}
+    }
+    index.profiles = index.profiles.filter((p) => p.id !== profileId);
+    if (index.activeId === profileId) {
+      const next = index.profiles[0] || null;
+      index.activeId = next ? next.id : null;
+      if (next && fs.existsSync(next.wavPath)) {
+        fs.copyFileSync(next.wavPath, NARRATOR_VOICE_PATH);
+        fs.writeFileSync(
+          NARRATOR_META_PATH,
+          JSON.stringify(
+            { originalName: next.originalName || `${next.name}.wav`, refText: next.refText || '', updatedAt: new Date().toISOString() },
+            null,
+            2
+          ),
+          'utf8'
+        );
+      } else {
+        try {
+          if (fs.existsSync(NARRATOR_VOICE_PATH)) fs.unlinkSync(NARRATOR_VOICE_PATH);
+        } catch (_) {}
+        try {
+          if (fs.existsSync(NARRATOR_META_PATH)) fs.unlinkSync(NARRATOR_META_PATH);
+        } catch (_) {}
+      }
+    }
+    writeProfilesIndex(index);
+    return getNarratorVoiceInfo();
+  }
+
   try {
     if (fs.existsSync(NARRATOR_VOICE_PATH)) fs.unlinkSync(NARRATOR_VOICE_PATH);
   } catch (_) {}
   try {
     if (fs.existsSync(NARRATOR_META_PATH)) fs.unlinkSync(NARRATOR_META_PATH);
   } catch (_) {}
-  return { configured: false, voxcpmAvailable: isVoxcpmAvailable() };
+  index.activeId = null;
+  writeProfilesIndex(index);
+  return getNarratorVoiceInfo();
 }
 
 function resetIdleTimer() {
@@ -302,6 +416,7 @@ module.exports = {
   shutdownVoxcpm,
   getNarratorVoiceInfo,
   saveNarratorVoiceFromFile,
+  selectNarratorVoiceProfile,
   clearNarratorVoice,
   NARRATOR_VOICE_PATH
 };

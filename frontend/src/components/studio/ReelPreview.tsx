@@ -127,16 +127,20 @@ export function ReelPreview({ src, showPinyin, start, duration, cues, title, bad
             onPlay={() => { onPlay(); setPlaying(true); }}
             onPause={() => setPlaying(false)}
             onError={() => setError('Unable to load video.')} />
-          {cue && <div className="reel-dialogue"><span>{cue.translatedText || cue.text}</span></div>}
         </div>
         <div className="reel-follow" data-learning={showPinyin}>
-          {reading && cue && (
-            <div className="reel-reading">
-              {cue.translatedText && <div lang="zh">{cue.text}</div>}
-              <div lang="zh-Latn-pinyin">{reading}</div>
+          {cue && (
+            <div className="reel-bilingual-card">
+              <div className="reel-khmer font-khmer" lang="km">{cue.translatedText || cue.text}</div>
+              {reading && (
+                <div className="reel-reading">
+                  {cue.translatedText && <div lang="zh">{cue.text}</div>}
+                  <div lang="zh-Latn-pinyin">{reading}</div>
+                </div>
+              )}
             </div>
           )}
-          {cta && <span>{cta}</span>}
+          {cta && <span className="reel-cta">{cta}</span>}
         </div>
       </div>
       <div className="reel-transport">

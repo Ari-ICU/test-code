@@ -414,20 +414,53 @@ export default function AccountPoolVisualizer() {
             <h1 className="text-2xl font-semibold tracking-tight">Accounts</h1>
             <p className="text-sm text-zinc-400 mt-1">Manage browser profiles for translation and review.</p>
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={pending}
-            onClick={() =>
-              run(async () => {
-                await accountsService.detectAll();
-                return 'Profile checks complete.';
-              })
-            }
-          >
-            <RefreshCw className={pending ? 'animate-spin' : ''} size={14} />
-            Check all profiles
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              size="sm"
+              variant="default"
+              disabled={pending || offline || accounts.length === 0}
+              onClick={() =>
+                run(async () => {
+                  const res = await accountsService.connectAll<{
+                    results?: {
+                      launched?: string[];
+                      alreadyConnected?: string[];
+                      skipped?: string[];
+                      failed?: Array<{ id: string; error: string }>;
+                    };
+                  }>();
+                  const launched = res?.results?.launched?.length ?? 0;
+                  const already = res?.results?.alreadyConnected?.length ?? 0;
+                  const failedCount = res?.results?.failed?.length ?? 0;
+                  if (launched === 0 && failedCount === 0 && already > 0) {
+                    return `All ${already} profile${already === 1 ? '' : 's'} are already online.`;
+                  }
+                  const parts: string[] = [];
+                  if (launched > 0) parts.push(`Connected ${launched}`);
+                  if (already > 0) parts.push(`${already} already online`);
+                  if (failedCount > 0) parts.push(`${failedCount} failed`);
+                  return parts.length > 0 ? `${parts.join(' · ')}.` : 'Connect all complete.';
+                })
+              }
+            >
+              <Globe size={14} />
+              Connect all
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={pending}
+              onClick={() =>
+                run(async () => {
+                  await accountsService.detectAll();
+                  return 'Profile checks complete.';
+                })
+              }
+            >
+              <RefreshCw className={pending ? 'animate-spin' : ''} size={14} />
+              Check all profiles
+            </Button>
+          </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[

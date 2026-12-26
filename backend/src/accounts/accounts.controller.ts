@@ -16,6 +16,11 @@ export class AccountsController {
     return await this.accountsService.detectAllAccounts();
   }
 
+  @Post('connect-all')
+  async connectAllAccounts() {
+    return await this.accountsService.connectAllAccounts();
+  }
+
   @Post('launch-new')
   async launchNewAccount(
     @Body()

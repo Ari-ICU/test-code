@@ -46,10 +46,10 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SUB_STYLE_KEY = 'studio_subtitle_preview_style_v1';
 type SubFontSize = 'sm' | 'md' | 'lg' | 'xl';
 const FONT_SIZE_CLASSES: Record<SubFontSize, string> = {
-  sm: 'text-sm sm:text-base lg:text-lg',
-  md: 'text-base sm:text-lg lg:text-xl',
-  lg: 'text-lg sm:text-xl lg:text-2xl',
-  xl: 'text-xl sm:text-2xl lg:text-3xl'
+  sm: 'text-xs sm:text-sm lg:text-base',
+  md: 'text-sm sm:text-base lg:text-lg',
+  lg: 'text-base sm:text-lg lg:text-xl',
+  xl: 'text-lg sm:text-xl lg:text-2xl'
 };
 
 export function StudioVideoPlayer({
@@ -199,31 +199,40 @@ export function StudioVideoPlayer({
                 }}
               />
             )}
-            {/* Readable Khmer Subtitle Overlay */}
-            {!selecting && activeSubtitles.length>0 && (
-              <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none z-10">
-                <div className="inline-block bg-black/85 px-4 py-1.5 rounded-md border border-white/10 max-w-3xl shadow-lg">
-                  {activeSubtitles.map(raw=>{
+            {/* Readable Bilingual Subtitle Overlay */}
+            {!selecting && activeSubtitles.length > 0 && (
+              <div className="absolute bottom-2 inset-x-4 text-center pointer-events-none z-10">
+                <div className="inline-block bg-[#080a0f]/88 backdrop-blur-md px-4 py-1.5 rounded-lg border border-white/12 max-w-3xl shadow-[0_6px_24px_rgba(0,0,0,0.7)]">
+                  {activeSubtitles.map((raw) => {
                     const activeSubtitle = studyCue(raw);
-                    const reading = showPinyin && !namesOnly && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
-                    return <div key={raw.index} className="whitespace-pre-line">
-                      <div className={`font-khmer text-white font-medium leading-[1.7] ${FONT_SIZE_CLASSES[subFontSize]}`}>
-                        {activeSubtitle.translatedText || activeSubtitle.text}
-                      </div>
-                      {showBilingualOverlay &&
-                        activeSubtitle.text &&
-                        activeSubtitle.translatedText &&
-                        activeSubtitle.text !== activeSubtitle.translatedText && (
-                          <div className="text-zinc-300 text-xs sm:text-sm font-sans mt-0.5 leading-snug">
-                            {activeSubtitle.text}
+                    const reading =
+                      showPinyin && !namesOnly && showBilingualOverlay && pronunciation(activeSubtitle?.text || '');
+                    const showChinese =
+                      showBilingualOverlay &&
+                      activeSubtitle.text &&
+                      activeSubtitle.translatedText &&
+                      activeSubtitle.text !== activeSubtitle.translatedText;
+                    return (
+                      <div key={raw.index} className="whitespace-pre-line">
+                        <div
+                          className={`font-khmer text-white font-semibold tracking-normal leading-[1.55] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] ${FONT_SIZE_CLASSES[subFontSize]}`}
+                        >
+                          {activeSubtitle.translatedText || activeSubtitle.text}
+                        </div>
+                        {(showChinese || reading) && (
+                          <div className="mt-0.5 pt-0.5 border-t border-white/10 flex flex-wrap items-baseline justify-center gap-x-2 text-xs sm:text-[13px] leading-snug">
+                            {showChinese && (
+                              <span className="text-zinc-200/90 font-sans">{activeSubtitle.text}</span>
+                            )}
+                            {reading && (
+                              <span lang="zh-Latn-pinyin" className="text-amber-200/95 break-words">
+                                {reading}
+                              </span>
+                            )}
                           </div>
                         )}
-                      {reading && (
-                        <div lang="zh-Latn-pinyin" className="mt-1 text-amber-200 text-sm sm:text-base leading-snug break-words">
-                          {reading}
-                        </div>
-                      )}
-                    </div>;
+                      </div>
+                    );
                   })}
                 </div>
               </div>

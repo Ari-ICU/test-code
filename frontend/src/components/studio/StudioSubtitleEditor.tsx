@@ -535,43 +535,75 @@ export function StudioSubtitleEditor({
                   <div className="text-[11px] text-amber-300">{ttsError}</div>
                 )}
 
-                <label className="cue-language"><span>ZH</span>
-                {/* Original Chinese Source Input */}
-                <input
-                  type="text" lang="zh" aria-label="Chinese source"
-                  readOnly={protectedLine} value={cue.text || ''}
-                  onChange={(e) => onOriginalTextChange(idx, e.target.value)}
-                  onBlur={() => onCueBlur?.()}
-                  className="w-full bg-transparent hover:bg-[#121316]/60 focus:bg-[#121316] border border-transparent focus:border-[#2a2e37] rounded px-2 py-1 text-[11px] text-zinc-400 focus:text-zinc-200 focus:outline-none"
-                  placeholder="Original Chinese dialogue..."
-                />
-
-                </label>
-                {showPinyin && reading && (
-                  <div className="cue-language cue-pinyin">
-                    <span aria-hidden="true">PY</span>
-                    <p lang="zh-Latn-pinyin" aria-label="Pinyin" className="px-2 pb-1 text-[13px] leading-5 text-amber-200 break-words select-text">
-                      {reading}
-                    </p>
+                {/* Unified Bilingual Subtitle Card (ZH + PY + KM) */}
+                <div className="cue-bilingual rounded-lg border border-[#2a3342] bg-[#0e1219] overflow-hidden transition-colors focus-within:border-teal-400/70">
+                  {/* Chinese Source Strip */}
+                  <div className="bg-[#141a24]/90 border-b border-[#222a38] px-2.5 py-1.5 space-y-1">
+                    <label className="cue-language flex items-start gap-2">
+                      <span className="mt-1 shrink-0 inline-flex items-center justify-center rounded bg-sky-500/15 border border-sky-400/25 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-sky-300">
+                        ZH
+                      </span>
+                      <input
+                        type="text"
+                        lang="zh"
+                        aria-label="Chinese source"
+                        readOnly={protectedLine}
+                        value={cue.text || ''}
+                        onChange={(e) => onOriginalTextChange(idx, e.target.value)}
+                        onBlur={() => onCueBlur?.()}
+                        className="w-full bg-transparent hover:bg-[#0e1219]/60 focus:bg-[#0e1219] border border-transparent focus:border-[#2e3a4d] rounded px-1.5 py-0.5 text-[12.5px] leading-snug text-zinc-300 focus:text-zinc-100 focus:outline-none transition-colors"
+                        placeholder="Original Chinese dialogue..."
+                      />
+                    </label>
+                    {showPinyin && reading && (
+                      <div className="cue-language cue-pinyin flex items-start gap-2 pt-0.5">
+                        <span
+                          aria-hidden="true"
+                          className="mt-0.5 shrink-0 inline-flex items-center justify-center rounded bg-amber-500/15 border border-amber-400/25 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-amber-300"
+                        >
+                          PY
+                        </span>
+                        <p
+                          lang="zh-Latn-pinyin"
+                          aria-label="Pinyin"
+                          className="px-1.5 text-[12px] leading-5 text-amber-200/90 break-words select-text"
+                        >
+                          {reading}
+                        </p>
+                      </div>
+                    )}
                   </div>
-                )}
-                <label className="cue-language"><span>KM</span>
-                {/* Khmer Translation Input */}
-                <textarea lang="km" aria-label="Khmer translation"
-                  readOnly={protectedLine} rows={rowLines}
-                  value={cue.translatedText || ''}
-                  onChange={e=>{
-                    if (!editing.current || editing.current.id!==cue.index)
-                      editing.current={id:cue.index,source:cue.text,before:cue.translatedText || '',after:''};
-                    editing.current.after=e.target.value;
-                    onCueTextChange(idx,e.target.value);
-                  }}
-                  onBlur={finishEdit}
-                  className="w-full bg-[#121316] border border-[#2a2e37] focus:border-teal-500/60 rounded px-2.5 py-1.5 text-[14px] text-zinc-100 font-khmer leading-[1.8] focus:outline-none resize-none placeholder:text-zinc-400"
-                  placeholder="Enter or generate Khmer translation..."
-                />
 
-                </label>
+                  {/* Khmer Translation Body */}
+                  <div className="px-2.5 py-2 bg-[#0d1118]">
+                    <label className="cue-language flex items-start gap-2">
+                      <span className="mt-1.5 shrink-0 inline-flex items-center justify-center rounded bg-teal-500/15 border border-teal-400/30 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-teal-300">
+                        KM
+                      </span>
+                      <textarea
+                        lang="km"
+                        aria-label="Khmer translation"
+                        readOnly={protectedLine}
+                        rows={rowLines}
+                        value={cue.translatedText || ''}
+                        onChange={(e) => {
+                          if (!editing.current || editing.current.id !== cue.index)
+                            editing.current = {
+                              id: cue.index,
+                              source: cue.text,
+                              before: cue.translatedText || '',
+                              after: ''
+                            };
+                          editing.current.after = e.target.value;
+                          onCueTextChange(idx, e.target.value);
+                        }}
+                        onBlur={finishEdit}
+                        className="w-full bg-transparent border-0 px-1.5 py-0.5 text-[15px] text-zinc-100 font-khmer leading-[1.85] focus:outline-none resize-none placeholder:text-zinc-500"
+                        placeholder="Enter or generate Khmer translation..."
+                      />
+                    </label>
+                  </div>
+                </div>
                 {lineReview && (lineReview.details.length ? (
                   <details className="text-xs text-amber-300">
                     <summary className="cursor-pointer">ក្រុម {lineReview.batch} · {lineReview.label} · ព័ត៌មានលម្អិត</summary>

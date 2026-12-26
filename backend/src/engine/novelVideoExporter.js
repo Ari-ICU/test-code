@@ -414,13 +414,21 @@ async function renderSingleNovelPart(previewVideoPath, narrationScript, outputPa
     if (offsetSec > 0.2) inputArgs.push('-ss', offsetSec.toFixed(2));
     inputArgs.push('-i', previewVideoPath);
 
+    const hasBgm = Boolean(options.bgmPath && fs.existsSync(options.bgmPath));
+    const bgmVol = Math.max(0.02, Math.min(0.6, Number(options.bgmVolume) || 0.15));
+    const ffmpegArgs = ['-y', ...inputArgs, '-i', wavPath];
+    if (hasBgm) {
+      ffmpegArgs.push('-stream_loop', '-1', '-i', options.bgmPath);
+    }
+    const audioFilter = hasBgm
+      ? `[1:a]asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo,asplit=2[narr_out][narr_sc];[2:a]asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo,volume=${bgmVol.toFixed(2)}[bgm_raw];[bgm_raw][narr_sc]sidechaincompress=threshold=0.03:ratio=6:attack=40:release=450[bgm_duck];[narr_out][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[narr]`
+      : `[1:a]asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo,volume=1.0[narr]`;
+
     await execFileAsync('ffmpeg', [
-      '-y',
-      ...inputArgs,
-      '-i', wavPath,
+      ...ffmpegArgs,
       '-t', totalDurationSec.toFixed(2),
       '-filter_complex',
-      `[0:v]${vfChain}[vout];[1:a]asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo,volume=1.0[narr]`,
+      `[0:v]${vfChain}[vout];${audioFilter}`,
       '-map', '[vout]',
       '-map', '[narr]',
       '-c:v', 'libx264',

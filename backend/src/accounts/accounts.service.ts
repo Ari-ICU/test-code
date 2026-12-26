@@ -688,6 +688,57 @@ export class AccountsService {
     return await this.getPoolSummary();
   }
 
+  async connectAllAccounts(): Promise<{
+    summary: PoolSummary;
+    results: {
+      launched: string[];
+      alreadyConnected: string[];
+      skipped: string[];
+      failed: Array<{ id: string; error: string }>;
+    };
+  }> {
+    const summary = await this.getPoolSummary();
+    const launched: string[] = [];
+    const alreadyConnected: string[] = [];
+    const skipped: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    // Launch primary Gemini first so shared Chrome profiles attach cleanly before secondary tabs.
+    const ordered = [...summary.accounts].sort((a, b) => {
+      const rank = (acc: PoolAccount) => {
+        if ((acc.provider || 'gemini') !== 'chatgpt' && acc.isPrimary) return 0;
+        if ((acc.provider || 'gemini') !== 'chatgpt') return 1;
+        return 2;
+      };
+      return rank(a) - rank(b);
+    });
+
+    for (const acc of ordered) {
+      if (acc.switchPending || acc.busy) {
+        skipped.push(acc.id);
+        continue;
+      }
+      if (acc.connected && acc.status === 'ready') {
+        alreadyConnected.push(acc.id);
+        continue;
+      }
+      try {
+        await this.launchAccountBrowser(acc.id);
+        launched.push(acc.id);
+      } catch (err: any) {
+        failed.push({
+          id: acc.id,
+          error: err instanceof Error ? err.message : String(err || 'Failed to launch browser')
+        });
+      }
+    }
+
+    return {
+      summary: await this.getPoolSummary(),
+      results: { launched, alreadyConnected, skipped, failed }
+    };
+  }
+
   async checkAccountAuth(id: string) {
     if (this.openingTabs.has(id)) throw new ConflictException('Wait for the new tab to open.');
     const summary = await this.getPoolSummary();

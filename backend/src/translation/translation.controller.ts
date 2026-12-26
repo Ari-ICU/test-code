@@ -596,14 +596,16 @@ export class TranslationController {
   async uploadNovelVoice(
     @Req() req: any,
     @Query('fileName') rawFileName?: string,
-    @Query('refText') rawRefText?: string
+    @Query('refText') rawRefText?: string,
+    @Query('label') rawLabel?: string
   ) {
     try {
       const fileName = path.basename(safeDecodeParam(rawFileName, 'narrator.wav'));
       const refText = rawRefText ? safeDecodeParam(rawRefText, '') : '';
+      const label = rawLabel ? safeDecodeParam(rawLabel, '') : '';
       const file = await this.translationService.streamUpload(req, fileName);
       try {
-        return this.translationService.saveNarratorVoice(file.path, fileName, refText);
+        return this.translationService.saveNarratorVoice(file.path, fileName, refText, label);
       } finally {
         try {
           if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
@@ -614,9 +616,37 @@ export class TranslationController {
     }
   }
 
+  @Post('novel-voice/select')
+  selectNovelVoice(@Body() body: { id?: string }) {
+    if (!body?.id) throw new BadRequestException('Voice profile id is required');
+    try {
+      return this.translationService.selectNarratorVoice(String(body.id));
+    } catch (err: any) {
+      throw new BadRequestException(sanitizeErrorMessage(err, 'Could not select narrator voice profile'));
+    }
+  }
+
   @Delete('novel-voice')
-  deleteNovelVoice() {
-    return this.translationService.removeNarratorVoice();
+  deleteNovelVoice(@Query('id') id?: string) {
+    return this.translationService.removeNarratorVoice(id ? String(id) : undefined);
+  }
+
+  @Post('novel-upload-bgm')
+  async uploadNovelBgm(@Req() req: any, @Query('fileName') rawFileName?: string) {
+    try {
+      const fileName = path.basename(safeDecodeParam(rawFileName, 'bgm.mp3'));
+      const file = await this.translationService.streamUpload(req, fileName);
+      const isLocal = isDirectLoopbackRequest(req);
+      const uploadRef = makeUploadRef(file.path);
+      return {
+        ok: true,
+        fileName: file.fileName || fileName,
+        uploadRef,
+        bgmPath: isLocal ? file.path : uploadRef
+      };
+    } catch (err: any) {
+      throwUploadHttpException(err, 'BGM upload failed');
+    }
   }
 
   @Post('novel-upload-preview')
@@ -688,6 +718,8 @@ export class TranslationController {
       videoSyncMode?: 'smart' | 'slowmo' | 'loop';
       voiceGender?: 'male' | 'female';
       voiceEngine?: 'edge' | 'voxcpm';
+      bgmPath?: string;
+      bgmVolume?: number;
       partCount?: number;
       outputDir?: string;
     }
@@ -697,6 +729,9 @@ export class TranslationController {
       if (!body?.previewPath) throw new BadRequestException('Please upload a Preview Donghua video first');
       if (!isLocal && !String(body.previewPath).startsWith(UPLOAD_REF_PREFIX)) {
         throw new ForbiddenException('Local preview paths are only allowed from trusted local sessions');
+      }
+      if (body?.bgmPath && !isLocal && !String(body.bgmPath).startsWith(UPLOAD_REF_PREFIX)) {
+        throw new ForbiddenException('Local BGM paths are only allowed from trusted local sessions');
       }
       if (!isLocal && body?.outputDir) {
         throw new ForbiddenException('Custom host output directories are only allowed from trusted local sessions');

@@ -18,6 +18,10 @@ export const accountsService = {
     return apiRequest<T>('/api/accounts/detect-all', { method: 'POST' });
   },
 
+  connectAll<T = any>() {
+    return apiRequest<T>('/api/accounts/connect-all', { method: 'POST' });
+  },
+
   launchNew<T = any>(params: AccountLaunchParams = {}) {
     return apiRequest<T>('/api/accounts/launch-new', {
       method: 'POST',

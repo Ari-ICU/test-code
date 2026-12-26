@@ -82,6 +82,7 @@ const {
   isVoxcpmAvailable,
   getNarratorVoiceInfo,
   saveNarratorVoiceFromFile,
+  selectNarratorVoiceProfile,
   clearNarratorVoice
 } = require('../engine/voxcpmTts');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -3044,6 +3045,8 @@ export class TranslationService {
     videoSyncMode?: 'smart' | 'slowmo' | 'loop';
     voiceGender?: 'male' | 'female';
     voiceEngine?: 'edge' | 'voxcpm';
+    bgmPath?: string;
+    bgmVolume?: number;
     partCount?: number;
     outputDir?: string;
   }) {
@@ -3060,6 +3063,18 @@ export class TranslationService {
       throw new Error('Uploaded preview video file was not found on disk');
     }
     params.previewPath = safePreviewPath;
+    let safeBgmPath: string | undefined;
+    if (params.bgmPath) {
+      const resolvedBgm =
+        resolveUploadRef(params.bgmPath, this.uploadsDir) ||
+        assertSafePath(params.bgmPath, getApprovedMediaRoots(this.rootDir), {
+          allowTilde: true,
+          label: 'BGM audio'
+        });
+      if (fs.existsSync(resolvedBgm) && fs.statSync(resolvedBgm).isFile()) {
+        safeBgmPath = resolvedBgm;
+      }
+    }
     const aspect = params.aspect === '16:9' ? '16:9' : '9:16';
     const syncMode = params.videoSyncMode || 'smart';
     const gender = params.voiceGender === 'female' ? 'female' : 'male';
@@ -3087,6 +3102,8 @@ export class TranslationService {
       questionCardText: params.questionCardText,
       videoSyncMode: syncMode,
       partCount: params.partCount,
+      bgmPath: safeBgmPath,
+      bgmVolume: params.bgmVolume,
       hookTitle: params.hookTitle,
       badge: params.badge || `សម្រាយរឿង • ${params.chapterLabel || 'ភាគថ្មី'}`,
       subtitle: params.subtitle || (params.novelTitle || '').toUpperCase(),
@@ -3133,22 +3150,25 @@ export class TranslationService {
     };
   }
 
-  saveNarratorVoice(srcPath: string, originalName?: string, refText?: string) {
-    const info = saveNarratorVoiceFromFile(srcPath, originalName, refText);
+  saveNarratorVoice(srcPath: string, originalName?: string, refText?: string, label?: string) {
+    const info = saveNarratorVoiceFromFile(srcPath, originalName, refText, label);
     this.ttsMemCache.clear();
     this.wsHub.addLog('ffmpeg', 'success', `Custom VoxCPM2 narrator voice saved (${info.fileName})`);
     return {
       ok: true,
-      configured: Boolean(info.configured),
-      voxcpmAvailable: Boolean(info.voxcpmAvailable),
-      fileName: info.fileName,
-      sizeBytes: info.sizeBytes,
-      updatedAt: info.updatedAt
+      ...info
     };
   }
 
-  removeNarratorVoice() {
-    const info = clearNarratorVoice();
+  selectNarratorVoice(profileId: string) {
+    const info = selectNarratorVoiceProfile(profileId);
+    this.ttsMemCache.clear();
+    this.wsHub.addLog('ffmpeg', 'info', `Switched active VoxCPM2 narrator voice (${info.fileName})`);
+    return { ok: true, ...info };
+  }
+
+  removeNarratorVoice(profileId?: string) {
+    const info = clearNarratorVoice(profileId);
     this.ttsMemCache.clear();
     return { ok: true, ...info };
   }
