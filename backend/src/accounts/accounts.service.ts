@@ -15,6 +15,7 @@ export interface PoolAccount {
   provider?: AccountProvider;
   email: string;
   name?: string;
+  agentName?: string;
   maskedEmail: string;
   status: 'ready' | 'in_flight' | 'cooldown' | 'error' | 'login_required' | 'disconnected';
   requestsServed: number;

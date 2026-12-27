@@ -1552,9 +1552,10 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       return {
         accountId: acc.id,
         workerName:
-          chosenAccounts.length > 1
+          (acc as any).agentName ||
+          (chosenAccounts.length > 1
             ? `Gemini Translator #${idx + 1}`
-            : 'Gemini Translator',
+            : 'Gemini Translator'),
         emailMasked: runtime?.emailMasked || maskEmailAddress(acc.email) || acc.maskedEmail || acc.id,
         debugPort: Number(runtime?.debugPort || acc.debugPort) || 9223,
         googleAccountIndex:
@@ -1603,10 +1604,16 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
     const accountsPath = path.join(this.rootDir, 'backend', 'data', 'accounts.json');
     let chatgptReviewers: NonNullable<WorkforceSnapshot['chatgptReviewers']> = [];
     const seenChatGptIds = new Set<string>();
+    const agentNamesById = new Map<string, string>();
     try {
       if (fs.existsSync(accountsPath)) {
         const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8'));
         if (Array.isArray(parsed)) {
+          for (const a of parsed) {
+            if (a?.id && typeof a.agentName === 'string' && a.agentName.trim()) {
+              agentNamesById.set(a.id, a.agentName.trim());
+            }
+          }
           chatgptReviewers = parsed
             .filter((a: any) => {
               if (!a?.id || a.provider !== 'chatgpt') return false;
@@ -1705,6 +1712,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
               return {
                 accountId: a.id,
+                agentName: agentNamesById.get(a.id),
                 emailMasked: runtime?.emailMasked || maskEmailAddress(a.email) || a.maskedEmail || a.id,
                 debugPort: runtime?.debugPort || a.debugPort || 9226,
                 status: isBusy ? 'REVIEWING' : a.status || 'disconnected',
@@ -1747,6 +1755,7 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
       });
       chatgptReviewers.push({
         accountId: id,
+        agentName: agentNamesById.get(id),
         emailMasked: runtime.emailMasked || id,
         debugPort: runtime.debugPort || 9226,
         status: isBusy ? 'REVIEWING' : runtime.authStatus === 'SIGNED_IN' ? 'ready' : 'disconnected',
@@ -1782,7 +1791,11 @@ export class WorkforceService implements OnModuleInit, OnModuleDestroy {
 
     this.applyDerivedDimensionsToEmployees();
 
-    const reviewerSnapshot: EmployeeState = { ...this.employees.gemini_pro_reviewer };
+    const primaryAgentName = agentNamesById.get('acc_primary');
+    const reviewerSnapshot: EmployeeState = {
+      ...this.employees.gemini_pro_reviewer,
+      ...(primaryAgentName ? { name: primaryAgentName } : {})
+    };
     if (reviewerSnapshot.status !== 'REVIEWING' && primaryBusy) {
       reviewerSnapshot.status = 'WORKING';
       reviewerSnapshot.derivedStatus = 'BUSY';

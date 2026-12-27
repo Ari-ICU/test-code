@@ -1,6 +1,16 @@
 'use client';
 
 import React from 'react';
+
+const KHMER_TRANSLATOR_ROSTER = ['បញ្ញា (Panya)', 'សុភាព (Sopheap)', 'វិជ្ជា (Vichea)', 'សោភា (Sophea)', 'រតនា (Ratana)', 'ធីតា (Thida)'];
+const KHMER_PRO_REVIEWER_NAME = 'ឧត្តម (Oudom)';
+const KHMER_CHATGPT_ROSTER = ['គតិ (Kati)', 'នាថ (Neath)', 'មេត្តា (Meta)', 'បុប្ផា (Bopha)'];
+
+function resolveKhmerAgentName(rawName: string | undefined, roster: string[], idx: number, genericPrefix: RegExp): string {
+  const trimmed = String(rawName || '').trim();
+  if (trimmed && !genericPrefix.test(trimmed)) return trimmed;
+  return roster[idx % roster.length] || trimmed || roster[0];
+}
 import { ReviewError } from './BatchReviewResults';
 import { motion } from 'framer-motion';
 import {
@@ -285,7 +295,7 @@ function EmployeeDesk({
 
   const displayName =
     employee?.name ||
-    (isChatGpt ? 'ChatGPT Final QA' : isTranslator ? 'Gemini Translator' : 'Gemini Pro Reviewer');
+    (isChatGpt ? KHMER_CHATGPT_ROSTER[0] : isTranslator ? KHMER_TRANSLATOR_ROSTER[0] : KHMER_PRO_REVIEWER_NAME);
   const displayRole =
     employee?.role ||
     (isChatGpt ? 'Final Khmer QA · Pass 2' : isTranslator ? 'Draft Translation' : 'Senior QA · Pass 1');
@@ -1093,11 +1103,17 @@ export function WorkforceOfficeScene({
 
   // Stage 2 (Gemini Pro QA) and Stage 3 (ChatGPT Final QA) are tracked independently
   // and can run concurrently when pipelining batches.
-  const effectiveGeminiReviewer: EmployeeCardData | undefined = reviewer;
+  const effectiveGeminiReviewer: EmployeeCardData | undefined = reviewer
+    ? {
+        ...reviewer,
+        name: resolveKhmerAgentName(reviewer.name, [KHMER_PRO_REVIEWER_NAME], 0, /^Gemini Pro Reviewer/i)
+      }
+    : reviewer;
 
   const buildChatGptEmployee = (
     acc: {
       accountId: string;
+      agentName?: string;
       emailMasked: string;
       debugPort: number;
       status: string;
@@ -1132,8 +1148,8 @@ export function WorkforceOfficeScene({
         : 'Unverified');
     return {
       workerId: 'chatgpt_reviewer',
-      name: hasMultipleChatGpt ? `ChatGPT Final QA #${idx + 1}` : 'ChatGPT Final QA',
-      role: `Final Khmer QA · ${acc?.sessionHealth ? acc.sessionHealth.replace(/_/g, ' ') : 'Chrome Web'}`,
+      name: resolveKhmerAgentName(acc?.agentName, KHMER_CHATGPT_ROSTER, idx, /^ChatGPT Final QA/i),
+      role: `ChatGPT Final QA · ${acc?.sessionHealth ? acc.sessionHealth.replace(/_/g, ' ') : 'Chrome Web'}`,
       configuredModel: acc?.selectedModel || acc?.modelDetectionStatus || 'UNKNOWN',
       actualModel: acc?.selectedModel || null,
       actualModelName: observedModelLabel,
@@ -1310,8 +1326,8 @@ export function WorkforceOfficeScene({
               pool.map((w, idx) => {
                 const cardEmployee: EmployeeCardData = {
                   workerId: 'gemini_translator',
-                  name: w.workerName,
-                  role: 'Draft Translation',
+                  name: resolveKhmerAgentName(w.workerName, KHMER_TRANSLATOR_ROSTER, idx, /^Gemini Translator/i),
+                  role: `Gemini Translator #${idx + 1} · Draft Translation`,
                   configuredModel: w.actualModel || 'auto',
                   actualModel: w.actualModel,
                   actualModelName: w.actualModelName,
@@ -1397,7 +1413,7 @@ export function WorkforceOfficeScene({
                           derivedStatus: pool[0].derivedStatus,
                           statusReason: pool[0].statusReason
                         }),
-                        name: pool[0].workerName,
+                        name: resolveKhmerAgentName(pool[0].workerName, KHMER_TRANSLATOR_ROSTER, 0, /^Gemini Translator/i),
                         browserStatus: pool[0].browserStatus ?? translator?.browserStatus,
                         authStatus: pool[0].authStatus ?? translator?.authStatus,
                         subscriptionType: pool[0].subscriptionType ?? translator?.subscriptionType,

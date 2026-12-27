@@ -363,6 +363,7 @@ export interface WorkforceSnapshot {
   translatorWorkers: TranslatorPoolMember[];
   chatgptReviewers?: Array<{
     accountId: string;
+    agentName?: string;
     emailMasked: string;
     debugPort: number;
     status: string;

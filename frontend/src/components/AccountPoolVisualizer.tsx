@@ -18,11 +18,30 @@ import {
 import { Button } from '@/components/ui/button';
 import { accountsService } from '@/services';
 
+const KHMER_TRANSLATOR_ROSTER = ['បញ្ញា (Panya)', 'សុភាព (Sopheap)', 'វិជ្ជា (Vichea)', 'សោភា (Sophea)', 'រតនា (Ratana)', 'ធីតា (Thida)'];
+const KHMER_PRO_REVIEWER_NAME = 'ឧត្តម (Oudom)';
+const KHMER_CHATGPT_ROSTER = ['គតិ (Kati)', 'នាថ (Neath)', 'មេត្តា (Meta)', 'បុប្ផា (Bopha)'];
+
+function resolveAccountAgentName(a: PoolAccount, accounts: PoolAccount[], idx: number, gpt: boolean): string {
+  if (a.agentName?.trim()) return a.agentName.trim();
+  if (gpt) return KHMER_CHATGPT_ROSTER[idx % KHMER_CHATGPT_ROSTER.length];
+  if (a.isPrimary || a.id === 'acc_primary') return KHMER_PRO_REVIEWER_NAME;
+  const nonPrimaryIdx = accounts.slice(0, idx).filter((x) => !x.isPrimary && x.id !== 'acc_primary').length;
+  return KHMER_TRANSLATOR_ROSTER[nonPrimaryIdx % KHMER_TRANSLATOR_ROSTER.length];
+}
+
+function resolveAccountRoomLabel(a: PoolAccount, gpt: boolean): string {
+  if (gpt) return 'Room 103 · Final QA';
+  if (a.isPrimary || a.id === 'acc_primary') return 'Room 102 · Pro QA';
+  return 'Room 101 · Translator';
+}
+
 export interface PoolAccount {
   id: string;
   provider?: 'gemini' | 'chatgpt';
   email: string;
   name?: string;
+  agentName?: string;
   maskedEmail: string;
   status: 'ready' | 'in_flight' | 'cooldown' | 'error' | 'login_required' | 'disconnected';
   requestsServed: number;
@@ -190,9 +209,15 @@ export function AccountGroup({
                   </span>
                   <div className="min-w-0">
                     <div className="flex items-center flex-wrap gap-2">
-                      <h3 className="font-medium text-sm break-all">
-                        {a.switchPending ? 'Confirm active account' : a.email}
+                      <h3 className="font-semibold text-sm text-zinc-100">
+                        {a.switchPending ? 'Confirm active account' : resolveAccountAgentName(a, accounts, i, gpt)}
                       </h3>
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-white/[.05] border border-white/10 text-zinc-300">
+                        {resolveAccountRoomLabel(a, gpt)}
+                      </span>
+                      {!a.switchPending && (
+                        <span className="text-xs text-zinc-400 break-all">{a.email}</span>
+                      )}
                       {a.isPrimary && <span className="text-xs text-zinc-400">Primary</span>}
                       <span
                         className={
@@ -389,7 +414,7 @@ export default function AccountPoolVisualizer() {
         <nav className="flex gap-1 items-center flex-wrap text-zinc-400">
           {[
             ['/', 'Workspace'],
-            ['/projects', 'Projects'],
+            ['/recap', 'Recap'],
             ['/workforce', 'AI Workforce']
           ].map(([url, text]) => (
             <Link key={url} href={url} className="px-2 py-1 hover:text-white">
