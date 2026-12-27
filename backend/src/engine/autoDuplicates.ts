@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {comparisonKey,duplicateTranslations,speaker} from './duplicateTranslations';
 import {dialogue} from './dialogue';
-import {cleanTranslatedSubtitleText,detectTranslationIssues} from './khmerUtils';
+import {cleanHardsubOcrText,cleanTranslatedSubtitleText,detectTranslationIssues} from './khmerUtils';
 import {runFullQualityControl} from './qualityControl';
 import {ensureCueProtectionFields,getStableCueId} from '../workforce/review-validator';
 
@@ -20,7 +20,26 @@ type Options = {
 // Some imported files prefix Chinese with a numbered Khmer speaker label.
 // A speaker change alone does not make the spoken words different.
 function sourceKey(c:any) {
-  return comparisonKey(dialogue(c.text).replace(/^[\p{Script=Khmer}]+\d*\s+(?=\p{Script=Han})/u,''));
+  const cleaned = cleanHardsubOcrText(c.text) || dialogue(c.text);
+  return comparisonKey(cleaned.replace(/^[\p{Script=Khmer}]+\d*\s+(?=\p{Script=Han})/u,''));
+}
+
+function parseJsonArray(raw:string):any[] | null {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const candidates = [text];
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const first = text.indexOf('[');
+  const last = text.lastIndexOf(']');
+  if (first !== -1 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
 }
 
 function editable(c:any) {
@@ -31,16 +50,13 @@ function editable(c:any) {
 // Only read the specified response fields. Model output never supplies timing,
 // identity, approval, speaker or source metadata for a subtitle.
 function decisions(raw:string, batch:any[], job:any, drafts:Set<string>) {
-  let parsed;
-  try {
-    parsed=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));
-  } catch { return null; }
-  if (!Array.isArray(parsed) || parsed.length!==batch.length) return null;
+  const parsed = parseJsonArray(raw);
+  if (!parsed || parsed.length!==batch.length) return null;
   const byId=new Map(batch.map(row=>[row.id,row]));
   const changes:{id:number;text:string}[]=[];
   for (const item of parsed) {
     const row=byId.get(item?.id);
-    if (!row || item.source!==row.source || !['fix','keep'].includes(item.action)) return null;
+    if (!row || String(item.source ?? '').trim()!==String(row.source ?? '').trim() || !['fix','keep'].includes(item.action)) return null;
     byId.delete(item.id);
     if (!row.editable || item.action!=='fix' || typeof item.confidence!=='number' ||
         item.confidence<0.95 || item.confidence>1 || typeof item.translation!=='string') continue;
@@ -154,8 +170,8 @@ export async function autoDuplicates(options:Options) {
     try {
       const rawVerify=await options.verify(verifyPrompt,verifyKey);
       signal.throwIfAborted();
-      const parsed=JSON.parse(rawVerify.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));
-      if (!Array.isArray(parsed) || parsed.length!==proposals.length) {
+      const parsed=parseJsonArray(rawVerify);
+      if (!parsed || parsed.length!==proposals.length) {
         result.unresolvedConflicts.push(...pending.keys());
         pending.clear();
         result.unavailable=true;

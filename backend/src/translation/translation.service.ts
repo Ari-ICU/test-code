@@ -1165,7 +1165,7 @@ export class TranslationService {
       vad,
       durationSec,
       signal,
-      minGapMs: job.minMissingGapMs ?? 350,
+      minGapMs: job.minMissingGapMs ?? 300,
       scanGap: (gap) => this.scanSpeechGapMedia(job.filePath, gap, 1000),
       context: (rows) => [
         getTranslationStyleGuide(job.targetLanguage || 'km', job.translationStyle || 'natural'),

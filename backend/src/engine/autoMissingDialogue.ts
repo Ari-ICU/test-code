@@ -118,6 +118,24 @@ type VerifiedInsert = {
   endMs: number;
 };
 
+function parseJsonArray(raw: string): any[] | null {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const candidates = [text];
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const first = text.indexOf('[');
+  const last = text.lastIndexOf(']');
+  if (first !== -1 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
 function parseDecisions(
   raw: string,
   batch: CandidateGap[],
@@ -126,13 +144,8 @@ function parseDecisions(
   minConfidence: number,
   shortMinConfidence: number
 ): VerifiedInsert[] | null {
-  let parsed: any;
-  try {
-    parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parsed) || parsed.length !== batch.length) return null;
+  const parsed = parseJsonArray(raw);
+  if (!parsed || parsed.length !== batch.length) return null;
 
   const byGapId = new Map(batch.map((item) => [item.gapId, item]));
   const accepted: VerifiedInsert[] = [];

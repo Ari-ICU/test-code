@@ -29,7 +29,8 @@ const {
   conflictsWithSource,
   cleanHardsubOcrText,
   hasHardsubAdWatermark,
-  isLikelyOcrNoiseSegment
+  isLikelyOcrNoiseSegment,
+  isSoundEffectCue
 } = require('./khmerUtils');
 const { normalizeEmotionTag } = require('./speakerDiarizer');
 
@@ -1148,7 +1149,7 @@ async function runBatchedCuePass(cues, geminiBrowser, options, promptBuilder, st
           const value = map[resolveStableSubtitleId(cue)];
           const text = value && provisionalTerm(cue.text,
             cleanTranslatedSubtitleText(value,targetLang),targetLang,options.episodeGlossary);
-          if (!text || conflictsWithSource(cue.text,text,targetLang)) {
+          if (!text || !detectTranslationIssues(cue.text,text,targetLang,options).ok) {
             missing.push(cue);
             continue;
           }
@@ -1323,9 +1324,10 @@ async function ensureAllCuesTranslated(cues, geminiBrowser, options = {}) {
       cues[i].endTime = formatMsToSrtTime(cues[i].endMs);
     }
     const cleaned = cleanTranslatedSubtitleText(cues[i].translatedText || '', targetLang);
-    if (targetLang === 'km' && /\p{Script=Han}/u.test(cues[i].text) &&
-        (!cleaned || conflictsWithSource(cues[i].text, cleaned, targetLang))) {
-      throw new Error('Unresolved Chinese-to-Khmer translation at cue ' + cues[i].index + '. Review the source and retry.');
+    if (targetLang === 'km' && !isSoundEffectCue(cues[i].text) &&
+        (!cleaned || !detectTranslationIssues(cues[i].text, cleaned, targetLang, options).ok)) {
+      const label = /\p{Script=Han}/u.test(cues[i].text) ? 'Chinese-to-Khmer' : 'Khmer';
+      throw new Error('Unresolved ' + label + ' translation at cue ' + cues[i].index + '. Review the source and retry.');
     }
     cues[i].translatedText = cleaned || cleanTranslatedSubtitleText(cues[i].text || '', targetLang);
   }
@@ -2350,16 +2352,20 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     expectedAll.push(...hsAll);
 
     const hasFullHardsubs = hsAll.length >= 20;
-    if (!hasFullHardsubs) {
-      for (const w of voiceTimeline.cues || []) {
-        const txt = String(w?.text || '').trim();
-        if (!w.hasVad || !txt || (w.endMs - w.startMs) < 350) continue;
-        if (/^\[(?:MUSIC|APPLAUSE|LAUGHTER|BLANK_AUDIO)\]$/i.test(txt) || /♪/.test(txt) || isLikelyOcrNoiseSegment(txt)) continue;
-        const dur = w.endMs - w.startMs;
-        const ov = calcOverlap(w.startMs, w.endMs, expectedAll);
-        if (ov < Math.min(450, dur * 0.4)) {
-          expectedAll.push({ startMs: w.startMs, endMs: w.endMs, text: txt, source: 'whisper' });
-        }
+    const WHISPER_BOILERPLATE_RE = /字幕志愿者|字幕由|请不吝点赞|感谢观看|谢谢收看|感谢订阅|订阅频道|中文字幕|优优独播剧场|Amara\.org/i;
+    for (const w of voiceTimeline.cues || []) {
+      const txt = String(w?.text || '').trim();
+      const dur = w.endMs - w.startMs;
+      if (!w.hasVad || !txt || dur < (hasFullHardsubs ? 600 : 350)) continue;
+      if (/^\[(?:MUSIC|APPLAUSE|LAUGHTER|BLANK_AUDIO)\]$/i.test(txt) || /♪/.test(txt) || isLikelyOcrNoiseSegment(txt) || WHISPER_BOILERPLATE_RE.test(txt)) continue;
+      if (hasFullHardsubs) {
+        const han = txt.match(/\p{Script=Han}/gu) || [];
+        if (han.length < 2) continue;
+        if (/^[哈呵嘿嘻啊呀哦嗯哼诶哎]{3,}$/u.test(txt.replace(/[\s\p{P}]/gu, ''))) continue;
+      }
+      const ov = calcOverlap(w.startMs, w.endMs, expectedAll);
+      if (hasFullHardsubs ? ov === 0 : ov < Math.min(450, dur * 0.4)) {
+        expectedAll.push({ startMs: w.startMs, endMs: w.endMs, text: txt, source: 'whisper' });
       }
     }
 

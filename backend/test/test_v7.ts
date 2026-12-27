@@ -621,3 +621,76 @@ test('Only collapse the same visible and spoken line spanning a clip cut',()=>{
   assert.equal(sameBoundaryUtterance(left,right,150000,{...source,cues:[left,right]}),false);
   assert.equal(sameBoundaryUtterance(left,right,150000,null),false);
 });
+
+test('cleanHardsubOcrText strips Vision edge brackets and trailing digit artifacts without harming quantities', () => {
+  const {cleanHardsubOcrText} = require('../src/engine/khmerUtils');
+  assert.equal(cleanHardsubOcrText('我申公虎）'), '我申公虎');
+  assert.equal(cleanHardsubOcrText('12） 修为'), '修为');
+  assert.equal(cleanHardsubOcrText('你方才说 2'), '你方才说');
+  assert.equal(cleanHardsubOcrText('还有300人'), '还有300人');
+  assert.equal(cleanHardsubOcrText('我申公虎（注）'), '我申公虎（注）');
+});
+
+test('autoDuplicates and autoMissingDialogue parse prose-wrapped JSON responses without failing', async () => {
+  const cues = [
+    {index: 1, startMs: 1000, endMs: 2500, text: '我没事', translatedText: 'ខ្ញុំមិនអីទេ'},
+    {index: 2, startMs: 4000, endMs: 5500, text: '别过来', translatedText: 'ខ្ញុំមិនអីទេ'}
+  ];
+  const dupResult = await autoDuplicates({
+    job: {id: 'j_prose', targetLanguage: 'km'},
+    cues,
+    signal: new AbortController().signal,
+    context: () => '',
+    send: async () =>
+      'Here are the reviewed lines:\n```json\n' +
+      JSON.stringify([
+        {id: 1, source: '我没事', action: 'keep'},
+        {id: 2, source: '别过来', action: 'fix', translation: 'កុំចូលមកជិត!', confidence: 0.98}
+      ]) +
+      '\n```\nDone.'
+  });
+  assert.equal(dupResult.unavailable, false);
+  assert.deepEqual(dupResult.fixed, [2]);
+  assert.equal(dupResult.cues[1].translatedText, 'កុំចូលមកជិត!');
+
+  const missResult = await autoMissingDialogue({
+    job: {id: 'j_prose_miss', targetLanguage: 'km'},
+    cues: [{index: 1, startMs: 0, endMs: 1000, text: '快走', translatedText: 'ឆាប់ទៅ'}],
+    vad: [{startMs: 2000, endMs: 3200}],
+    durationSec: 5,
+    signal: new AbortController().signal,
+    scanGap: async () => ({ocr: '小心背后', asr: '小心背后'}),
+    context: () => '',
+    send: async () =>
+      'Verified missing dialogue:\n```json\n' +
+      JSON.stringify([
+        {gapId: '2000-3200', action: 'insert', source: '小心背后', translation: 'ប្រយ័ត្នខាងក្រោយ!', confidence: 0.95}
+      ]) +
+      '\n```'
+  });
+  assert.equal(missResult.unavailable, false);
+  assert.equal(missResult.recovered.length, 1);
+  assert.equal(missResult.recovered[0].translatedText, 'ប្រយ័ត្នខាងក្រោយ!');
+});
+
+test('translateSubtitleCuesViaBrowser retries untranslated echoed Chinese lines automatically', async () => {
+  const cues = [
+    {index: 1, startMs: 0, endMs: 1500, text: '快走', translatedText: ''},
+    {index: 2, startMs: 2000, endMs: 3500, text: '别回头', translatedText: ''}
+  ];
+  let calls = 0;
+  await translateSubtitleCuesViaBrowser(
+    cues,
+    {
+      enqueuePrompt: async () => {
+        calls++;
+        if (calls === 1) return '[1] ឆាប់ទៅ!\n[2] 别回头';
+        return '[2] កុំងាកក្រោយ!';
+      }
+    },
+    {targetLanguage: 'km', batchSize: 10}
+  );
+  assert.equal(calls, 2);
+  assert.equal(cues[0].translatedText, 'ឆាប់ទៅ!');
+  assert.equal(cues[1].translatedText, 'កុំងាកក្រោយ!');
+});

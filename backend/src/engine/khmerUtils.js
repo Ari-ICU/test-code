@@ -450,12 +450,27 @@ function cleanHardsubOcrText(rawText) {
   }
   // Remove leading punctuation/arrow/bullet clutter from stylized subtitle borders
   t = t.replace(/^[\s=+\-*•·→←↑↓:：;；.,，。|\\/()（）\[\]【】<>《》「」『』~～]+/u, '');
-  // Remove isolated 1-2 char Vision edge misreads (e.g. "レA ", "1円 ", "三）") right before CJK dialogue
+  // Remove isolated 1-2 char Vision edge misreads (e.g. "レA ", "1円 ", "三）", "12） ") right before CJK dialogue
   if (CJK_KANA_HANGUL_RE.test(t)) {
     t = t
-      .replace(/^(?:[\u3040-\u30FF]{1,2}[A-Za-z0-9]?\s+|[\d]+[円]\s*|[A-Za-z]\s+|[一二三四五六七八九十][）)]\s*)/u, '')
+      .replace(/^(?:[\u3040-\u30FF]{1,2}[A-Za-z0-9]?\s+|[\d]+[円]\s*|\d+[）)]\s*|[A-Za-z]\s+|[一二三四五六七八九十][）)]\s*)/u, '')
       .replace(/\s*-[A-Za-z0-9]$/u, '')
+      .replace(/\s+\d$/u, '')
       .replace(/[\s=+\-*•·→←↑↓|\\/_]+$/u, '');
+    // Strip unmatched trailing closing brackets/parens from Vision border artifacts (e.g. "我申公虎）")
+    const bracketPairs = [
+      ['（', '）'],
+      ['(', ')'],
+      ['【', '】'],
+      ['[', ']'],
+      ['「', '」'],
+      ['『', '』']
+    ];
+    for (const [open, close] of bracketPairs) {
+      while (t.endsWith(close) && !t.includes(open)) {
+        t = t.slice(0, -1).trimEnd();
+      }
+    }
   }
   return t.trim();
 }
