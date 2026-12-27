@@ -14,6 +14,8 @@ export interface TtsSynthesisRequestBody {
   energy?: number | string;
   engine?: string;
   narratorStyle?: string;
+  recapPreview?: boolean;
+  narrationTempo?: number;
 }
 
 const MAX_TTS_TEXT_LENGTH = 2000;
@@ -65,21 +67,23 @@ export class TtsController {
 
     try {
       const hasOverride = Boolean(params.gender || f0Hz !== undefined);
-      const audioBuffer = await this.translationService.synthesizeTtsAudio(clean, lang, {
-        jobId: safeJobId,
-        cueIndex,
-        engine: params.engine === 'voxcpm' ? 'voxcpm' : 'edge',
-        narratorStyle: params.narratorStyle,
-        profileOverride: hasOverride
-          ? {
-              gender: params.gender === 'female' ? 'female' : 'male',
-              f0Hz,
-              warmthDb,
-              presenceDb,
-              energyRatio
-            }
-          : undefined
-      });
+      const audioBuffer = params.recapPreview === true && lang === 'km'
+        ? await this.translationService.previewNovelNarration(clean, params)
+        : await this.translationService.synthesizeTtsAudio(clean, lang, {
+            jobId: safeJobId,
+            cueIndex,
+            engine: params.engine === 'voxcpm' ? 'voxcpm' : 'edge',
+            narratorStyle: params.narratorStyle,
+            profileOverride: hasOverride
+              ? {
+                  gender: params.gender === 'female' ? 'female' : 'male',
+                  f0Hz,
+                  warmthDb,
+                  presenceDb,
+                  energyRatio
+                }
+              : undefined
+          });
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Content-Length', audioBuffer.length);
       res.setHeader('Accept-Ranges', 'bytes');

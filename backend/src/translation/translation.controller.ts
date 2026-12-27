@@ -718,6 +718,7 @@ export class TranslationController {
       videoSyncMode?: 'smart' | 'slowmo' | 'loop';
       voiceGender?: 'male' | 'female';
       narratorStyle?: string;
+      narrationTempo?: number;
       voiceEngine?: 'edge' | 'voxcpm';
       bgmPath?: string;
       bgmVolume?: number;
@@ -758,8 +759,10 @@ export class TranslationController {
       chapterLabel?: string;
       voiceGender?: 'male' | 'female';
       narratorStyle?: string;
+      narrationTempo?: number;
       voiceEngine?: 'edge' | 'voxcpm';
       partCount?: number;
+      playbackOnly?: boolean;
       outputDir?: string;
     }
   ) {

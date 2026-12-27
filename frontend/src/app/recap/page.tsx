@@ -117,6 +117,7 @@ export default function RecapStudioPage() {
   // Export options
   const [aspect, setAspect] = useState<'16:9' | '9:16'>('16:9');
   const [videoLayoutStyle, setVideoLayoutStyle] = useState<'clean_black' | 'reel_overlay'>('clean_black');
+  const [narrationTempo, setNarrationTempo] = useState(0.8);
   const [narratorStyle, setNarratorStyle] = useState('composed');
   const [voiceGender, setVoiceGender] = useState<'male' | 'female'>('male');
   const [voiceEngine, setVoiceEngine] = useState<'edge' | 'voxcpm'>('edge');
@@ -135,6 +136,7 @@ export default function RecapStudioPage() {
 
   // Audio player preview controls
   const [ttsLoading, setTtsLoading] = useState(false);
+  const [fullAudioUrl, setFullAudioUrl] = useState<string>();
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -360,6 +362,7 @@ export default function RecapStudioPage() {
             .filter(Boolean)
             .join('\n\n')
         : '';
+      setFullAudioUrl(undefined);
       setResult({
         ...data,
         narrationScript: mergedText ? [{ text: mergedText }] : []
@@ -380,12 +383,43 @@ export default function RecapStudioPage() {
     setIsAudioPlaying(false);
   };
 
+  const handleListenFull = async () => {
+    if (!result?.narrationScript?.length) return;
+    handleStopAudio();
+    setFullAudioUrl(undefined);
+    setTtsLoading(true);
+    setError('');
+    try {
+      const audio = await apiRequest<ExportResult>('/api/jobs/novel-export-audio', {
+        method: 'POST',
+        body: {
+          narrationScript: result.narrationScript,
+          novelTitle: result.novelTitle,
+          chapterLabel: result.chapterLabel,
+          voiceGender,
+          narratorStyle,
+          narrationTempo,
+          voiceEngine,
+          partCount: 1,
+          playbackOnly: true
+        }
+      });
+      if (!audio.downloadUrl) throw new Error('Full narration audio is unavailable.');
+      setFullAudioUrl(audio.downloadUrl);
+    } catch (err: any) {
+      setError(err?.message || 'Could not prepare the full narration.');
+    } finally {
+      setTtsLoading(false);
+    }
+  };
+
   const handlePreviewVoice = async (text: string) => {
     if (!text.trim()) return;
     if (isAudioPlaying) {
       handleStopAudio();
       return;
     }
+    setFullAudioUrl(undefined);
     setTtsLoading(true);
     setError('');
     try {
@@ -394,11 +428,12 @@ export default function RecapStudioPage() {
         lang: 'km',
         gender: voiceGender,
         narratorStyle,
+        recapPreview: true,
+        narrationTempo,
         engine: voiceEngine
       });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
-      if (voiceEngine === 'voxcpm') audio.playbackRate = 0.9;
       audioRef.current = audio;
       audio.onended = () => {
         URL.revokeObjectURL(url);
@@ -479,6 +514,7 @@ export default function RecapStudioPage() {
           chapterLabel: result.chapterLabel,
           voiceGender,
           narratorStyle,
+          narrationTempo,
           voiceEngine,
           partCount
         }
@@ -515,6 +551,7 @@ export default function RecapStudioPage() {
           videoSyncMode,
           voiceGender,
           narratorStyle,
+          narrationTempo,
           voiceEngine,
           bgmPath: bgmPath || undefined,
           bgmVolume: bgmPath ? bgmVolume : undefined,
@@ -536,7 +573,7 @@ export default function RecapStudioPage() {
         .join('\n\n')
     : '';
 
-  const estimatedSec = Math.round(fullNarrationText.length / 11.5);
+  const estimatedSec = Math.round(fullNarrationText.length / (11.5 * narrationTempo));
   const estMins = Math.floor(estimatedSec / 60);
   const estRemSec = estimatedSec % 60;
 
@@ -1049,6 +1086,18 @@ export default function RecapStudioPage() {
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Narration speed"
+                      disabled={ttsLoading || isAudioPlaying}
+                      value={narrationTempo}
+                      onChange={(event) => setNarrationTempo(Number(event.target.value))}
+                      className="rounded-lg border border-[#263040] bg-[#0c1017] px-2 py-1 text-[11px] text-zinc-200"
+                    >
+                      <option value={0.7}>យឺតជាង · 0.70×</option>
+                      <option value={0.8}>យឺត · 0.80×</option>
+                      <option value={0.9}>0.90×</option>
+                      <option value={1}>1.00×</option>
+                    </select>
                     <button
                       type="button"
                       disabled={ttsLoading || !fullNarrationText.trim()}
@@ -1066,15 +1115,33 @@ export default function RecapStudioPage() {
                       ) : (
                         <Play className="w-3 h-3 fill-current" />
                       )}
-                      {ttsLoading ? 'Synthesizing...' : isAudioPlaying ? 'Stop Preview' : 'Listen Preview'}
+                      {ttsLoading ? 'Synthesizing...' : isAudioPlaying ? 'Stop Preview' : 'Listen Preview (3 clips)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={ttsLoading || !fullNarrationText.trim()}
+                      onClick={() => void handleListenFull()}
+                      className="rounded-lg border border-teal-400/40 bg-teal-500/10 px-3 py-1 text-[11px] font-medium text-teal-200 disabled:opacity-40"
+                    >
+                      ស្តាប់ស្គ្រីបទាំងមូល
                     </button>
                   </div>
                 </div>
+                {fullAudioUrl && (
+                  <audio
+                    controls
+                    autoPlay
+                    src={fullAudioUrl}
+                    aria-label="Full recap narration"
+                    className="w-full px-3"
+                  />
+                )}
                 <textarea
                   rows={13}
                   value={fullNarrationText}
                   onChange={(e) => {
                     const val = e.target.value;
+                    setFullAudioUrl(undefined);
                     setResult((prev) =>
                       prev
                         ? {

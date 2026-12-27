@@ -76,7 +76,7 @@ const {
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { autoFetchNovelContext } = require('../engine/novelFetcher');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { exportNovelRecapVideo, exportNovelRecapAudio } = require('../engine/novelVideoExporter');
+const { exportNovelRecapVideo, exportNovelRecapAudio, splitKhmerNarrationSentences } = require('../engine/novelVideoExporter');
 const {
   synthesizeVoxcpm,
   isVoxcpmAvailable,
@@ -1776,6 +1776,38 @@ export class TranslationService {
     throw lastErr || new Error('Failed to fetch TTS audio segment');
   }
 
+  private getNarrationTempo(tempo: unknown, engine?: string): number {
+    if (typeof tempo === 'number' && Number.isFinite(tempo)) {
+      return Math.min(1, Math.max(0.65, tempo));
+    }
+    return engine === 'voxcpm' ? 0.8 : 1;
+  }
+
+  async previewNovelNarration(
+    text: string,
+    options: { gender?: string; engine?: string; narratorStyle?: string; narrationTempo?: number }
+  ): Promise<Buffer> {
+    const script = splitKhmerNarrationSentences(text, 82)
+      .slice(0, 3)
+      .map((text: string) => ({ text }));
+    const gender = options.gender === 'female' ? 'female' : 'male';
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recap_preview_'));
+    try {
+      const output = path.join(tempDir, 'preview.mp3');
+      await exportNovelRecapAudio(script, output, {
+        narrationTempo: this.getNarrationTempo(options.narrationTempo, options.engine),
+        synthesizeTts: (chunk: string) => this.synthesizeTtsAudio(chunk, 'km', {
+          engine: options.engine === 'voxcpm' ? 'voxcpm' : 'edge',
+          narratorStyle: options.narratorStyle,
+          profileOverride: { gender, f0Hz: gender === 'female' ? 218 : 126 }
+        })
+      });
+      return fs.readFileSync(output);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
   private getNarratorStyle(style?: string) {
     switch (style) {
       case 'warm':
@@ -3005,8 +3037,8 @@ export class TranslationService {
       raw = await poolRouter.enqueuePrompt(prompt, promptOpts);
     } catch (firstErr: any) {
       const msg = String(firstErr?.message || firstErr || '');
-      if (/timed out|timeout|0 chars|empty|disconnected/i.test(msg)) {
-        this.wsHub.addLog('gemini', 'warn', `Recap generation stalled (${msg.slice(0, 120)}), retrying once on a fresh Gemini chat...`);
+      if (/timed out|timeout|0 chars|empty|disconnected|Gemini returned error response/i.test(msg)) {
+        this.wsHub.addLog('gemini', 'warn', `Recap generation failed (${msg.slice(0, 120)}), retrying once on a fresh Gemini chat...`);
         raw = await poolRouter.enqueuePrompt(prompt, { ...promptOpts, timeoutMs: 210000 });
       } else {
         throw firstErr;
@@ -3119,6 +3151,7 @@ export class TranslationService {
     videoSyncMode?: 'smart' | 'slowmo' | 'loop';
     voiceGender?: 'male' | 'female';
     narratorStyle?: string;
+    narrationTempo?: number;
     voiceEngine?: 'edge' | 'voxcpm';
     bgmPath?: string;
     bgmVolume?: number;
@@ -3183,7 +3216,7 @@ export class TranslationService {
       badge: params.badge || `សម្រាយរឿង • ${params.chapterLabel || 'ភាគថ្មី'}`,
       subtitle: params.subtitle || (params.novelTitle || '').toUpperCase(),
       cta: params.cta || 'Follow ផេក The Donghua ដើម្បីមើលភាគបន្ត!',
-      narrationTempo: params.voiceEngine === 'voxcpm' ? 0.9 : 1,
+      narrationTempo: this.getNarrationTempo(params.narrationTempo, params.voiceEngine),
       synthesizeTts: (text: string) =>
         this.synthesizeTtsAudio(text, 'km', {
           engine: params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge',
@@ -3256,8 +3289,10 @@ export class TranslationService {
     chapterLabel?: string;
     voiceGender?: 'male' | 'female';
     narratorStyle?: string;
+    narrationTempo?: number;
     voiceEngine?: 'edge' | 'voxcpm';
     partCount?: number;
+    playbackOnly?: boolean;
     outputDir?: string;
   }) {
     const gender = params.voiceGender === 'female' ? 'female' : 'male';
@@ -3267,7 +3302,9 @@ export class TranslationService {
     const safeEp = (params.chapterLabel || 'Preview')
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, 24);
-    const outFileName = `${safeTitle}_${safeEp}_Narration.mp3`;
+    const outFileName = params.playbackOnly === true
+      ? `${safeTitle}_${safeEp}_Listen_${crypto.randomUUID()}.mp3`
+      : `${safeTitle}_${safeEp}_Narration.mp3`;
 
     const { targetDir, isCustom } = this.resolveOutputDir(params.outputDir);
     const outFilePath = path.join(targetDir, outFileName);
@@ -3280,7 +3317,7 @@ export class TranslationService {
 
     const res = await exportNovelRecapAudio(params.narrationScript, outFilePath, {
       partCount: params.partCount,
-      narrationTempo: params.voiceEngine === 'voxcpm' ? 0.9 : 1,
+      narrationTempo: this.getNarrationTempo(params.narrationTempo, params.voiceEngine),
       synthesizeTts: (text: string) =>
         this.synthesizeTtsAudio(text, 'km', {
           engine: params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge',

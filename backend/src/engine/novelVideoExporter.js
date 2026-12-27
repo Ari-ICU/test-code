@@ -253,7 +253,7 @@ async function buildTimedNarrationTrack(narrationScript, synthesizeTts, outWavPa
   }
 
   const sampleRate = 24000;
-  const pauseSamples = Math.round(sampleRate * 0.28); // 6720 samples = 280ms exact
+  const pauseSamples = Math.round(sampleRate * 0.4);
   const leadSamples = Math.round(sampleRate * 0.35);  // 8400 samples = 350ms exact
   const tailSamples = Math.round(sampleRate * 0.5);   // 12000 samples = 500ms exact
   const pauseBuf = Buffer.alloc(pauseSamples * 2, 0);
