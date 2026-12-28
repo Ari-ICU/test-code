@@ -732,13 +732,15 @@ function buildAnchorLockedChunkPrompt(chunk, totalChunks, masterAnchors, options
   const movieContext = options.movieContext ? `\nMovie / Character Notes: ${options.movieContext}\n` : '';
   const prevContextBlock =
     Array.isArray(options.previousCues) && options.previousCues.length > 0
-      ? `\nPREVIOUS SCENE DIALOGUE (FOR CONTINUITY ONLY — DO NOT REPEAT):\n` +
+      ? `\nPREVIOUS SCENE DIALOGUE (MATCH CHARACTER PRONOUNS, ADDRESS & STORY CONTINUITY — DO NOT REPEAT):\n` +
         options.previousCues
-          .slice(-4)
+          .slice(-6)
           .map((c) => `- ${c.text || ''} => ${c.translatedText || ''}`)
           .join('\n') +
         '\n'
       : '';
+  const sceneGuidance = guidance(masterAnchors.map((a) => a.text || '').join('\n'), { targetLanguage: targetLangCode });
+  const guidanceBlock = sceneGuidance.advice.length > 0 ? `\nSCENE TERMINOLOGY NOTES:\n- ${sceneGuidance.advice.join('\n- ')}\n` : '';
   const clipKind = chunk.mediaType === 'video' ? 'video scene clip' : 'audio clip';
 
   const anchorLines = masterAnchors
@@ -750,12 +752,13 @@ function buildAnchorLockedChunkPrompt(chunk, totalChunks, masterAnchors, options
     `You are a professional audiovisual translator translating Part ${chunk.index + 1}/${totalChunks} (${chunk.durationSec}s ${clipKind}) into ${targetLang}.\n` +
     `Below are the EXACT ${masterAnchors.length} frame-locked dialogue timestamps [1]..[${masterAnchors.length}] detected in this clip.\n\n` +
     `MANDATORY ZERO-MISS & SYNC RULES:\n` +
-    `1. Listen carefully to the attached ${clipKind} while reading each numbered [ID] line so you hear speaker gender, character identity and emotion, and resolve uncertain speech. For [ON SCREEN] lines copy the visible Chinese exactly into SRC without the marker. Translate those characters even for one-word replies. Never infer a battle cry from the scene.\n` +
+    `1. Listen carefully to the attached ${clipKind} while reading each numbered [ID] line so you hear speaker gender, character identity and emotion, and resolve uncertain speech. For [ON SCREEN] lines copy the visible Chinese exactly into SRC without the marker, EXCEPT when OCR obviously garbled a character or prefix that contradicts the spoken audio and storyline — in that case translate the true spoken meaning in KM rather than inventing fake character names or literal nonsense. Never infer a battle cry from the scene.\n` +
     `2. Output EVERY SINGLE [ID] from [1] to [${masterAnchors.length}] in exact 1-to-1 order — NEVER skip, merge, split, or renumber any [ID]!\n` +
     `3. Only if an [ID] marked "[Listen to spoken voice...]" has zero human dialogue (pure music, battle SFX, grunts, or screams), write "[ID] SKIP" — NEVER output bracketed SFX descriptions like "[សំឡេងប្រយុទ្ធ]". Never skip real spoken dialogue lines!\n` +
     `4. Format EVERY line strictly inside one code block as:\n` +
     `   [ID] SRC: <exact spoken source text> || KM: <natural ${targetLang} dubbing line> || EMO: <angry|sad|excited|surprised|whisper|serious|neutral>\n\n` +
     `${styleGuide}\n` +
+    guidanceBlock +
     movieContext +
     prevContextBlock +
     `\nFRAME-LOCKED DIALOGUE LINES TO TRANSLATE (1 TO ${masterAnchors.length}):\n` +
@@ -913,6 +916,17 @@ function buildMediaChunkTranscribeAndTranslatePrompt(chunk, totalChunks, options
     hardsubLines.length > 0
       ? `AUTHORITATIVE ON-SCREEN SUBTITLES & EXACT TIMESTAMPS (CRITICAL — use these exact lines and timestamps as your primary script; use the audio only to fix minor OCR homophone typos or capture unsubtitled spoken shouts, avoid replacing clear on-screen words with guesses):`
       : `ACOUSTIC VOICE ANCHORS (detected exact speech timestamps in this clip — align every subtitle strictly to these times):`;
+  const prevContextBlock =
+    Array.isArray(options.previousCues) && options.previousCues.length > 0
+      ? `\nPREVIOUS SCENE DIALOGUE (MATCH CHARACTER PRONOUNS, ADDRESS & STORY CONTINUITY — DO NOT REPEAT):\n` +
+        options.previousCues
+          .slice(-6)
+          .map((c) => `- ${c.text || ''} => ${c.translatedText || ''}`)
+          .join('\n') +
+        '\n'
+      : '';
+  const sceneGuidance = guidance(primaryAnchors.map((a) => a.text || '').join('\n'), { targetLanguage: targetLangCode });
+  const guidanceBlock = sceneGuidance.advice.length > 0 ? `\nSCENE TERMINOLOGY NOTES:\n- ${sceneGuidance.advice.join('\n- ')}\n` : '';
   const anchorBlock =
     primaryAnchors.length > 0
       ? `\n${anchorHeader}\n` +
@@ -938,6 +952,8 @@ function buildMediaChunkTranscribeAndTranslatePrompt(chunk, totalChunks, options
     `   - TRANSLATION: Complete, clean, natural ${targetLang} spoken dialogue (NEVER leave TRANSLATION untranslated in Chinese, NEVER mix Thai/Lao letters or broken Unicode)\n` +
     `5. STRICT TIMESTAMPS: Measure every timestamp strictly from the VERY START of this clip (00:00:00,000), including any initial silence or background music before speech begins! NEVER add or subtract an artificial offset, and tighten start/end timestamps within 0.2s of when speech actually begins and ends (between 00:00:00,000 and ${formatMsToSrtTime(chunk.durationSec * 1000)}).\n\n` +
     `${styleGuide}\n` +
+    guidanceBlock +
+    prevContextBlock +
     anchorBlock +
     `\nDO NOT explain. DO NOT output conversational text, analysis, bullet points, or English introductions.\n` +
     `You MUST output ONLY a valid \`\`\`srt code block in this exact format:\n` +
@@ -2103,7 +2119,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             const prompt = buildAnchorLockedChunkPrompt(chunk, chunks.length, anchors, {
               targetLanguage:targetLang, translationStyle:options.translationStyle || 'dramatic',
               movieContext:effectiveMovieContext,
-              previousCues:(chunkCues.length ? chunkCues : chunkResults[i-1] || []).slice(-4)
+              previousCues:(chunkCues.length ? chunkCues : chunkResults[i-1] || []).slice(-6)
             });
             try {
               const response = await enqueuePromptWithRetry(clipRouter,prompt,{
@@ -2153,10 +2169,12 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           saveChunk(chunkSrtFile,cleanedSrt);
         }
       } else {
+        const prevChunkCues = i > 0 && Array.isArray(chunkResults[i - 1]) ? chunkResults[i - 1].slice(-6) : [];
         const prompt = buildMediaChunkTranscribeAndTranslatePrompt(chunk, chunks.length, {
           targetLanguage: targetLang,
           translationStyle: options.translationStyle || 'dramatic',
           movieContext: effectiveMovieContext,
+          previousCues: prevChunkCues,
           voiceAnchors: chunkVoiceAnchors
         });
 
@@ -2422,10 +2440,18 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     targetLanguage: targetLang
   });
 
-  // Structural QA reports overlaps. Never shift a valid cue to hide a conflict.
+  // Structural QA reports overlaps. Never shift a valid cue to hide a conflict,
+  // but clamp endMs to actual media duration so the final subtitle never exceeds the video end.
+  const maxMediaMs = probe.durationSec > 0 ? Math.round(probe.durationSec * 1000) : Infinity;
   for (let i = 0; i < allCues.length; i++) {
     // Chunk-local identities are unique only inside the source clip.
     allCues[i].index = allCues[i].originalId = allCues[i].subtitleId = i + 1;
+    if (Number.isFinite(maxMediaMs) && Number.isFinite(allCues[i].endMs) && allCues[i].endMs > maxMediaMs) {
+      allCues[i].endMs = maxMediaMs;
+      if (Number.isFinite(allCues[i].startMs) && allCues[i].startMs >= allCues[i].endMs) {
+        allCues[i].startMs = Math.max(0, allCues[i].endMs - 250);
+      }
+    }
     allCues[i].startTime = formatMsToSrtTime(allCues[i].startMs);
     allCues[i].endTime = formatMsToSrtTime(allCues[i].endMs);
   }

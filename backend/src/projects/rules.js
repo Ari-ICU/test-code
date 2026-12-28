@@ -31,6 +31,7 @@ function rules(style, timed) {
     'Write idiomatic Cambodian Khmer. Resolve address, kinship and pronouns from speaker, listener, rank, relationship, period and emotion. Never mechanically replace 你 or 师父. If age, gender, seniority or familiarity is uncertain prefer neutral address. Do not infer intimacy from genre. Omit a redundant subject only if meaning stays clear.',
     'Use approved terminology where its sense and conditions match. Retain intentional foreign names.',
     'PROPER NOUNS (CRITICAL): NEVER translate Chinese character names or place/city/clan proper names literally by word meaning (for example, 清水 as a character or place name must be transliterated phonetically as ឈីងស៊ួយ, NEVER literally as "ទឹកថ្លា"; 林风 -> លីនហ្វឹង, NEVER "ខ្យល់ព្រៃ"). Always transliterate proper names phonetically into Khmer or use the exact approved glossary spelling; translate only generic titles or common suffixes when appropriate.',
+    'XIANXIA & DONGHUA TERMINOLOGY (CRITICAL): Translate 仙 as អមតៈ (NEVER ទេវតា or សៀន unless explicitly specified in the approved glossary), 仙界 as ពិភពអមតៈ, and 雷仙殿 as ដំណាក់អមតៈរន្ទះ. Avoid literal dictionary calques: use យ័នអ៊ីង / ព្រលឹងយ័នអ៊ីង for 元婴 (NEVER វិញ្ញាណទារក), មិត្តរួមមាគ៌ា for 道友 (NEVER សហធម៌), កម្រិតហ្វឹកហាត់ or កម្រិតតបៈ for 修为, វិញ្ញាណសាស្ត្រា consistently for 器灵, and ត្រាហាម / អាគមហាម for 禁制 / 心禁 (NEVER bureaucratic ការហាមឃាត់). Keep character pronouns and terms consistent across the entire episode.',
     'Read each exchange as spoken turns. Distinguish a respectful title from a name. A disciple addressing a confirmed male master may say លោកគ្រូ. Keep the approved Khmer name intact when adding a title.',
     'Distinguish a refusal (不), a prohibition (别), and something that has not happened yet (还没). Keep the correct speaker and recipient across interrupted sentences. Never import a reply from a nearby line.',
     'Preserve commands, questions, time, conditions, honorifics, irony, threats and point of view. Match intensity without embellishment. No commentary in translations. Distinguish technical, physical and figurative senses by evidence.',
@@ -44,26 +45,50 @@ function rules(style, timed) {
 // Defaults for provisional terms only. Approved project entries have priority.
 const hallName = 'ដំណាក់អមតៈរន្ទះ';
 function provisionalTerm(source, translation, target, glossary = '') {
-  if (target !== 'km' || !translation?.includes('សេន')) return translation;
+  if (target !== 'km' || !translation) return translation;
   if (!/仙|天罡|地煞/u.test(source)) return translation;
+  if (!/(?:សេន|សៀន|ទេវតា)/u.test(translation)) return translation;
   // Explicitly approved spellings take precedence over provisional defaults.
-  if (String(glossary).split('\n').some(line => {
+  const approvedEntries = String(glossary).split('\n').map(line => {
     const [zh, km] = line.split(/\s*(?:->|→|=>)\s*/u);
-    return zh && source.includes(zh) && km && /សេន(?![ា-៓])/u.test(km);
-  })) return translation;
-  return translation
-    .replace(/ដំណាក់រន្ទះសេន(?:\s*\(សេន\))?/gu, hallName)
-    .replace(/(?:ពិភព|ភព|ឋាន)រន្ទះសេន/gu, 'ពិភពអមតៈរន្ទះ')
-    .replace(/(?:ពិភព|ឋាន)សេន/gu, 'ពិភពអមតៈ')
-    .replace(/រន្ទះសេន/gu, 'អមតៈរន្ទះ')
-    .replace(/សេន(?![ា-៓])/gu, 'អមតៈ');
+    return { zh: zh?.trim(), km: km?.trim() };
+  }).filter(e => e.zh && e.km && source.includes(e.zh));
+  let out = translation;
+  const allowSen = approvedEntries.some(e => /សេន(?![ា-៓])/u.test(e.km));
+  if (!allowSen && out.includes('សេន')) {
+    out = out
+      .replace(/ដំណាក់រន្ទះសេន(?:\s*\(សេន\))?/gu, hallName)
+      .replace(/(?:ពិភព|ភព|ឋាន)រន្ទះសេន/gu, 'ពិភពអមតៈរន្ទះ')
+      .replace(/(?:ពិភព|ឋាន)សេន/gu, 'ពិភពអមតៈ')
+      .replace(/រន្ទះសេន/gu, 'អមតៈរន្ទះ')
+      .replace(/សេន(?![ា-៓])/gu, 'អមតៈ');
+  }
+  const allowTevoda = approvedEntries.some(e => /ទេវតា/u.test(e.km));
+  if (!allowTevoda && /仙/u.test(source) && !/天神|天使/u.test(source) && out.includes('ទេវតា')) {
+    out = out
+      .replace(/ដំណាក់ទេវតារន្ទះ|ដំណាក់រន្ទះទេវតា/gu, hallName)
+      .replace(/(?:ពិភព|ភព|ឋាន)(?:ទេវតារន្ទះ|រន្ទះទេវតា)/gu, 'ពិភពអមតៈរន្ទះ')
+      .replace(/(?:ពិភព|ឋាន)ទេវតា/gu, 'ពិភពអមតៈ')
+      .replace(/រន្ទះទេវតា/gu, 'អមតៈរន្ទះ')
+      .replace(/ទេវតា/gu, 'អមតៈ');
+  }
+  const allowSien = approvedEntries.some(e => /សៀន/u.test(e.km));
+  if (!allowSien && /仙/u.test(source) && out.includes('សៀន')) {
+    out = out
+      .replace(/ដំណាក់សៀនរន្ទះ|ដំណាក់រន្ទះសៀន/gu, hallName)
+      .replace(/(?:ពិភព|ភព|ឋាន)(?:សៀនរន្ទះ|រន្ទះសៀន)/gu, 'ពិភពអមតៈរន្ទះ')
+      .replace(/(?:ពិភព|ឋាន)សៀន/gu, 'ពិភពអមតៈ')
+      .replace(/រន្ទះសៀន/gu, 'អមតៈរន្ទះ')
+      .replace(/សៀន/gu, 'អមតៈ');
+  }
+  return out;
 }
 
 function guidance(text, opts = {}) {
   const hints = detect(text, opts);
   const advice = [hints.primary, ...hints.secondary].map((g) => guides[g]).filter((x) => typeof x === 'string');
   if (String(text).includes('仙') && (opts.targetLanguage || 'km') === 'km') {
-    advice.push('For immortals use 仙 → អមតៈ, 仙界 → ពិភពអមតៈ, 雷仙 → អមតៈរន្ទះ. Preserve approved names and glossary entries.');
+    advice.push('For immortals use 仙 → អមតៈ (NEVER ទេវតា or សៀន), 仙界 → ពិភពអមតៈ, 雷仙 → អមតៈរន្ទះ. Preserve approved names and glossary entries.');
   }
   if (String(text).includes('雷仙殿') && (opts.targetLanguage || 'km') === 'km') {
     advice.push('Use 雷仙殿 → ' + hallName + ' unless the approved project glossary specifies otherwise.');

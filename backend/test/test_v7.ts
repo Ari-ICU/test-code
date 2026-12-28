@@ -694,3 +694,15 @@ test('translateSubtitleCuesViaBrowser retries untranslated echoed Chinese lines 
   assert.equal(cues[0].translatedText, 'ឆាប់ទៅ!');
   assert.equal(cues[1].translatedText, 'កុំងាកក្រោយ!');
 });
+
+test('Xianxia rules and provisionalTerm normalize 仙 away from ទេវតា/សៀន to អមតៈ unless glossary-approved', () => {
+  const {rules, provisionalTerm} = require('../src/projects/rules');
+  const ruleText = rules('natural', true);
+  assert.match(ruleText, /Translate 仙 as អមតៈ/);
+  assert.match(ruleText, /យ័នអ៊ីង/);
+  assert.match(ruleText, /មិត្តរួមមាគ៌ា/);
+  assert.equal(provisionalTerm('仙界', 'ពិភពទេវតា', 'km'), 'ពិភពអមតៈ');
+  assert.equal(provisionalTerm('雷仙殿', 'ដំណាក់សៀនរន្ទះ', 'km'), 'ដំណាក់អមតៈរន្ទះ');
+  assert.equal(provisionalTerm('封仙', 'តែងតាំងទេវតា', 'km'), 'តែងតាំងអមតៈ');
+  assert.equal(provisionalTerm('仙', 'សៀន', 'km', '仙 -> សៀន'), 'សៀន');
+});
