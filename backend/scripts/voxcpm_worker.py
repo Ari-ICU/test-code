@@ -63,18 +63,24 @@ def main():
             ref_audio = req.get("refAudio") or req.get("ref_audio")
             ref_text = req.get("refText") or req.get("ref_text")
             has_ref = bool(ref_audio and os.path.isfile(str(ref_audio)))
-            instruct = req.get("instruct") or (REF_STYLE_INSTRUCT[gender] if has_ref else VOICE_DESIGN[gender])
+            clean_ref_text = str(ref_text).strip() if ref_text else ""
+            # Only use English voice-design `instruct` when NOT cloning from a reference voice,
+            # because VoxCPM2 prepends `({instruct})` directly onto the Khmer text and corrupts
+            # Khmer pronunciation/pacing when combined with reference audio.
+            instruct = None if has_ref else (req.get("instruct") or VOICE_DESIGN[gender])
 
             gen_kwargs = {
                 "text": text,
-                "inference_timesteps": int(req.get("steps") or 14),
-                "cfg_value": float(req.get("cfg") or (2.4 if has_ref else 2.0)),
+                "inference_timesteps": int(req.get("steps") or 16),
+                "cfg_value": float(req.get("cfg") or 2.0),
             }
             if has_ref:
                 gen_kwargs["ref_audio"] = str(ref_audio)
                 gen_kwargs["warmup_patches"] = 2
-                if ref_text:
-                    gen_kwargs["ref_text"] = str(ref_text).strip()
+                if clean_ref_text:
+                    # VoxCPM2 ignores `ref_text`; continuation/alignment requires `prompt_audio` + `prompt_text`.
+                    gen_kwargs["prompt_audio"] = str(ref_audio)
+                    gen_kwargs["prompt_text"] = clean_ref_text
             if instruct:
                 gen_kwargs["instruct"] = instruct
 

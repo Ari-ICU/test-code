@@ -1871,7 +1871,7 @@ export class TranslationService {
       const refTag = narratorInfo.configured
         ? `ref_${narratorInfo.mtimeMs}`
         : useComposedReference ? 'composed_reference_v1' : 'design';
-      const vKey = crypto.createHash('sha1').update(`voxcpm2_v3:${refTag}:${vGender}:${vLabel}:${vEmotion}:${narratorStyle.instruction || ''}:${clean}`).digest('hex');
+      const vKey = crypto.createHash('sha1').update(`voxcpm2_v4:${refTag}:${vGender}:${vLabel}:${vEmotion}:${narratorStyle.instruction || ''}:${clean}`).digest('hex');
       const vMem = this.ttsMemCache.get(vKey);
       if (vMem) return vMem;
       const vDisk = path.join(this.ttsCacheDir, `${vKey}.mp3`);
