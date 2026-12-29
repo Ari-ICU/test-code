@@ -104,7 +104,7 @@ export const jobsService = {
     });
   },
 
-  async synthesizeTts(body: {
+  async synthesizeTtsWithMeta(body: {
     text: string;
     lang?: string;
     jobId?: string;
@@ -114,7 +114,7 @@ export const jobsService = {
     narratorStyle?: string;
     recapPreview?: boolean;
     narrationTempo?: number;
-  }): Promise<Blob> {
+  }): Promise<{ blob: Blob; engine: 'voxcpm' | 'edge'; usedFallback: boolean }> {
     const res = await fetch('/api/tts', {
       method: 'POST',
       credentials: 'include',
@@ -129,6 +129,31 @@ export const jobsService = {
       } catch (_) {}
       throw new Error(msg);
     }
-    return res.blob();
+    const headerEngine = res.headers?.get?.('X-TTS-Engine');
+    const engine: 'voxcpm' | 'edge' =
+      headerEngine === 'voxcpm'
+        ? 'voxcpm'
+        : headerEngine === 'edge'
+          ? 'edge'
+          : body.engine === 'voxcpm'
+            ? 'voxcpm'
+            : 'edge';
+    const usedFallback = res.headers?.get?.('X-TTS-Fallback') === 'true';
+    return { blob: await res.blob(), engine, usedFallback };
+  },
+
+  async synthesizeTts(body: {
+    text: string;
+    lang?: string;
+    jobId?: string;
+    cueIndex?: number;
+    gender?: 'male' | 'female';
+    engine?: 'edge' | 'voxcpm';
+    narratorStyle?: string;
+    recapPreview?: boolean;
+    narrationTempo?: number;
+  }): Promise<Blob> {
+    const { blob } = await this.synthesizeTtsWithMeta(body);
+    return blob;
   }
 };

@@ -28,6 +28,12 @@ import {
 } from 'lucide-react';
 import { apiRequest, jobsService } from '@/services';
 import { Dropdown } from '@/components/ui/dropdown';
+import {
+  formatAudioEngineNotice,
+  normalizeNarratorVoiceState,
+  resolveNarratorStyleAfterDelete,
+  resolveRestoredNarratorStyle
+} from '@/lib/recapVoiceState';
 
 interface NarrationPart {
   part?: string;
@@ -55,6 +61,9 @@ interface ExportResult {
   fileName?: string;
   downloadUrl?: string;
   durationSec?: number;
+  actualEngine?: 'voxcpm' | 'edge';
+  usedFallback?: boolean;
+  fallbackReason?: string;
   parts?: Array<{ fileName: string; downloadUrl?: string }>;
 }
 
@@ -138,23 +147,34 @@ export default function RecapStudioPage() {
   const [ttsLoading, setTtsLoading] = useState(false);
   const [fullAudioUrl, setFullAudioUrl] = useState<string>();
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [audioEngineInfo, setAudioEngineInfo] = useState<{
+    engine: 'voxcpm' | 'edge';
+    usedFallback: boolean;
+    fallbackReason?: string;
+  } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const voiceInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
+  const userChangedStyleRef = useRef(false);
+  const voiceSwitchSeqRef = useRef(0);
+  const voiceSwitchQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const handleNarratorStyleChange = (style: string) => {
+    userChangedStyleRef.current = true;
+    setNarratorStyle(style);
+  };
 
   useEffect(() => {
     apiRequest<Partial<NarratorVoiceState> & { ok?: boolean }>('/api/jobs/novel-voice-status')
       .then((res) => {
         if (res) {
-          setNarratorVoice({
-            configured: Boolean(res.configured),
-            voxcpmAvailable: res.voxcpmAvailable,
-            fileName: res.fileName,
-            activeProfileId: res.activeProfileId || null,
-            profiles: Array.isArray(res.profiles) ? res.profiles : []
-          });
-          if (res.voxcpmAvailable) setVoiceEngine('voxcpm');
+          const normalized = normalizeNarratorVoiceState(res);
+          setNarratorVoice(normalized);
+          if (normalized.voxcpmAvailable) setVoiceEngine('voxcpm');
+          setNarratorStyle((prev) =>
+            resolveRestoredNarratorStyle(normalized, prev, userChangedStyleRef.current)
+          );
         }
       })
       .catch(() => {});
@@ -188,18 +208,19 @@ export default function RecapStudioPage() {
         throw new Error(msg);
       }
       const data = await res.json();
-      setNarratorVoice({
-        configured: Boolean(data.configured),
-        voxcpmAvailable: data.voxcpmAvailable,
-        fileName: data.fileName || file.name,
-        activeProfileId: data.activeProfileId || null,
-        profiles: Array.isArray(data.profiles) ? data.profiles : []
+      const normalized = normalizeNarratorVoiceState({
+        ...data,
+        fileName: data.fileName || file.name
       });
+      setNarratorVoice(normalized);
       setNewVoiceLabel('');
       setVoiceReferenceText('');
-      if (data.configured) {
+      if (normalized.configured) {
+        userChangedStyleRef.current = true;
         setVoiceEngine('voxcpm');
         setNarratorStyle('custom');
+        setFullAudioUrl(undefined);
+        setAudioEngineInfo(null);
       }
     } catch (err: any) {
       setError(err?.message || 'Could not upload narrator voice sample');
@@ -208,43 +229,53 @@ export default function RecapStudioPage() {
     }
   };
 
-  const handleSelectVoiceProfile = async (id: string) => {
+  const handleSelectVoiceProfile = (id: string) => {
+    const seq = ++voiceSwitchSeqRef.current;
     setSwitchingVoiceId(id);
     setError('');
-    try {
-      const data = await apiRequest<Partial<NarratorVoiceState>>('/api/jobs/novel-voice/select', {
-        method: 'POST',
-        body: { id }
-      });
-      if (data) {
-        setNarratorVoice({
-          configured: Boolean(data.configured),
-          voxcpmAvailable: data.voxcpmAvailable,
-          fileName: data.fileName,
-          activeProfileId: data.activeProfileId || id,
-          profiles: Array.isArray(data.profiles) ? data.profiles : narratorVoice.profiles
+    setFullAudioUrl(undefined);
+    setAudioEngineInfo(null);
+    const run = voiceSwitchQueueRef.current.then(async () => {
+      try {
+        const data = await apiRequest<Partial<NarratorVoiceState>>('/api/jobs/novel-voice/select', {
+          method: 'POST',
+          body: { id }
         });
-        setVoiceEngine('voxcpm');
-        setNarratorStyle('custom');
+        if (seq !== voiceSwitchSeqRef.current) return;
+        if (data) {
+          setNarratorVoice((prev) =>
+            normalizeNarratorVoiceState(
+              { ...data, activeProfileId: data.activeProfileId || id },
+              prev.profiles
+            )
+          );
+          userChangedStyleRef.current = true;
+          setVoiceEngine('voxcpm');
+          setNarratorStyle('custom');
+        }
+      } catch (err: any) {
+        if (seq === voiceSwitchSeqRef.current) {
+          setError(err?.message || 'Could not switch narrator voice');
+        }
+      } finally {
+        if (seq === voiceSwitchSeqRef.current) {
+          setSwitchingVoiceId(null);
+        }
       }
-    } catch (err: any) {
-      setError(err?.message || 'Could not switch narrator voice');
-    } finally {
-      setSwitchingVoiceId(null);
-    }
+    });
+    voiceSwitchQueueRef.current = run.catch(() => {});
+    return run;
   };
 
   const handleDeleteVoiceProfile = async (id?: string) => {
     try {
       const url = id ? `/api/jobs/novel-voice?id=${encodeURIComponent(id)}` : '/api/jobs/novel-voice';
       const data = await apiRequest<Partial<NarratorVoiceState>>(url, { method: 'DELETE' });
-      setNarratorVoice({
-        configured: Boolean(data?.configured),
-        voxcpmAvailable: data?.voxcpmAvailable,
-        fileName: data?.fileName,
-        activeProfileId: data?.activeProfileId || null,
-        profiles: Array.isArray(data?.profiles) ? data.profiles : []
-      });
+      const normalized = normalizeNarratorVoiceState(data);
+      setNarratorVoice(normalized);
+      setNarratorStyle((prev) => resolveNarratorStyleAfterDelete(normalized, prev));
+      setFullAudioUrl(undefined);
+      setAudioEngineInfo(null);
     } catch (err: any) {
       setError(err?.message || 'Could not remove narrator voice');
     }
@@ -406,6 +437,11 @@ export default function RecapStudioPage() {
       });
       if (!audio.downloadUrl) throw new Error('Full narration audio is unavailable.');
       setFullAudioUrl(audio.downloadUrl);
+      setAudioEngineInfo({
+        engine: audio.actualEngine || voiceEngine,
+        usedFallback: Boolean(audio.usedFallback),
+        fallbackReason: audio.fallbackReason
+      });
     } catch (err: any) {
       setError(err?.message || 'Could not prepare the full narration.');
     } finally {
@@ -423,7 +459,7 @@ export default function RecapStudioPage() {
     setTtsLoading(true);
     setError('');
     try {
-      const blob = await jobsService.synthesizeTts({
+      const { blob, engine, usedFallback } = await jobsService.synthesizeTtsWithMeta({
         text: text.trim().slice(0, 1800),
         lang: 'km',
         gender: voiceGender,
@@ -432,6 +468,7 @@ export default function RecapStudioPage() {
         narrationTempo,
         engine: voiceEngine
       });
+      setAudioEngineInfo({ engine, usedFallback });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       audioRef.current = audio;
@@ -520,6 +557,11 @@ export default function RecapStudioPage() {
         }
       });
       setExportRes(res);
+      setAudioEngineInfo({
+        engine: res.actualEngine || voiceEngine,
+        usedFallback: Boolean(res.usedFallback),
+        fallbackReason: res.fallbackReason
+      });
     } catch (err: any) {
       setError(err?.message || 'Recap MP3 export failed');
     } finally {
@@ -559,6 +601,11 @@ export default function RecapStudioPage() {
         }
       });
       setExportRes(res);
+      setAudioEngineInfo({
+        engine: res.actualEngine || voiceEngine,
+        usedFallback: Boolean(res.usedFallback),
+        fallbackReason: res.fallbackReason
+      });
     } catch (err: any) {
       setError(err?.message || 'Recap video export failed');
     } finally {
@@ -1127,6 +1174,20 @@ export default function RecapStudioPage() {
                     </button>
                   </div>
                 </div>
+                {audioEngineInfo && (() => {
+                  const notice = formatAudioEngineNotice(audioEngineInfo);
+                  return (
+                    <div
+                      className={`mx-3 mt-2 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                        notice.tone === 'amber'
+                          ? 'border-amber-400/40 bg-amber-500/10 text-amber-200'
+                          : 'border-teal-400/30 bg-teal-500/10 text-teal-200'
+                      }`}
+                    >
+                      {notice.label}
+                    </div>
+                  );
+                })()}
                 {fullAudioUrl && (
                   <audio
                     controls
@@ -1361,7 +1422,7 @@ export default function RecapStudioPage() {
                         size="sm"
                         ariaLabel="Narration style"
                         value={narratorStyle}
-                        onChange={setNarratorStyle}
+                        onChange={handleNarratorStyleChange}
                         options={[
                           { value: 'warm', label: 'ទន់ភ្លន់' },
                           { value: 'lively', label: 'រស់រវើក' },

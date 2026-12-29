@@ -631,6 +631,14 @@ export class TranslationService {
         if (!result.cues?.length) throw new Error('No dialogue was extracted. Check the source track and recognition settings.');
         job.cues = result.cues;
         job.modeUsed = result.mode;
+        job.continuityReview = result.continuityReview;
+        if (result.continuityReview?.status === 'failed') {
+          this.wsHub.addLog(
+            'gemini',
+            'warn',
+            `Cross-chunk continuity review did not finish (${sanitizeErrorMessage(result.continuityReview.error, 'provider error')}); subtitles remain editable and exportable.`
+          );
+        }
         job.syncEvidence = {durationSec:result.durationSec,vad:result.vadSegments || []};
         job.workDir = result.workDir;
         if (job.syncEvidence.vad.length && job.autoMissingRecovery !== false) {
@@ -1785,7 +1793,13 @@ export class TranslationService {
 
   async previewNovelNarration(
     text: string,
-    options: { gender?: string; engine?: string; narratorStyle?: string; narrationTempo?: number }
+    options: {
+      gender?: string;
+      engine?: string;
+      narratorStyle?: string;
+      narrationTempo?: number;
+      metaOut?: { actualEngine?: 'voxcpm' | 'edge'; usedFallback?: boolean; fallbackReason?: string };
+    }
   ): Promise<Buffer> {
     const script = splitKhmerNarrationSentences(text, 82)
       .slice(0, 3)
@@ -1799,7 +1813,8 @@ export class TranslationService {
         synthesizeTts: (chunk: string) => this.synthesizeTtsAudio(chunk, 'km', {
           engine: options.engine === 'voxcpm' ? 'voxcpm' : 'edge',
           narratorStyle: options.narratorStyle,
-          profileOverride: { gender, f0Hz: gender === 'female' ? 218 : 126 }
+          profileOverride: { gender, f0Hz: gender === 'female' ? 218 : 126 },
+          metaOut: options.metaOut
         })
       });
       return fs.readFileSync(output);
@@ -1843,15 +1858,18 @@ export class TranslationService {
       engine?: 'edge' | 'voxcpm';
       useNarratorVoice?: boolean;
       narratorStyle?: string;
+      metaOut?: { actualEngine?: 'voxcpm' | 'edge'; usedFallback?: boolean; fallbackReason?: string };
     }
   ): Promise<Buffer> {
     const clean = this.cleanTtsText(rawText);
     if (!clean) throw new Error('Empty text for TTS');
 
     const narratorStyle = this.getNarratorStyle(cloneOpts?.narratorStyle);
+    const requestedVoxcpm = cloneOpts?.engine === 'voxcpm';
+    let voxcpmFallbackReason: string | undefined;
 
     // Local VoxCPM2 (MLX 8-bit) engine: studio 48kHz Khmer voice design or zero-shot narrator voice cloning
-    if (cloneOpts?.engine === 'voxcpm') {
+    if (requestedVoxcpm) {
       const vGender: 'male' | 'female' =
         cloneOpts?.profileOverride?.gender === 'female' || cloneOpts?.cue?.voiceProfile?.gender === 'female'
           ? 'female'
@@ -1868,17 +1886,30 @@ export class TranslationService {
         : useComposedReference
           ? path.join(this.rootDir, 'backend', 'assets', 'composed-narrator.wav')
           : undefined;
+      const refTextHash = narratorInfo.configured
+        ? crypto.createHash('sha1').update(String(narratorInfo.refText || '')).digest('hex').slice(0, 12)
+        : '';
       const refTag = narratorInfo.configured
-        ? `ref_${narratorInfo.mtimeMs}`
+        ? `ref_${narratorInfo.activeProfileId || 'default'}_${narratorInfo.mtimeMs}_${narratorInfo.sizeBytes || 0}_${refTextHash}`
         : useComposedReference ? 'composed_reference_v1' : 'design';
       const vKey = crypto.createHash('sha1').update(`voxcpm2_v4:${refTag}:${vGender}:${vLabel}:${vEmotion}:${narratorStyle.instruction || ''}:${clean}`).digest('hex');
       const vMem = this.ttsMemCache.get(vKey);
-      if (vMem) return vMem;
+      if (vMem) {
+        if (cloneOpts?.metaOut) {
+          cloneOpts.metaOut.actualEngine = 'voxcpm';
+          if (cloneOpts.metaOut.usedFallback === undefined) cloneOpts.metaOut.usedFallback = false;
+        }
+        return vMem;
+      }
       const vDisk = path.join(this.ttsCacheDir, `${vKey}.mp3`);
       if (fs.existsSync(vDisk)) {
         const b = fs.readFileSync(vDisk);
         if (b.length > 0) {
           this.ttsMemCache.set(vKey, b);
+          if (cloneOpts?.metaOut) {
+            cloneOpts.metaOut.actualEngine = 'voxcpm';
+            if (cloneOpts.metaOut.usedFallback === undefined) cloneOpts.metaOut.usedFallback = false;
+          }
           return b;
         }
       }
@@ -1898,13 +1929,30 @@ export class TranslationService {
               fs.writeFileSync(vDisk, buf);
             } catch (_) {}
             this.ttsMemCache.set(vKey, buf);
+            if (cloneOpts?.metaOut) {
+              cloneOpts.metaOut.actualEngine = 'voxcpm';
+              if (cloneOpts.metaOut.usedFallback === undefined) cloneOpts.metaOut.usedFallback = false;
+            }
             return buf;
           }
+          voxcpmFallbackReason = 'VoxCPM2 returned empty audio';
         } catch (err: any) {
-          this.wsHub.addLog('system', 'warn', `VoxCPM2 failed, falling back to Edge TTS: ${err?.message || err}`);
+          voxcpmFallbackReason = String(err?.message || err || 'VoxCPM2 synthesis failed');
+          this.wsHub.addLog('system', 'warn', `VoxCPM2 failed, falling back to Edge TTS: ${voxcpmFallbackReason}`);
         }
       } else {
+        voxcpmFallbackReason = 'VoxCPM2 is not installed';
         this.wsHub.addLog('system', 'warn', 'VoxCPM2 not installed, falling back to Edge TTS');
+      }
+    }
+
+    if (cloneOpts?.metaOut) {
+      cloneOpts.metaOut.actualEngine = 'edge';
+      if (requestedVoxcpm) {
+        cloneOpts.metaOut.usedFallback = true;
+        cloneOpts.metaOut.fallbackReason = voxcpmFallbackReason || 'VoxCPM2 fallback to Edge TTS';
+      } else if (cloneOpts.metaOut.usedFallback === undefined) {
+        cloneOpts.metaOut.usedFallback = false;
       }
     }
 
@@ -3203,6 +3251,7 @@ export class TranslationService {
       `Exporting សម្រាយរឿង video (${aspect}, ${syncMode}, ${gender}, parts=${params.partCount || 1}): ${outFileName}...`
     );
 
+    const ttsMeta: { actualEngine?: 'voxcpm' | 'edge'; usedFallback?: boolean; fallbackReason?: string } = {};
     const res = await exportNovelRecapVideo(params.previewPath, params.narrationScript, outFilePath, {
       aspect,
       videoLayoutStyle: params.videoLayoutStyle || 'clean_black',
@@ -3224,7 +3273,8 @@ export class TranslationService {
           profileOverride: {
             gender,
             f0Hz: gender === 'female' ? 218 : 126
-          }
+          },
+          metaOut: ttsMeta
         })
     });
 
@@ -3244,6 +3294,9 @@ export class TranslationService {
       cueCount: res.cueCount,
       chapters: res.chapters,
       sizeBytes: res.sizeBytes,
+      actualEngine: ttsMeta.actualEngine || (params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge'),
+      usedFallback: Boolean(ttsMeta.usedFallback),
+      ...(ttsMeta.fallbackReason ? { fallbackReason: ttsMeta.fallbackReason } : {}),
       ...(partsWithUrl ? { parts: partsWithUrl } : {})
     };
   }
@@ -3256,7 +3309,9 @@ export class TranslationService {
       voxcpmAvailable: Boolean(info.voxcpmAvailable),
       fileName: info.fileName,
       sizeBytes: info.sizeBytes,
-      updatedAt: info.updatedAt
+      updatedAt: info.updatedAt,
+      activeProfileId: info.activeProfileId || null,
+      profiles: Array.isArray(info.profiles) ? info.profiles : []
     };
   }
 
@@ -3315,6 +3370,7 @@ export class TranslationService {
       `Exporting សម្រាយរឿង MP3 (${gender}, engine=${params.voiceEngine || 'edge'}, parts=${params.partCount || 1}): ${outFileName}...`
     );
 
+    const ttsMeta: { actualEngine?: 'voxcpm' | 'edge'; usedFallback?: boolean; fallbackReason?: string } = {};
     const res = await exportNovelRecapAudio(params.narrationScript, outFilePath, {
       partCount: params.partCount,
       narrationTempo: this.getNarrationTempo(params.narrationTempo, params.voiceEngine),
@@ -3325,7 +3381,8 @@ export class TranslationService {
           profileOverride: {
             gender,
             f0Hz: gender === 'female' ? 218 : 126
-          }
+          },
+          metaOut: ttsMeta
         })
     });
 
@@ -3345,6 +3402,9 @@ export class TranslationService {
       cueCount: res.cueCount,
       chapters: res.chapters,
       sizeBytes: res.sizeBytes,
+      actualEngine: ttsMeta.actualEngine || (params.voiceEngine === 'voxcpm' ? 'voxcpm' : 'edge'),
+      usedFallback: Boolean(ttsMeta.usedFallback),
+      ...(ttsMeta.fallbackReason ? { fallbackReason: ttsMeta.fallbackReason } : {}),
       ...(partsWithUrl ? { parts: partsWithUrl } : {})
     };
   }

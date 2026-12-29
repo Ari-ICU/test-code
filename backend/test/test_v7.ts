@@ -706,3 +706,370 @@ test('Xianxia rules and provisionalTerm normalize 仙 away from ទេវតា/
   assert.equal(provisionalTerm('封仙', 'តែងតាំងទេវតា', 'km'), 'តែងតាំងអមតៈ');
   assert.equal(provisionalTerm('仙', 'សៀន', 'km', '仙 -> សៀន'), 'សៀន');
 });
+
+test('Voice profiles: upload two profiles (with/without refText), select, delete active, prevent cross-profile cache reuse, and report Edge fallback', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const voxcpmTts = require('../src/engine/voxcpmTts');
+  const voiceCloner = require('../src/engine/voiceCloner');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice_profile_test_'));
+  const makeToneWav = (outPath: string, freqHz: number) => {
+    const sampleRate = 24000;
+    const samples = sampleRate; // 1 second
+    const pcm = Buffer.alloc(samples * 2);
+    for (let i = 0; i < samples; i++) {
+      const v = Math.round(Math.sin((2 * Math.PI * freqHz * i) / sampleRate) * 10000);
+      pcm.writeInt16LE(v, i * 2);
+    }
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0, 'ascii');
+    header.writeUInt32LE(36 + pcm.length, 4);
+    header.write('WAVE', 8, 'ascii');
+    header.write('fmt ', 12, 'ascii');
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36, 'ascii');
+    header.writeUInt32LE(pcm.length, 40);
+    fs.writeFileSync(outPath, Buffer.concat([header, pcm]));
+  };
+
+  const wavA = path.join(tmpDir, 'voice_a.wav');
+  const wavB = path.join(tmpDir, 'voice_b.wav');
+  makeToneWav(wavA, 220);
+  makeToneWav(wavB, 330);
+
+  const origSynthesize = voxcpmTts.synthesizeVoxcpm;
+  const origAvailable = voxcpmTts.isVoxcpmAvailable;
+  const origHumanVoice = voiceCloner.synthesizeNaturalHumanVoice;
+  const origCloneVoice = voiceCloner.cloneVoiceToCharacterProfile;
+  const svcPath = require.resolve('../src/translation/translation.service');
+  const origSvcCache = require.cache[svcPath];
+  const calls: Array<{ text: string; gender: string; refAudio?: string; refText?: string }> = [];
+  let shouldFailVoxcpm = false;
+  let synthSeq = 0;
+
+  try {
+    // 1. Upload profile A (with transcript) and profile B (without transcript)
+    const infoA = voxcpmTts.saveNarratorVoiceFromFile(wavA, 'voice_a.wav', 'សួស្តីអ្នកទាំងអស់គ្នា', 'Voice A');
+    assert.equal(infoA.configured, true);
+    assert.equal(infoA.profiles.length, 1);
+    const idA = infoA.activeProfileId;
+
+    const infoB = voxcpmTts.saveNarratorVoiceFromFile(wavB, 'voice_b.wav', '', 'Voice B');
+    assert.equal(infoB.configured, true);
+    assert.equal(infoB.profiles.length, 2);
+    const idB = infoB.activeProfileId;
+    assert.notEqual(idA, idB);
+
+    // 2. Stub VoxCPM2 + Edge TTS before loading fresh TranslationService instance
+    voxcpmTts.isVoxcpmAvailable = () => true;
+    voxcpmTts.synthesizeVoxcpm = async (text: string, gender: string, opts: any) => {
+      if (shouldFailVoxcpm) throw new Error('simulated voxcpm crash');
+      calls.push({ text, gender, refAudio: opts?.refAudio, refText: opts?.refText });
+      synthSeq++;
+      return Buffer.alloc(256, synthSeq);
+    };
+    voiceCloner.synthesizeNaturalHumanVoice = async () => ({
+      buffer: Buffer.alloc(256, 99),
+      baseF0: 126,
+      baseGender: 'male'
+    });
+    voiceCloner.cloneVoiceToCharacterProfile = async (buf: Buffer) => buf;
+    delete require.cache[svcPath];
+    const { TranslationService } = require('../src/translation/translation.service');
+
+    const svc = new TranslationService(
+      { enqueuePrompt: async () => '' } as any,
+      { addLog: () => {}, broadcastJobUpdate: () => {}, broadcast: () => {} } as any
+    );
+    const statusBefore = svc.getNarratorVoiceStatus();
+    assert.equal(statusBefore.ok, true);
+    assert.equal(statusBefore.configured, true);
+    assert.equal(statusBefore.activeProfileId, idB);
+    assert.equal(statusBefore.profiles.length, 2);
+
+    // 3. Active is B (no transcript)
+    const metaB: any = {};
+    const bufB = await svc.synthesizeTtsAudio('សាកល្បងសំឡេង', 'km', {
+      engine: 'voxcpm',
+      narratorStyle: 'custom',
+      profileOverride: { gender: 'male' },
+      metaOut: metaB
+    });
+    assert.equal(metaB.actualEngine, 'voxcpm');
+    assert.equal(metaB.usedFallback, false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].refText, '');
+
+    // Switch to A (with transcript) -> must NOT reuse B's cached audio, and must pass A's refText
+    svc.selectNarratorVoice(idA);
+    const metaA: any = {};
+    const bufA = await svc.synthesizeTtsAudio('សាកល្បងសំឡេង', 'km', {
+      engine: 'voxcpm',
+      narratorStyle: 'custom',
+      profileOverride: { gender: 'male' },
+      metaOut: metaA
+    });
+    assert.equal(metaA.actualEngine, 'voxcpm');
+    assert.equal(metaA.usedFallback, false);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].refText, 'សួស្តីអ្នកទាំងអស់គ្នា');
+    assert.notEqual(bufA[0], bufB[0]);
+
+    // 4. Delete active profile A -> B becomes active and status reflects 1 saved profile
+    const afterDel = svc.removeNarratorVoice(idA);
+    assert.equal(afterDel.configured, true);
+    assert.equal(afterDel.activeProfileId, idB);
+    assert.equal(afterDel.profiles.length, 1);
+
+    // 5. When VoxCPM2 fails, fallback to Edge TTS is explicitly surfaced in metaOut
+    shouldFailVoxcpm = true;
+    const metaFallback: any = {};
+    const bufFallback = await svc.synthesizeTtsAudio('សាកល្បង fallback', 'km', {
+      engine: 'voxcpm',
+      narratorStyle: 'custom',
+      profileOverride: { gender: 'male' },
+      metaOut: metaFallback
+    });
+    assert.equal(bufFallback.length > 0, true);
+    assert.equal(metaFallback.actualEngine, 'edge');
+    assert.equal(metaFallback.usedFallback, true);
+    assert.match(String(metaFallback.fallbackReason || ''), /simulated voxcpm crash/);
+  } finally {
+    voxcpmTts.synthesizeVoxcpm = origSynthesize;
+    voxcpmTts.isVoxcpmAvailable = origAvailable;
+    voiceCloner.synthesizeNaturalHumanVoice = origHumanVoice;
+    voiceCloner.cloneVoiceToCharacterProfile = origCloneVoice;
+    if (origSvcCache) require.cache[svcPath] = origSvcCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Parallel chunks share approved terminology when chunk 2 finishes before chunk 1, and boundary review preserves approved cues & timestamps', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const { processVideoTranslationJob } = require('../src/engine/videoPipeline');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cross_chunk_continuity_'));
+  const videoPath = path.join(tmpDir, 'ep_boundary_test.mp4');
+  const workDir = path.join(tmpDir, 'work');
+  fs.mkdirSync(workDir, { recursive: true });
+
+  try {
+    // Generate a tiny real 14s video (2 chunks at 7s each) with silent audio
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-v', 'error',
+        '-f', 'lavfi', '-i', 'color=c=black:s=160x90:r=1:d=14',
+        '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono:d=14',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
+        videoPath
+      ],
+      { stdio: 'pipe' }
+    );
+
+    // Seed cached whisper_voice_timeline.json so Whisper/OCR don't run; 2 lines in chunk 1 (<7000ms), 2 lines in chunk 2 (>=7000ms)
+    const hardsubSegments = [
+      { startMs: 1000, endMs: 2800, text: '王林，快去雷仙殿！', hasVad: true },
+      { startMs: 4200, endMs: 6200, text: '师兄，我马上就到。', hasVad: true },
+      { startMs: 7600, endMs: 9600, text: '王林，师兄在前面等你。', hasVad: true },
+      { startMs: 10400, endMs: 12400, text: '雷仙殿的大门已经打开了。', hasVad: true }
+    ];
+    const timeline = {
+      sourceLanguage: 'zh',
+      hardsubChecked: true,
+      hasHardsubs: true,
+      cues: hardsubSegments,
+      vadSegments: hardsubSegments.map(({ startMs, endMs }) => ({ startMs, endMs })),
+      hardsubSegments
+    };
+    fs.writeFileSync(path.join(workDir, 'whisper_voice_timeline.json'), JSON.stringify(timeline, null, 2), 'utf8');
+
+    const finishOrder: string[] = [];
+    const chunkPrompts: Record<number, string> = {};
+    let boundaryPrompt = '';
+
+    const mockRouter = {
+      getReadyWorkers: () => [
+        { id: 'worker_1', email: 'w1@test.local', provider: 'gemini', status: 'ready' },
+        { id: 'worker_2', email: 'w2@test.local', provider: 'gemini', status: 'ready' }
+      ],
+      enqueuePrompt: async (prompt: string, opts: any = {}) => {
+        if (prompt.includes('CROSS-CHUNK CONTINUITY REVIEW')) {
+          boundaryPrompt = prompt;
+          // Attempt to edit BOTH cue [2] (user-approved — MUST be ignored!) and cue [3] (unapproved — SHOULD be fixed!)
+          return '```\n[2] ពាក្យហាមកែ\n[3] វ៉ាងលីន រៀមច្បងកំពុងចាំឯងនៅខាងមុខ។\n```';
+        }
+        if (prompt.includes('Part 1/2')) {
+          chunkPrompts[1] = prompt;
+          // Force Chunk 1 to finish AFTER Chunk 2
+          await new Promise((r) => setTimeout(r, 90));
+          finishOrder.push('chunk1');
+          return '```\n[1] SRC: 王林，快去雷仙殿！ || KM: វ៉ាងលីន ឆាប់ទៅដំណាក់អមតៈរន្ទះ! || EMO: excited\n[2] SRC: 师兄，我马上就到。 || KM: រៀមច្បង ខ្ញុំនឹងទៅដល់ភ្លាម។ || EMO: serious\n```';
+        }
+        if (prompt.includes('Part 2/2')) {
+          chunkPrompts[2] = prompt;
+          await new Promise((r) => setTimeout(r, 5));
+          finishOrder.push('chunk2');
+          // Deliberately produce an inconsistent form of address on line [1] of chunk 2 (global cue [3])
+          return '```\n[1] SRC: 王林，师兄在前面等你。 || KM: វ៉ាងលីន បងប្រុសកំពុងចាំឯងនៅខាងមុខ។ || EMO: neutral\n[2] SRC: 雷仙殿的大门已经打开了。 || KM: ទ្វារដំណាក់អមតៈរន្ទះបានបើកហើយ។ || EMO: serious\n```';
+        }
+        return 'NO_CHANGES';
+      }
+    };
+
+    const movieNotes = 'Wang Lin calls senior disciples រៀមច្បង (师兄). Keep polite martial register.';
+    const approvedGlossary = '王林 -> វ៉ាងលីន\n雷仙殿 -> ដំណាក់អមតៈរន្ទះ\n师兄 -> រៀមច្បង';
+
+    const res = await processVideoTranslationJob(videoPath, mockRouter, {
+      targetLanguage: 'km',
+      translationStyle: 'dramatic',
+      movieContext: movieNotes,
+      approvedGlossary,
+      autoGlossary: false,
+      audioChunkDurationSec: 7,
+      forceAudioMode: true,
+      workDir,
+      // Mark cue [2] (4200..6200) as user-approved ground truth
+      resumeCues: [
+        {
+          index: 2,
+          startMs: 4200,
+          endMs: 6200,
+          text: '师兄，我马上就到。',
+          translatedText: 'រៀមច្បង ខ្ញុំនឹងទៅដល់ភ្លាម។',
+          humanApproved: true,
+          locked: true
+        }
+      ]
+    });
+
+    // 1. Verify chunk 2 genuinely finished BEFORE chunk 1
+    assert.deepEqual(finishOrder, ['chunk2', 'chunk1']);
+
+    // 2. Verify BOTH parallel chunks received the exact same movie notes & approved glossary
+    for (const part of [1, 2]) {
+      assert.ok(chunkPrompts[part], `Expected prompt for chunk ${part}`);
+      assert.match(chunkPrompts[part], /Wang Lin calls senior disciples/);
+      assert.match(chunkPrompts[part], /王林 -> វ៉ាងលីន/);
+      assert.match(chunkPrompts[part], /雷仙殿 -> ដំណាក់អមតៈរន្ទះ/);
+      assert.match(chunkPrompts[part], /师兄 -> រៀមច្បង/);
+    }
+    // Chunk 2 also got prior-boundary source dialogue context even while Chunk 1 was still running
+    assert.match(chunkPrompts[2], /师兄，我马上就到。/);
+
+    // 3. Verify boundary review ran across the chunk boundary with approved cue marked DO NOT CHANGE
+    assert.match(boundaryPrompt, /--- CHUNK BOUNDARY ---/);
+    assert.match(boundaryPrompt, /\[2\] \[APPROVED — DO NOT CHANGE\]/);
+    assert.match(boundaryPrompt, /师兄 -> រៀមច្បង/);
+
+    // 4. Verify cue count, IDs, timestamps, approved cue preservation, and unapproved boundary fix
+    assert.equal(res.cues.length, 4);
+    assert.equal(res.continuityReview?.status, 'completed_with_edits');
+    assert.equal(res.continuityReview?.updated, 1);
+    assert.equal(res.continuityReview?.boundaries, 1);
+    assert.deepEqual(res.cues.map((c: any) => c.index), [1, 2, 3, 4]);
+    assert.deepEqual(res.cues.map((c: any) => [c.startMs, c.endMs]), [
+      [1000, 2800],
+      [4200, 6200],
+      [7600, 9600],
+      [10400, 12400]
+    ]);
+    // Cue 2 was user-approved -> model's attempted overwrite ("ពាក្យហាមកែ") MUST be rejected
+    assert.equal(res.cues[1].translatedText, 'រៀមច្បង ខ្ញុំនឹងទៅដល់ភ្លាម។');
+    // Cue 3 was unapproved -> boundary review fixed "បងប្រុស" -> "រៀមច្បង" to match approved glossary & cue 2
+    assert.equal(res.cues[2].translatedText, 'វ៉ាងលីន រៀមច្បងកំពុងចាំឯងនៅខាងមុខ។');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('reviewCrossChunkBoundaries distinguishes completed_no_changes, provider failure, and cancellation while preserving approved cues', async () => {
+  const { reviewCrossChunkBoundaries } = require('../src/engine/videoPipeline');
+  const { sanitizeJobForClient } = require('../src/security/path-safety');
+
+  const makeCues = () => [
+    { index: 1, originalId: 1, subtitleId: 1, startMs: 1000, endMs: 2500, startTime: '00:00:01,000', endTime: '00:00:02,500', text: '王林，快去雷仙殿！', translatedText: 'វ៉ាងលីន ឆាប់ទៅដំណាក់អមតៈរន្ទះ!' },
+    { index: 2, originalId: 2, subtitleId: 2, startMs: 4000, endMs: 6000, startTime: '00:00:04,000', endTime: '00:00:06,000', text: '师兄，我马上就到。', translatedText: 'រៀមច្បង ខ្ញុំនឹងទៅដល់ភ្លាម។', humanApproved: true, locked: true },
+    { index: 3, originalId: 3, subtitleId: 3, startMs: 7500, endMs: 9500, startTime: '00:00:07,500', endTime: '00:00:09,500', text: '王林，师兄在前面等你。', translatedText: 'វ៉ាងលីន រៀមច្បងកំពុងចាំឯងនៅខាងមុខ។' }
+  ];
+
+  // 1. Successful review with no edits -> status='completed_no_changes'
+  const cuesNoEdit = makeCues();
+  const resNoEdit = await reviewCrossChunkBoundaries(
+    cuesNoEdit,
+    [1],
+    { enqueuePrompt: async () => 'NO_CHANGES' },
+    { targetLanguage: 'km', approvedGlossary: '王林 -> វ៉ាងលីន\n师兄 -> រៀមច្បង' }
+  );
+  assert.equal(resNoEdit.status, 'completed_no_changes');
+  assert.equal(resNoEdit.updated, 0);
+  assert.equal(resNoEdit.boundaries, 1);
+  assert.equal(cuesNoEdit[1].translatedText, 'រៀមច្បង ខ្ញុំនឹងទៅដល់ភ្លាម។');
+
+  // 2. Provider failure after retries -> status='failed', cues stay intact & sanitized for client
+  const cuesFail = makeCues();
+  const resFail = await reviewCrossChunkBoundaries(
+    cuesFail,
+    [1],
+    { enqueuePrompt: async () => { throw new Error('Gemini provider timeout at /Users/dev/secret.log'); } },
+    { targetLanguage: 'km', approvedGlossary: '王林 -> វ៉ាងលីន\n师兄 -> រៀមច្បង' }
+  );
+  assert.equal(resFail.status, 'failed');
+  assert.equal(resFail.updated, 0);
+  assert.equal(resFail.boundaries, 1);
+  assert.match(String(resFail.error || ''), /Gemini provider timeout/);
+  assert.deepEqual(cuesFail.map((c) => c.translatedText), makeCues().map((c) => c.translatedText));
+
+  const clientJob = sanitizeJobForClient({
+    id: 'job_1',
+    status: 'completed',
+    cues: cuesFail,
+    continuityReview: resFail
+  });
+  assert.equal(clientJob.continuityReview.status, 'failed');
+  assert.ok(!String(clientJob.continuityReview.error || '').includes('/Users/dev'));
+
+  // 3. Cancellation -> preserves abort/cancellation behavior (throws instead of swallowing as 'failed')
+  const cuesCancel = makeCues();
+  const ac = new AbortController();
+  ac.abort(new Error('User cancelled translation'));
+  await assert.rejects(
+    () =>
+      reviewCrossChunkBoundaries(
+        cuesCancel,
+        [1],
+        { enqueuePrompt: async () => 'NO_CHANGES' },
+        { targetLanguage: 'km', signal: ac.signal }
+      ),
+    /cancelled/i
+  );
+  // Also verify in-flight cancellation during enqueuePrompt rethrows cleanly
+  const acMid = new AbortController();
+  await assert.rejects(
+    () =>
+      reviewCrossChunkBoundaries(
+        cuesCancel,
+        [1],
+        {
+          enqueuePrompt: async () => {
+            acMid.abort(new Error('Cancelled mid-review'));
+            throw new Error('Cancelled mid-review');
+          }
+        },
+        { targetLanguage: 'km', signal: acMid.signal }
+      ),
+    /cancelled/i
+  );
+  assert.equal(cuesCancel[1].translatedText, 'រៀមច្បង ខ្ញុំនឹងទៅដល់ភ្លាម។');
+});

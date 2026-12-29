@@ -28,6 +28,7 @@ import {
   Search,
   Zap,
   CheckCircle2,
+  AlertCircle,
   Info,
   Loader2,
   Clock,
@@ -55,6 +56,7 @@ import {
 } from '@/components/studio/StudioWorkforcePanel';
 import { StudioCue, formatMsToSrtShort } from '@/components/studio/types';
 import { SubtitleAutosaveController } from '@/lib/subtitleAutosave';
+import { type ContinuityReviewSummary, getContinuityWarningMessage } from '@/lib/continuityNotice';
 
 interface SubtitleCue {
   index: number;
@@ -101,6 +103,7 @@ interface TranslationJob {
   status: 'paused' | 'starting' | 'running' | 'completed' | 'error' | 'cancelled';
   phase?: string;
   episodeGlossary?: string;
+  continuityReview?: ContinuityReviewSummary;
   percent: number;
   message?: string;
   cues?: SubtitleCue[];
@@ -2767,6 +2770,21 @@ export default function DashboardPage() {
                 <Progress value={exportProgress ? exportProgress.percent : currentJob?.percent || 0} />
               </div>
             )}
+
+            {/* Continuity Review Incomplete Notice (subtitles remain editable and exportable) */}
+            {!jobRunning && (() => {
+              const continuityWarning = getContinuityWarningMessage(currentJob?.continuityReview);
+              if (!continuityWarning) return null;
+              return (
+                <div
+                  role="status"
+                  className="px-3 py-2 border-b border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-200 flex items-center gap-2 flex-shrink-0"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>{continuityWarning}</span>
+                </div>
+              );
+            })()}
 
             {/* Collapsible Settings Drawer */}
             {showSettingsDrawer && (

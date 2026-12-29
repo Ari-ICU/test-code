@@ -49,3 +49,5 @@ runSubtitleAutosaveTests()
   });
 require('./test_accounts.tsx');
 require('./test_pinyin.tsx');
+require('./test_recap_voice.tsx');
+require('./test_continuity_notice.ts');

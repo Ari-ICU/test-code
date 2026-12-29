@@ -67,8 +67,9 @@ export class TtsController {
 
     try {
       const hasOverride = Boolean(params.gender || f0Hz !== undefined);
+      const ttsMeta: { actualEngine?: 'voxcpm' | 'edge'; usedFallback?: boolean; fallbackReason?: string } = {};
       const audioBuffer = params.recapPreview === true && lang === 'km'
-        ? await this.translationService.previewNovelNarration(clean, params)
+        ? await this.translationService.previewNovelNarration(clean, { ...params, metaOut: ttsMeta })
         : await this.translationService.synthesizeTtsAudio(clean, lang, {
             jobId: safeJobId,
             cueIndex,
@@ -82,12 +83,16 @@ export class TtsController {
                   presenceDb,
                   energyRatio
                 }
-              : undefined
+              : undefined,
+            metaOut: ttsMeta
           });
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Content-Length', audioBuffer.length);
       res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('Cache-Control', params.recapPreview === true ? 'no-store' : 'private, max-age=86400');
+      res.setHeader('X-TTS-Engine', ttsMeta.actualEngine || (params.engine === 'voxcpm' ? 'voxcpm' : 'edge'));
+      res.setHeader('X-TTS-Fallback', ttsMeta.usedFallback ? 'true' : 'false');
+      res.setHeader('Access-Control-Expose-Headers', 'X-TTS-Engine, X-TTS-Fallback');
       if (isDeprecatedGet) {
         res.setHeader('Deprecation', 'true');
         res.setHeader('Warning', '299 - "GET /api/tts is deprecated; use POST /api/tts with JSON body"');

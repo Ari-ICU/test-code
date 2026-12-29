@@ -1487,8 +1487,231 @@ function mergeMovieContextWithGlossary(baseContext, glossary) {
   const base = String(baseContext || '').trim();
   const gloss = String(glossary || '').trim();
   if (!gloss) return base;
+  if (base.includes(gloss)) return base;
   const block = `EPISODE CHARACTER NAMES & GLOSSARY (MANDATORY — USE THESE EXACT SPELLINGS CONSISTENTLY):\n${gloss}`;
   return base ? `${base}\n\n${block}` : block;
+}
+
+function buildSharedChunkContinuityContext(movieContext, ...glossaries) {
+  const seen = new Set();
+  const mergedGlossaryLines = [];
+  for (const raw of glossaries) {
+    const text = String(raw || '').trim();
+    if (!text) continue;
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      mergedGlossaryLines.push(trimmed);
+    }
+  }
+  const mergedGlossary = mergedGlossaryLines.join('\n');
+  const sharedMovieContext = mergeMovieContextWithGlossary(movieContext, mergedGlossary);
+  return {
+    movieContext: sharedMovieContext,
+    episodeGlossary: mergedGlossary
+  };
+}
+
+function isProtectedCue(cue) {
+  return Boolean(cue && (cue.humanApproved === true || cue.locked === true || cue.approvalState === 'approved'));
+}
+
+function getPriorBoundarySourceContext(voiceTimeline, chunkOffsetMs, maxLines = 4) {
+  if (!voiceTimeline || !Number.isFinite(chunkOffsetMs) || chunkOffsetMs <= 0) return [];
+  const sourceList =
+    Array.isArray(voiceTimeline.hardsubSegments) && voiceTimeline.hardsubSegments.length > 0
+      ? voiceTimeline.hardsubSegments
+      : (voiceTimeline.cues || []).filter((w) => w && w.hasVad);
+  return sourceList
+    .filter((item) => item && Number.isFinite(item.startMs) && item.startMs < chunkOffsetMs && item.startMs >= Math.max(0, chunkOffsetMs - 45000))
+    .map((item) => ({
+      startMs: item.startMs,
+      text: cleanHardsubOcrText(item.text) || String(item.text || '').trim(),
+      translatedText: '(earlier chunk in progress — match shared glossary & address)'
+    }))
+    .filter((item) => item.text && !isLikelyOcrNoiseSegment(item.text))
+    .sort((a, b) => a.startMs - b.startMs)
+    .slice(-maxLines);
+}
+
+/**
+ * Targeted cross-chunk boundary consistency review.
+ * Inspects dialogue on both sides of every chunk boundary after parallel translation finishes,
+ * using source dialogue, movie notes, and approved glossary to resolve inconsistencies in
+ * character names, forms of address, relationships, and story terms while strictly preserving
+ * cue IDs, timestamps, and user-approved/locked lines.
+ */
+async function reviewCrossChunkBoundaries(allCues, boundaryAfterIndices, geminiBrowser, options = {}) {
+  if (options.signal?.aborted) {
+    options.signal.throwIfAborted?.();
+    throw new Error('Translation job cancelled by user');
+  }
+  if (!Array.isArray(allCues) || allCues.length < 2) {
+    return { status: 'skipped', reviewed: 0, updated: 0, boundaries: 0 };
+  }
+  if (!Array.isArray(boundaryAfterIndices) || boundaryAfterIndices.length === 0) {
+    return { status: 'skipped', reviewed: 0, updated: 0, boundaries: 0 };
+  }
+  if (!geminiBrowser || typeof geminiBrowser.enqueuePrompt !== 'function') {
+    return { status: 'skipped', reviewed: 0, updated: 0, boundaries: 0 };
+  }
+
+  const targetLang = options.targetLanguage || 'km';
+  const targetName = getLanguageName(targetLang);
+  const windowSize = Math.max(1, Math.min(8, Number(options.boundaryWindowSize) || 4));
+  const styleGuide = getTranslationStyleGuide(targetLang, options.translationStyle || 'dramatic');
+  const shared = buildSharedChunkContinuityContext(
+    options.movieContext,
+    options.approvedGlossary,
+    options.episodeGlossary,
+    options.savedEpisodeGlossary
+  );
+
+  // Also honor approved cues from resumeCues by exact time + source match
+  const approvedFromResume = new Map();
+  if (Array.isArray(options.resumeCues)) {
+    for (const rc of options.resumeCues) {
+      if (!isProtectedCue(rc)) continue;
+      if (rc.subtitleId != null) approvedFromResume.set(`id:${rc.subtitleId}`, rc);
+      if (Number.isFinite(rc.startMs) && Number.isFinite(rc.endMs)) {
+        approvedFromResume.set(`t:${rc.startMs}:${rc.endMs}:${String(rc.text || '').trim()}`, rc);
+      }
+    }
+  }
+  const cueIsApproved = (cue) => {
+    if (isProtectedCue(cue)) return true;
+    if (cue?.subtitleId != null && approvedFromResume.has(`id:${cue.subtitleId}`)) return true;
+    if (Number.isFinite(cue?.startMs) && Number.isFinite(cue?.endMs)) {
+      return approvedFromResume.has(`t:${cue.startMs}:${cue.endMs}:${String(cue.text || '').trim()}`);
+    }
+    return false;
+  };
+
+  // Build deduplicated boundary windows
+  const uniqueBoundaries = Array.from(
+    new Set(boundaryAfterIndices.filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < allCues.length - 1))
+  ).sort((a, b) => a - b);
+  if (uniqueBoundaries.length === 0) {
+    return { status: 'skipped', reviewed: 0, updated: 0, boundaries: 0 };
+  }
+
+  const editableIds = new Set();
+  const cueById = new Map();
+  const sections = [];
+
+  for (let b = 0; b < uniqueBoundaries.length; b++) {
+    const splitAfter = uniqueBoundaries[b];
+    const startIdx = Math.max(0, splitAfter - windowSize + 1);
+    const endIdx = Math.min(allCues.length - 1, splitAfter + windowSize);
+    const lines = [];
+    let hasEditable = false;
+    for (let pos = startIdx; pos <= endIdx; pos++) {
+      const cue = allCues[pos];
+      const cueId = cue.index || pos + 1;
+      cueById.set(cueId, { cue, pos });
+      const locked = cueIsApproved(cue);
+      if (!locked) {
+        editableIds.add(cueId);
+        hasEditable = true;
+      }
+      if (pos === splitAfter + 1) {
+        lines.push('--- CHUNK BOUNDARY ---');
+      }
+      const lockTag = locked ? ' [APPROVED — DO NOT CHANGE]' : '';
+      lines.push(`[${cueId}]${lockTag} SRC: ${cue.text || ''} || ${targetLang.toUpperCase()}: ${cue.translatedText || ''}`);
+    }
+    if (hasEditable) {
+      sections.push(`BOUNDARY ${b + 1}:\n${lines.join('\n')}`);
+    }
+  }
+
+  if (sections.length === 0 || editableIds.size === 0) {
+    return { status: 'skipped', reviewed: cueById.size, updated: 0, boundaries: uniqueBoundaries.length };
+  }
+
+  const sceneGuidance = guidance(
+    Array.from(cueById.values()).map(({ cue }) => cue.text || '').join('\n'),
+    { targetLanguage: targetLang }
+  );
+  const guidanceBlock = sceneGuidance.advice.length > 0 ? `\nTERMINOLOGY NOTES:\n- ${sceneGuidance.advice.join('\n- ')}\n` : '';
+  const contextBlock = shared.movieContext ? `\nSHARED MOVIE NOTES & APPROVED GLOSSARY (MANDATORY):\n${shared.movieContext}\n` : '';
+
+  const prompt =
+    `CROSS-CHUNK CONTINUITY REVIEW (${targetName}):\n` +
+    `Parallel workers translated adjacent video chunks independently. Review ONLY the dialogue around each CHUNK BOUNDARY below.\n` +
+    `Fix inconsistencies across the boundary in: character names, relationships, forms of address/pronouns, and approved story/Xianxia terms.\n` +
+    `RULES:\n` +
+    `1. NEVER modify any line marked [APPROVED — DO NOT CHANGE]. Treat approved lines and the approved glossary as ground truth and align neighboring unapproved lines to match them.\n` +
+    `2. NEVER change cue IDs, merge lines, split lines, or invent new IDs.\n` +
+    `3. Output ONLY the unapproved [ID] lines that actually need an update, formatted inside one code block as:\n` +
+    `   [ID] <corrected ${targetName} translation>\n` +
+    `4. If all boundaries are already consistent, output: NO_CHANGES\n` +
+    `${styleGuide}\n` +
+    guidanceBlock +
+    contextBlock +
+    `\n${sections.join('\n\n')}\n`;
+
+  try {
+    const raw = await enqueuePromptWithRetry(
+      geminiBrowser,
+      prompt,
+      {
+        model: options.model,
+        accountId: options.preferredWorker,
+        statusLabel: `Reviewing cross-chunk continuity (${sections.length} boundary window${sections.length > 1 ? 's' : ''})...`,
+        newChat: true,
+        timeoutMs: 120000,
+        signal: options.signal
+      },
+      2
+    );
+    options.signal?.throwIfAborted();
+    if (!raw || /^\s*NO_CHANGES\s*$/i.test(String(raw).replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, '')).trim())) {
+      return {
+        status: 'completed_no_changes',
+        reviewed: cueById.size,
+        updated: 0,
+        boundaries: sections.length
+      };
+    }
+
+    const parsedMap = parseBatchTranslationResponse(raw, Array.from(editableIds));
+    let updated = 0;
+    for (const [idStr, newText] of Object.entries(parsedMap)) {
+      const id = Number(idStr);
+      if (!editableIds.has(id)) continue;
+      const entry = cueById.get(id);
+      if (!entry || cueIsApproved(entry.cue)) continue;
+      const candidate = provisionalTerm(
+        entry.cue.text,
+        cleanTranslatedSubtitleText(newText, targetLang),
+        targetLang,
+        shared.episodeGlossary
+      );
+      if (!candidate || candidate === entry.cue.translatedText) continue;
+      if (!detectTranslationIssues(entry.cue.text, candidate, targetLang).ok) continue;
+      entry.cue.translatedText = candidate;
+      updated++;
+    }
+    return {
+      status: updated > 0 ? 'completed_with_edits' : 'completed_no_changes',
+      reviewed: cueById.size,
+      updated,
+      boundaries: sections.length
+    };
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    return {
+      status: 'failed',
+      reviewed: cueById.size,
+      updated: 0,
+      boundaries: sections.length,
+      error: String(err?.message || err || 'Continuity review failed')
+    };
+  }
 }
 
 /**
@@ -1734,9 +1957,16 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     voiceTimeline = { ...voiceTimeline,
       hardsubSegments: cleanVisibleSegments(voiceTimeline.hardsubSegments, voiceTimeline.vadSegments) };
   }
-  // Build a glossary from this episode alone.
-  let effectiveMovieContext = options.movieContext || '';
-  let episodeGlossary = '';
+  // Build shared continuity context (existing movie notes + approved glossary + episode glossary)
+  // BEFORE parallel chunk translation starts so every chunk receives the same terminology
+  // regardless of worker completion order.
+  const preApprovedGlossary = [options.approvedGlossary, options.episodeGlossary, options.savedEpisodeGlossary]
+    .map((g) => String(g || '').trim())
+    .filter(Boolean)
+    .join('\n');
+  let sharedContinuity = buildSharedChunkContinuityContext(options.movieContext, preApprovedGlossary);
+  let effectiveMovieContext = sharedContinuity.movieContext;
+  let episodeGlossary = sharedContinuity.episodeGlossary;
   if (options.autoGlossary !== false && voiceTimeline && !options.signal?.aborted) {
     const sampleLines = [
       ...(voiceTimeline.hardsubSegments || []).map((h) => h?.text),
@@ -1750,15 +1980,24 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           ? 'Reusing saved glossary for matching episode and translation settings'
           : `Analyzing episode character names & glossary (${sampleLines.length} lines) before translating...`
       });
-      episodeGlossary = await extractEpisodeGlossaryViaBrowser(sampleLines, geminiBrowser, {
+      const extractedGlossary = await extractEpisodeGlossaryViaBrowser(sampleLines, geminiBrowser, {
         ...options,
+        movieContext: effectiveMovieContext,
         fileName: path.basename(videoPath),
         workDir,
         targetLanguage: targetLang
       });
-      if (episodeGlossary && options.resolveGlossary) episodeGlossary = options.resolveGlossary(episodeGlossary);
-      if (episodeGlossary) {
-        effectiveMovieContext = mergeMovieContextWithGlossary(effectiveMovieContext, episodeGlossary);
+      const resolvedExtracted = extractedGlossary && options.resolveGlossary
+        ? options.resolveGlossary(extractedGlossary)
+        : extractedGlossary;
+      if (resolvedExtracted) {
+        sharedContinuity = buildSharedChunkContinuityContext(
+          options.movieContext,
+          preApprovedGlossary,
+          resolvedExtracted
+        );
+        effectiveMovieContext = sharedContinuity.movieContext;
+        episodeGlossary = sharedContinuity.episodeGlossary;
         const termCount = episodeGlossary.split('\n').filter(Boolean).length;
         onProgress({
           phase: 'glossary_ready',
@@ -2116,10 +2355,15 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             } catch { /* Incomplete checkpoint. Rebuild only this group. */ }
           }
           if (!rows) {
+            const priorCues = chunkCues.length
+              ? chunkCues.slice(-6)
+              : (Array.isArray(chunkResults[i - 1]) && chunkResults[i - 1].length > 0
+                  ? chunkResults[i - 1].slice(-6)
+                  : getPriorBoundarySourceContext(voiceTimeline, chunk.offsetMs, 4));
             const prompt = buildAnchorLockedChunkPrompt(chunk, chunks.length, anchors, {
               targetLanguage:targetLang, translationStyle:options.translationStyle || 'dramatic',
               movieContext:effectiveMovieContext,
-              previousCues:(chunkCues.length ? chunkCues : chunkResults[i-1] || []).slice(-6)
+              previousCues:priorCues
             });
             try {
               const response = await enqueuePromptWithRetry(clipRouter,prompt,{
@@ -2146,7 +2390,7 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
             const beforeRepair = digest(rows);
             try {
               await ensureAllCuesTranslated(rows,clipRouter,{
-                ...options,targetLanguage:targetLang,preferredWorker:worker.id,
+                ...options,movieContext:effectiveMovieContext,episodeGlossary,targetLanguage:targetLang,preferredWorker:worker.id,
                 onProgress:p=>onProgress({...p,cues:assembleCurrentCues()})
               });
               options.signal?.throwIfAborted();
@@ -2169,7 +2413,10 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
           saveChunk(chunkSrtFile,cleanedSrt);
         }
       } else {
-        const prevChunkCues = i > 0 && Array.isArray(chunkResults[i - 1]) ? chunkResults[i - 1].slice(-6) : [];
+        const prevChunkCues =
+          i > 0 && Array.isArray(chunkResults[i - 1]) && chunkResults[i - 1].length > 0
+            ? chunkResults[i - 1].slice(-6)
+            : getPriorBoundarySourceContext(voiceTimeline, chunk.offsetMs, 4);
         const prompt = buildMediaChunkTranscribeAndTranslatePrompt(chunk, chunks.length, {
           targetLanguage: targetLang,
           translationStyle: options.translationStyle || 'dramatic',
@@ -2437,6 +2684,8 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
   // Guarantee every cue across all chunks has clean Unicode and complete target translation
   await ensureAllCuesTranslated(allCues, geminiBrowser, {
     ...options,
+    movieContext: effectiveMovieContext,
+    episodeGlossary,
     targetLanguage: targetLang
   });
 
@@ -2454,6 +2703,46 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     }
     allCues[i].startTime = formatMsToSrtTime(allCues[i].startMs);
     allCues[i].endTime = formatMsToSrtTime(allCues[i].endMs);
+  }
+
+  // Targeted cross-chunk boundary consistency review after parallel chunks complete
+  let continuityReview = { status: 'skipped', reviewed: 0, updated: 0, boundaries: 0 };
+  if (chunks.length > 1 && allCues.length > 1 && options.boundaryReview !== false) {
+    options.signal?.throwIfAborted();
+    const boundaryAfterIndices = [];
+    for (let c = 1; c < chunks.length; c++) {
+      const boundaryMs = chunks[c].offsetMs;
+      let lastBefore = -1;
+      for (let i = 0; i < allCues.length; i++) {
+        if (Number.isFinite(allCues[i].startMs) && allCues[i].startMs < boundaryMs) {
+          lastBefore = i;
+        }
+      }
+      if (lastBefore >= 0 && lastBefore < allCues.length - 1) {
+        boundaryAfterIndices.push(lastBefore);
+      }
+    }
+    if (boundaryAfterIndices.length > 0) {
+      onProgress({
+        phase: 'reviewing_boundaries',
+        chunkIndex: chunks.length,
+        totalChunks: chunks.length,
+        percent: 98,
+        message: `Checking cross-chunk continuity across ${boundaryAfterIndices.length} chunk boundary(ies)...`,
+        cues: allCues
+      });
+      continuityReview = await reviewCrossChunkBoundaries(allCues, boundaryAfterIndices, geminiBrowser, {
+        ...options,
+        movieContext: effectiveMovieContext,
+        episodeGlossary,
+        targetLanguage: targetLang
+      });
+      if (continuityReview.updated > 0 && typeof options.onIntermediateSave === 'function') {
+        try {
+          options.onIntermediateSave(allCues);
+        } catch (_) {}
+      }
+    }
   }
 
   // Prune heavy temporary media chunk files once subtitle extraction & translation succeeded;
@@ -2475,7 +2764,8 @@ async function processVideoTranslationJob(videoPath, geminiBrowser, options = {}
     durationSec:probe.durationSec,
     vadSegments:voiceTimeline?.vadSegments,
     workDir,
-    episodeGlossary
+    episodeGlossary,
+    continuityReview
   };
 }
 
@@ -2643,5 +2933,7 @@ module.exports = {
   ensureAllCuesTranslated,
   parseEpisodeGlossaryResponse,
   extractEpisodeGlossaryViaBrowser,
-  mergeMovieContextWithGlossary
+  mergeMovieContextWithGlossary,
+  buildSharedChunkContinuityContext,
+  reviewCrossChunkBoundaries
 };

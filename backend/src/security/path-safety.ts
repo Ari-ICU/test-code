@@ -238,9 +238,16 @@ export function sanitizeJobForClient(job: any): any {
     : undefined;
 
   const { filePath: _fp, sfxAudioPath: _sfx, workDir, sfxPath, abortController, sourceVersion, masterTimeline, syncEvidence, reviewedGaps, ...rest } = job;
+  const safeContinuityReview = rest.continuityReview && typeof rest.continuityReview === 'object'
+    ? {
+        ...rest.continuityReview,
+        ...(rest.continuityReview.error ? { error: sanitizeErrorMessage(rest.continuityReview.error) } : {})
+      }
+    : undefined;
   return {
     ...rest,
     ...(rest.message ? {message:sanitizeErrorMessage(rest.message)} : {}),
+    ...(safeContinuityReview ? { continuityReview: safeContinuityReview } : {}),
     ...(safeOutputs ? { outputs: safeOutputs } : {}),
     ...(safeMuxedFiles ? { muxedFiles: safeMuxedFiles } : {})
   };

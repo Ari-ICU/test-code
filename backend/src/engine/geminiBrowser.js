@@ -3228,6 +3228,7 @@ class GeminiBrowserController extends EventEmitter {
         // for 45s+, treat it as a zombie SPA stream so Stop + clean reload recovers quickly instead of waiting 180s+.
         const zombieThinkingStall =
           firstTextSec === null &&
+          lastText.length === 0 &&
           !hasSubstantiveThoughts &&
           sawNewResponse &&
           Date.now() - startTime >= Math.min(firstRowBudget, 45000);
