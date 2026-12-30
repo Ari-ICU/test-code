@@ -56,23 +56,23 @@ function getDonghuaAnchorHint(novelTitle, chapterQuery, contentType) {
 
   const isRenegade = /renegade\s*immortal|xian\s*ni|仙逆/i.test(novelTitle);
   if (isRenegade) {
-    if (ep >= 168 && ep <= 173) {
+    if (ep >= 168 && ep <= 172) {
       return (
         `VERIFIED EPISODE-TO-NOVEL ANCHOR (Renegade Immortal / 仙逆 EP ${ep}):\n` +
-        `- Donghua EP 170–172 adapts Volume 7 《名震罗天》 (Luo Tian Conferring the Immortals tournament / 封仙大比 at 地炎星 & 雷仙殿, with Qing Shui / 清水 protecting Wang Lin).\n` +
-        `- Exact matching Web Novel chapters: ~Ch. 798–815 (Qidian merged numbering; EP 171 ≈ Ch. 800–804) / ~Ch. 852–880 (split/English numbering; EP 171 ≈ Ch. 860–865).\n` +
-        `- CRITICAL GUARDRAIL: EP ${ep} is NOT Novel Chapter ${ep} (Ch. 171 is the early Ancient God Land jade chapter) and is NOT Chapter 1050+ (Volume 8). Stay strictly within the Volume 7 Conferring the Immortals arc (~Ch. 795–880).`
+        `- Donghua EP 170–172 adapts Volume 7 《名震罗天》 (Luo Tian Conferring the Immortals tournament / 封仙大比 at 地炎星 & 雷仙殿).\n` +
+        `- Approximate matching Web Novel chapters: ~Ch. 798–815 (Qidian merged numbering) / ~Ch. 852–880 (split/English numbering).\n` +
+        `- CRITICAL GUARDRAIL: EP ${ep} is NOT Novel Chapter ${ep}. Match ONLY the exact scenes of EP ${ep} from the attached video/subtitles/web evidence.`
       );
     }
-    const estMergedLo = Math.max(1, Math.round(ep * 4.55));
-    const estMergedHi = Math.round(ep * 4.85);
-    const estSplitLo = Math.max(1, Math.round(ep * 4.9));
-    const estSplitHi = Math.round(ep * 5.2);
+    const estMergedLo = Math.max(1, Math.round(ep * 4.65));
+    const estMergedHi = Math.round(ep * 4.95);
+    const estSplitLo = Math.max(1, Math.round(ep * 4.95));
+    const estSplitHi = Math.round(ep * 5.3);
     return (
       `CALIBRATED PACING ANCHOR (Renegade Immortal / 仙逆 EP ${ep}):\n` +
       `- Average adaptation ratio is ~4.7–5.0 novel chapters per Donghua episode.\n` +
       `- Approximate Web Novel neighborhood for EP ${ep}: ~Ch. ${estMergedLo}–${estMergedHi} (Qidian merged) / ~Ch. ${estSplitLo}–${estSplitHi} (split/EN numbering).\n` +
-      `- Always verify the exact scenes in the attached Preview video or web hits before locking the chapter range. NEVER treat EP ${ep} as Novel Chapter ${ep}.`
+      `- NEVER treat EP ${ep} as Novel Chapter ${ep}, and NEVER recycle earlier episodes' plot (e.g. EP 170–172). Ground strictly in the attached video, Studio subtitles, or web results for EP ${ep}.`
     );
   }
 
@@ -112,8 +112,20 @@ async function fetchFandomWikiContext(novelTitle, chapterQuery, contentType = 'p
       if (!raw) continue;
       const json = JSON.parse(raw);
       const hits = json?.query?.search || [];
-      for (const hit of hits.slice(0, 2)) {
+      for (const hit of hits.slice(0, 3)) {
         if (!hit?.title || seenPages.has(hit.title)) continue;
+        // Guardrail: reject pages for a different chapter/episode number (e.g. Chapter 173 when asking for Episode 173)
+        if (numMatch) {
+          const wantedNum = numMatch[0];
+          const titleLower = hit.title.toLowerCase();
+          if (contentType !== 'novel_chapter' && /\bchapter\b/i.test(titleLower) && titleLower.includes(wantedNum)) {
+            continue;
+          }
+          const titleNums = hit.title.match(/\d{1,4}/g) || [];
+          if (titleNums.length > 0 && !titleNums.includes(wantedNum)) {
+            continue;
+          }
+        }
         seenPages.add(hit.title);
         const pageApi = `${wiki.base}/api.php?action=parse&page=${encodeURIComponent(hit.title)}&prop=text&format=json`;
         const pageRaw = await fetchTextWithTimeout(pageApi, 6500);

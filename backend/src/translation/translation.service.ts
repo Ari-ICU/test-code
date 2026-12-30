@@ -2997,6 +2997,39 @@ export class TranslationService {
         : `CRITICAL NOVEL CHAPTER RULE:\n` +
           `- Summarize the exact specified Web Novel chapter(s) (${params.chapter?.trim() || 'Latest Chapter'}) accurately and also note which Donghua episode it corresponds to if already adapted.\n`;
 
+    // Ground Recap in matching translated Studio job subtitles when available so episode/part/chapter is 100% accurate
+    let studioSubtitleBlock = '';
+    const epNumMatch = String(params.chapter || '').match(/\d{1,4}/);
+    const epNum = epNumMatch ? epNumMatch[0] : '';
+    let matchedStudioJob: any = null;
+    if (epNum && contentType !== 'novel_chapter') {
+      const candidates = [...this.activeJobs.values()]
+        .filter((j: any) => !j?.archived && Array.isArray(j?.cues) && j.cues.length >= 10)
+        .filter((j: any) => {
+          const fn = String(j.fileName || '');
+          const nums: string[] = fn.match(/\d{1,4}/g) || [];
+          return nums.includes(epNum);
+        })
+        .sort((a: any, b: any) => (b.savedAt || 0) - (a.savedAt || 0));
+      matchedStudioJob = candidates[0] || null;
+    }
+    if (matchedStudioJob) {
+      const cues = matchedStudioJob.cues;
+      const step = Math.max(1, Math.floor(cues.length / 70));
+      const sampled: string[] = [];
+      for (let i = 0; i < cues.length && sampled.length < 75; i += step) {
+        const c = cues[i];
+        const zh = String(c.text || '').trim();
+        const km = String(c.translatedText || '').trim();
+        if (zh || km) sampled.push(`#${i + 1}: ${zh}${km ? ` | ${km}` : ''}`);
+      }
+      studioSubtitleBlock =
+        `\nPRIMARY GROUND-TRUTH EPISODE SUBTITLES FROM STUDIO (${matchedStudioJob.fileName}, ${cues.length} lines — FOLLOW THIS EXACT EPISODE PLOT, CHARACTERS, AND SEQUENCE; DO NOT INVENT OTHER EPISODES OR WRONG CHAPTERS):\n` +
+        sampled.join('\n') +
+        '\n';
+      this.wsHub.addLog('system', 'info', `Grounded Recap in Studio subtitles: ${matchedStudioJob.fileName} (${cues.length} lines)`);
+    }
+
     // Automatically search Fandom Wikis & Web for real novel chapter / Donghua episode context (zero manual work!)
     this.wsHub.addLog('system', 'info', `Auto-checking web & novel wiki for ${params.novelTitle} (${params.chapter || 'Episode'})...`);
     const autoFetched = await autoFetchNovelContext(
@@ -3004,10 +3037,18 @@ export class TranslationService {
       params.chapter || '',
       contentType
     ).catch(() => ({ contextText: '', sources: [] }));
+    if (matchedStudioJob) {
+      autoFetched.sources = [
+        { title: `Studio Subtitles: ${matchedStudioJob.fileName} (${matchedStudioJob.cues.length} lines)`, url: '' },
+        ...(autoFetched.sources || [])
+      ];
+    }
 
-    const autoWebBlock = autoFetched?.contextText
-      ? `\nAUTO-FETCHED REAL WEB / WIKI / NOVEL REFERENCES (GROUND YOUR STORY IN THESE VERIFIED FACTS):\n${autoFetched.contextText}\n`
-      : '';
+    const autoWebBlock =
+      studioSubtitleBlock +
+      (autoFetched?.contextText
+        ? `\nAUTO-FETCHED REAL WEB / WIKI / NOVEL REFERENCES (GROUND YOUR STORY IN THESE VERIFIED FACTS):\n${autoFetched.contextText}\n`
+        : '');
     const extraNotes = params.rawText?.trim()
       ? `\nUser-provided preview description / chapter text / notes (use this as primary anchor to lock the exact scene):\n${params.rawText.trim().slice(0, 8000)}\n`
       : '';
@@ -3086,8 +3127,8 @@ export class TranslationService {
     } catch (firstErr: any) {
       const msg = String(firstErr?.message || firstErr || '');
       if (/timed out|timeout|0 chars|empty|disconnected|Gemini returned error response/i.test(msg)) {
-        this.wsHub.addLog('gemini', 'warn', `Recap generation failed (${msg.slice(0, 120)}), retrying once on a fresh Gemini chat...`);
-        raw = await poolRouter.enqueuePrompt(prompt, { ...promptOpts, timeoutMs: 210000 });
+        this.wsHub.addLog('gemini', 'warn', `Recap generation failed (${msg.slice(0, 120)}), retrying once on a fresh reloaded Gemini chat...`);
+        raw = await poolRouter.enqueuePrompt(prompt, { ...promptOpts, forceReload: true, timeoutMs: 210000 });
       } else {
         throw firstErr;
       }
