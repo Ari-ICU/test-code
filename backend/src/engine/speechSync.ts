@@ -10,11 +10,35 @@ type Timeline = {hardsubSegments?:(Span & {text:string})[]; cues?: (Span & {word
 const key = (s:string) => (s || '').normalize('NFC').replace(/[\s\p{P}]/gu,'');
 const overlap = (a:Span,b:Span) => Math.min(a.endMs,b.endMs)-Math.max(a.startMs,b.startMs);
 
+function levenshtein(a:string, b:string) {
+  const m = a.length, n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[n];
+}
+
 // Match entire phrases on word boundaries. A repeated phrase with two plausible
 // locations is ambiguous, even when one location is slightly closer.
+// Pass 1 requires exact normalized text; Pass 2 allows high-similarity fuzzy CJK
+// matching (>= 0.75) for 3+ char lines so 1-2 Whisper homophone/name typos still align.
 function matchWords(cue:CueLike, groups:Word[][], vad:Span[]) {
   const target = key(cue.text);
   if (target.length < 2) return;
+  const inVad = (span:Span) =>
+    vad.some(v => v.startMs <= span.startMs + 100 && v.endMs >= span.endMs - 100 && overlap(v, span) > 0);
+
+  // Pass 1: exact normalized match
   const hits:Span[] = [];
   for (const words of groups) {
     if (words[0].startMs>cue.startMs+750 || words[words.length-1].endMs<cue.startMs-750) continue;
@@ -30,13 +54,48 @@ function matchWords(cue:CueLike, groups:Word[][], vad:Span[]) {
         if (!target.startsWith(phrase)) break;
         if (phrase !== target) continue;
         const span = {startMs,endMs:w.endMs};
-        if (Math.abs(span.endMs-cue.endMs)<=750 && vad.some(v=>
-          v.startMs<=startMs+100 && v.endMs>=span.endMs-100 && overlap(v,span)>0)) hits.push(span);
+        if (Math.abs(span.endMs-cue.endMs)<=750 && inVad(span)) hits.push(span);
         break;
       }
     }
   }
-  return hits.length===1 ? hits[0] : undefined;
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1 || target.length < 3) return undefined;
+
+  // Pass 2: high-similarity fuzzy CJK match (tolerates minor Whisper homophone/name typos)
+  const maxLenDiff = Math.max(1, Math.floor(target.length * 0.25));
+  const fuzzy:Array<Span & {score:number; dist:number}> = [];
+  for (const words of groups) {
+    if (words[0].startMs > cue.startMs + 1000 || words[words.length - 1].endMs < cue.startMs - 1000) continue;
+    for (let i = 0; i < words.length; i++) {
+      const startMs = words[i].startMs;
+      if (Math.abs(startMs - cue.startMs) > 1000) continue;
+      let phrase = '';
+      for (let j = i; j < words.length; j++) {
+        const w = words[j];
+        if (!(w.probability >= 0.5) || w.endMs <= w.startMs ||
+            (j > i && w.startMs - words[j - 1].endMs > 500)) break;
+        phrase += key(w.word);
+        if (phrase.length > target.length + maxLenDiff) break;
+        if (Math.abs(phrase.length - target.length) > maxLenDiff) continue;
+        const span = {startMs, endMs: w.endMs};
+        if (Math.abs(span.endMs - cue.endMs) > 1000 || !inVad(span)) continue;
+        const sim = 1 - levenshtein(phrase, target) / Math.max(phrase.length, target.length);
+        if (sim >= 0.75) {
+          fuzzy.push({...span, score: sim, dist: Math.abs(startMs - cue.startMs) + Math.abs(span.endMs - cue.endMs)});
+        }
+      }
+    }
+  }
+  if (!fuzzy.length) return undefined;
+  fuzzy.sort((a, b) => b.score - a.score || a.dist - b.dist);
+  const best = fuzzy[0];
+  // Reject ambiguous competing matches at a different location
+  const competing = fuzzy.slice(1).find(
+    (c) => (Math.abs(c.startMs - best.startMs) > 250 || Math.abs(c.endMs - best.endMs) > 250) && c.score >= best.score - 0.05
+  );
+  if (competing) return undefined;
+  return {startMs: best.startMs, endMs: best.endMs};
 }
 
 export function speechSync(cues:CueLike[], timeline:Timeline, durationSec:number, reviewed:string[] = []) {
