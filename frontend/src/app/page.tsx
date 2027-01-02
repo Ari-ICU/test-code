@@ -12,7 +12,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { getWebSocketUrl } from '@/services/apiClient';
 import { SeriesLibrary } from '@/components/studio/SeriesLibrary';
 import { BatchQueueModal } from '@/components/studio/BatchQueueModal';
-import { apiRequest, ApiError, browserService, jobsService, workforceService } from '@/services';
+import { accountsService, apiRequest, ApiError, browserService, jobsService, workforceService } from '@/services';
 import {
   Film,
   Globe,
@@ -860,13 +860,31 @@ export default function DashboardPage() {
     } catch { /* Stream the selected file when local discovery is unavailable. */ }
   };
 
-  // Launch browser
+  // Launch browser (connect all configured Gemini & ChatGPT accounts, not only acc_primary)
   const handleLaunchBrowser = async () => {
-    setBrowserStatus((prev) => ({ ...prev, status: 'launching', currentAction: 'Launching Chrome...' }));
+    setBrowserStatus((prev) => ({ ...prev, status: 'launching', currentAction: 'Connecting all accounts...' }));
     try {
-      const data = await browserService.launch();
-      setBrowserStatus(data);
-      reportStatus('Connected to Gemini Chrome', 'success');
+      const res = await accountsService.connectAll<{
+        results?: {
+          launched?: string[];
+          alreadyConnected?: string[];
+          skipped?: string[];
+          failed?: Array<{ id: string; error: string }>;
+        };
+      }>();
+      const status = await browserService.getStatus().catch(() => null);
+      if (status) setBrowserStatus(status);
+      const connectedCount =
+        (res?.results?.launched?.length ?? 0) + (res?.results?.alreadyConnected?.length ?? 0);
+      const failedCount = res?.results?.failed?.length ?? 0;
+      if (failedCount > 0) {
+        reportStatus(`Connected ${connectedCount} accounts (${failedCount} failed — check /accounts)`, 'warning');
+      } else {
+        reportStatus(
+          connectedCount > 0 ? `Connected ${connectedCount} accounts` : 'Connected to Chrome accounts',
+          'success'
+        );
+      }
     } catch (err: any) {
       reportResult('Browser Launch Failed', err.message || 'Could not launch Google Chrome.', 'error');
     }
