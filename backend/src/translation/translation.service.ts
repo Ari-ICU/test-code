@@ -2645,7 +2645,8 @@ export class TranslationService {
     const startSec = parseTimestampToSeconds(options.startTime ?? 0);
     if (!original.durationSec || startSec < 0 || startSec >= original.durationSec)
       throw new BadRequestException('Choose a start time within this video');
-    const durSec = Math.max(10, Math.min(900, Number(options.durationSec) || 75));
+    const maxDurSec = Math.min(7200, Math.max(900, Math.ceil(original.durationSec)));
+    const durSec = Math.max(10, Math.min(maxDurSec, Number(options.durationSec) || 75));
     const stampTag = formatSecondsToClock(startSec).replace(/:/g, 'm') + 's';
     const wantVoiceover = Boolean(options.voiceover);
     const outFileName = `${baseName}_${job.id}_Reel_${stampTag}${wantVoiceover ? '_vo' : ''}_9x16_${exportId}.mp4`;
@@ -2778,7 +2779,7 @@ export class TranslationService {
       throw new Error('Source video file not found on disk');
     }
 
-    const partCount = Math.max(2, Math.min(5, Math.round(Number(options.partCount) || 4)));
+    const partCount = Math.max(1, Math.min(5, Math.round(Number(options.partCount) || 4)));
     const aspect = options.aspect === '16:9' ? '16:9' : '9:16';
     const wantVoiceover = Boolean(options.voiceover);
     const media = await this.checkExportSource(job, version);
@@ -2803,7 +2804,9 @@ export class TranslationService {
     this.wsHub.addLog(
       'ffmpeg',
       'info',
-      `Splitting full episode into ${partCount} parts (${aspect}${wantVoiceover ? ', +VO' : ''})...`
+      partCount === 1
+        ? `Exporting full episode as 1 video (${aspect}${wantVoiceover ? ', +VO' : ''})...`
+        : `Splitting full episode into ${partCount} parts (${aspect}${wantVoiceover ? ', +VO' : ''})...`
     );
 
     const exportedParts: Array<{
@@ -2820,7 +2823,8 @@ export class TranslationService {
 
     for (const win of windows) {
       if ((job.cuesVersion || 0) !== version) throw new ConflictException('Subtitles changed during export.');
-      const partTag = `Part${win.partIndex}of${win.totalParts}`;
+      const isSingleFull = win.totalParts === 1;
+      const partTag = isSingleFull ? 'Full' : `Part${win.partIndex}of${win.totalParts}`;
       const suffix = aspect === '9:16' ? '9x16' : '16x9';
       const outFileName = `${baseName}_${job.id}_${partTag}${wantVoiceover ? '_vo' : ''}_${suffix}_${exportId}.mp4`;
       const outFilePath = path.join(targetDir, outFileName);
@@ -2834,7 +2838,7 @@ export class TranslationService {
           status: 'processing',
           format: 'parts',
           percent: overall,
-          message: `Part ${win.partIndex}/${win.totalParts}: ${msg}`
+          message: isSingleFull ? `Full video: ${msg}` : `Part ${win.partIndex}/${win.totalParts}: ${msg}`
         });
       };
 
@@ -2842,15 +2846,15 @@ export class TranslationService {
       if (aspect === '9:16') {
         const khPart = `${toKhmerDigits(win.partIndex)}/${toKhmerDigits(win.totalParts)}`;
         const partCta =
-          win.partIndex < win.totalParts
+          !isSingleFull && win.partIndex < win.totalParts
             ? `តភាគទី ${toKhmerDigits(win.partIndex + 1)} · ${baseCta}`
             : baseCta;
         res = await exportVerticalReel(sourceVideoPath, outFilePath, {
           startSec: win.startSec,
           durationSec: win.durationSec,
-          badge: `${baseBadge} · ភាគ ${khPart}`,
+          badge: isSingleFull ? baseBadge : `${baseBadge} · ភាគ ${khPart}`,
           title: baseTitle,
-          subtitle: `${baseSubtitle ? `${baseSubtitle} · ` : ''}ផ្នែកទី ${khPart}`,
+          subtitle: isSingleFull ? baseSubtitle : `${baseSubtitle ? `${baseSubtitle} · ` : ''}ផ្នែកទី ${khPart}`,
           cta: partCta,
           pageName: options.pageName || 'The Donghua',
           cues: job.cues || [],

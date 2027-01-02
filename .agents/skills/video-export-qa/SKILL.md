@@ -16,8 +16,8 @@ Verify that every exported subtitle or video release passes deterministic qualit
 ## Activation Conditions
 
 Activate this skill when the user asks to:
-- Validate a final exported MP4, softsub MKV, SRT, VTT, or 9:16 reel.
-- Run or troubleshoot `POST /api/jobs/:jobId/quality-check`, `POST /api/jobs/:jobId/mux-video`, `burnSubtitlesIntoVideo`, or `muxSubtitlesIntoVideo`.
+- Validate a final exported MP4, softsub MKV, SRT, VTT, 9:16 reel, split episode parts, or novel recap video.
+- Run or troubleshoot `POST /api/jobs/:jobId/quality-check`, `POST /api/jobs/:jobId/mux-video`, `POST /api/jobs/:jobId/export-reel`, `POST /api/jobs/:jobId/export-parts`, `POST /api/jobs/novel-export-video`, `burnSubtitlesIntoVideo`, or `muxSubtitlesIntoVideo`.
 - Diagnose missing subtitle tracks, broken Khmer font rendering on burned-in MP4, or corrupt video exports.
 
 ## Pre-Export Gate (Mandatory Before Export)
@@ -34,6 +34,7 @@ Activate this skill when the user asks to:
 1. **SRT / VTT Exports**: Verify file exists, non-zero byte size, and passes `validateSrtContent` / `validateVttContent` (`backend/src/engine/subtitleParser.js`).
 2. **Softsub MKV (`muxSubtitlesIntoVideo`)**: Run `probeVideoFile` (`videoPipeline.js`) to confirm video stream, audio stream, and embedded subtitle track are present and duration matches source.
 3. **Burned-in MP4 (`burnSubtitlesIntoVideo` / `sub_renderer.swift`)**: Run `probeVideoFile` to confirm valid MP4 container, non-zero duration, and intact audio/video streams; note that visual Khmer shaping inspection on macOS uses `sub_renderer.swift` (CoreText) when available.
+4. **9:16 Reels, Split Parts & Novel Recap (`reelExporter.js` / `novelVideoExporter.js`)**: Confirm output MP4(s) exist with non-zero size, valid 9:16 or 16:9 stream dimensions, intact audio, and expected duration without truncated endings.
 
 ## Completion Criteria
 

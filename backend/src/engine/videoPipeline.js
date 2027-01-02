@@ -33,6 +33,7 @@ const {
   isSoundEffectCue
 } = require('./khmerUtils');
 const { normalizeEmotionTag } = require('./speakerDiarizer');
+const { loadRuntimeTranslationSkillRules } = require('./skillLoader');
 
 const execFileAsync = util.promisify(execFile);
 
@@ -74,7 +75,15 @@ function getTranslationStyleGuide(targetLangCode = 'km', style = 'modern') {
     return `Translate into natural, conversational, easy-to-understand ${getLanguageName(targetLangCode)} suitable for spoken Donghua / movie dialogue. Keep proper names, place names, and technical terms consistent.`;
   }
 
-  return 'When Chinese and English captions coexist, use only the Chinese dialogue for SRC. Translate it into Khmer only. Omit English captions and Pinyin.\n' + rules(style,true) + '\n' + (TRANSLATION_STYLES[style] || '');
+  const skillRules = loadRuntimeTranslationSkillRules();
+  return [
+    'When Chinese and English captions coexist, use only the Chinese dialogue for SRC. Translate it into Khmer only. Omit English captions and Pinyin.',
+    rules(style, true),
+    TRANSLATION_STYLES[style] || '',
+    skillRules
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 /**

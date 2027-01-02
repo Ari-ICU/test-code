@@ -176,7 +176,8 @@ const REEL_DURATION_OPTIONS: DropdownOption<number>[] = [
   { value: 90, label: '90s', description: 'Extended highlight' }
 ];
 
-const SPLIT_PARTS_OPTIONS: DropdownOption<3 | 4 | 5>[] = [
+const SPLIT_PARTS_OPTIONS: DropdownOption<1 | 3 | 4 | 5>[] = [
+  { value: 1, label: '1 Full Video (ទាំងមូល មិនកាត់)', description: 'Export វីដេអូទាំងមូលជា ១ ឯកសារ (ឧ. ៨–១០ នាទីពេញ មិនបាច់បែងចែកភាគ)', badge: 'FULL' },
   { value: 3, label: '3 Parts (ភាគ ១–៣)', description: 'បែងចែកភាគពេញជា ៣ ផ្នែកស្មើគ្នា (មិនកាត់ចំកណ្តាលប្រយោគ)' },
   { value: 4, label: '4 Parts (ភាគ ១–៤ · ណែនាំ)', description: 'បែងចែកជា ៤ ផ្នែក — ល្អបំផុតសម្រាប់ Facebook Reels & Watch', badge: 'BEST' },
   { value: 5, label: '5 Parts (ភាគ ១–៥)', description: 'បែងចែកជា ៥ ផ្នែកខ្លីៗ ងាយរក្សាអ្នកមើលដល់ចប់' }
@@ -421,7 +422,7 @@ export default function DashboardPage() {
   const [reelSubtitle, setReelSubtitle] = useState('');
   const [reelCta, setReelCta] = useState('តាមដានទំព័រដើម្បីមើលភាគបន្ត!');
   const [reelOutputDir, setReelOutputDir] = useState('');
-  const [splitPartCount, setSplitPartCount] = useState<3 | 4 | 5>(4);
+  const [splitPartCount, setSplitPartCount] = useState<1 | 3 | 4 | 5>(1);
   const [splitAspect, setSplitAspect] = useState<'9:16' | '16:9'>('9:16');
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [reelBatchStatus, setReelBatchStatus] = useState<string | null>(null);
@@ -1581,10 +1582,13 @@ export default function DashboardPage() {
   const handleSplitEpisodeParts = async () => {
     if (!currentJob || isExportingReel) return;
     setIsExportingReel(true);
-    setReelBatchStatus(`Splitting EP into ${splitPartCount} parts…`);
+    setReelBatchStatus(splitPartCount === 1 ? 'Exporting full video…' : `Splitting EP into ${splitPartCount} parts…`);
     setExportProgress({
       percent: 4,
-      message: `Splitting episode into ${splitPartCount} sequential parts (${splitAspect})...`
+      message:
+        splitPartCount === 1
+          ? `Exporting full episode as 1 video (${splitAspect})...`
+          : `Splitting episode into ${splitPartCount} sequential parts (${splitAspect})...`
     });
     try {
       await autosaveRef.current?.flush();
@@ -3160,10 +3164,10 @@ export default function DashboardPage() {
                   <div className="col-span-2 mt-1 pt-3 border-t border-white/[0.08] space-y-2.5">
                     <div>
                       <span className="text-xs font-semibold text-amber-300 font-khmer block">
-                        បែងចែកភាគពេញ (Split Episode ➔ 3, 4, 5 Parts)
+                        Export ភាគពេញ ឬ បែងចែកភាគ (Full / 3, 4, 5 Parts)
                       </span>
                       <span className="text-[10px] text-zinc-500 font-khmer">
-                        កុំផុសភាគពេញតែ ១ វីដេអូ — បំបែកជា ៣, ៤ ឬ ៥ ភាគតគ្នាដោយកាត់ត្រឹមចន្លោះស្ងាត់មិនដាច់សំឡេង!
+                        អាច Export វីដេអូទាំងមូលជា ១ ឯកសារ ឬបំបែកជា ៣, ៤ ឬ ៥ ភាគតគ្នាដោយកាត់ត្រឹមចន្លោះស្ងាត់!
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -3171,7 +3175,7 @@ export default function DashboardPage() {
                         <span className="text-[10px] text-zinc-500 block">Split Parts</span>
                         <Dropdown
                           value={splitPartCount}
-                          onChange={(val) => setSplitPartCount(Number(val) as 3 | 4 | 5)}
+                          onChange={(val) => setSplitPartCount(Number(val) as 1 | 3 | 4 | 5)}
                           options={SPLIT_PARTS_OPTIONS}
                         />
                       </div>
@@ -3223,7 +3227,10 @@ export default function DashboardPage() {
                       disabled={!!blocked || reviewRunning || isExportingReel || isExportingVideo || jobRunning}
                       className="w-full h-9 text-xs bg-amber-400 text-black hover:bg-amber-300 rounded-lg font-semibold font-khmer"
                     >
-                      {reelBatchStatus || `បំបែក & Export ជា ${splitPartCount} ភាគ (Part 1–${splitPartCount})`}
+                      {reelBatchStatus ||
+                        (splitPartCount === 1
+                          ? `Export វីដេអូទាំងមូល (${splitAspect} Full Video)`
+                          : `បំបែក & Export ជា ${splitPartCount} ភាគ (Part 1–${splitPartCount})`)}
                     </Button>
                   </div>
                 </div>

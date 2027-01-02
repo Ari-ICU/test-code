@@ -11,7 +11,7 @@ description: >-
 
 # Donghua Localization Orchestrator
 
-This skill orchestrates the full Chinese-to-Khmer Donghua localization workflow. Delegate domain-specific work to the 8 specialist skills in `.agents/skills/` rather than duplicating their rules here.
+This skill orchestrates the full Chinese-to-Khmer Donghua localization workflow. Delegate domain-specific work to the 5 specialist skills in `.agents/skills/` rather than duplicating their rules here.
 
 ## Activation Conditions
 
@@ -30,10 +30,7 @@ For single-domain tasks, route directly to the matching specialist skill (see `r
 | `donghua-glossary` | Versioned series/episode terminology, approved vs pending terms, and conflict approval |
 | `subtitle-alignment` | Conditional timestamp synchronization, Whisper/VAD alignment, and dubbed forced alignment |
 | `khmer-subtitle-qa` | Configurable deterministic checks + AI linguistic quality rubric & reviewer confidence |
-| `speaker-diarization` | Confidence-based speaker clustering, identity/gender separation, and emotion tagging |
-| `khmer-voice-dubbing` | Emotion-aware Khmer TTS (`edge-tts` / optional `VoxCPM2`), non-truncating `atempo` |
-| `audio-quality-control` | Vocal removal, SFX/BGM preservation, voiceover mixing, overlap & clipping checks |
-| `video-export-qa` | Pre-export QC gate, softsub MKV / burned-in MP4 / SRT / VTT verification |
+| `video-export-qa` | Pre-export QC gate, softsub MKV / burned-in MP4 / SRT / VTT / 9:16 reel & recap verification |
 
 ## Intermediate Artifact Lifecycle
 

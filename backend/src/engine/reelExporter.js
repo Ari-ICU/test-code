@@ -693,7 +693,19 @@ async function exportVerticalReel(inputPath, outputPath, options = {}) {
  */
 function computeEpisodePartWindows(totalDurationSec, cues = [], partCount = 4) {
   const safeDur = Math.max(5, Number(totalDurationSec) || 0);
-  const n = Math.max(2, Math.min(8, Math.round(Number(partCount) || 4)));
+  const n = Math.max(1, Math.min(8, Math.round(Number(partCount) || 4)));
+  if (n === 1) {
+    const endSec = Math.round(safeDur * 100) / 100;
+    return [
+      {
+        partIndex: 1,
+        totalParts: 1,
+        startSec: 0,
+        endSec,
+        durationSec: Math.max(1, endSec)
+      }
+    ];
+  }
   const totalMs = Math.round(safeDur * 1000);
   const sorted = (Array.isArray(cues) ? cues : [])
     .filter((c) => Number.isFinite(c?.startMs) && Number.isFinite(c?.endMs) && c.endMs > c.startMs)

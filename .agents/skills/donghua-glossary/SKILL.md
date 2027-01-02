@@ -27,7 +27,7 @@ Activate this skill when the user asks to:
 4. **Version History**: Record version increments (`v1`, `v2`, ...) with timestamp, previous value, new value, and reason whenever an approved term changes.
 5. **Import & Export Formats**: Support structured interchange in **JSON** (canonical with metadata/history), **CSV** (spreadsheet review), and **Markdown tables** (human review).
 
-> **Implementation Status Note**: Currently implemented in code are per-job extraction and compliance checks (`extractEpisodeGlossaryViaBrowser`, `parseEpisodeGlossaryResponse`, `mergeMovieContextWithGlossary` in `videoPipeline.js`; `parseGlossaryEntries` in `qualityControl.js`). Series-level persistence, version history logs, and CSV/JSON import-export are defined here as the target workflow specification and are not yet persisted by a dedicated backend database table.
+> **Implementation Status Note**: Series-level glossaries, episode overrides, pending vs approved state, conflict checks, translation memory, and JSON import/export are implemented in `backend/src/localization/` alongside per-job extraction and compliance checks (`extractEpisodeGlossaryViaBrowser`, `parseEpisodeGlossaryResponse`, `mergeMovieContextWithGlossary` in `videoPipeline.js`; `parseGlossaryEntries` in `qualityControl.js`). CSV/Markdown table export remains optional.
 
 ## Mandatory Conflict Resolution Protocol
 
